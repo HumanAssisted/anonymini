@@ -82,7 +82,7 @@ def replay(model, meta):
     by_kind = span_breakdown(model, validation)
     if any(sum(c[k] for c in by_kind.values()) != observed[k] for k in ("tp", "fp", "fn")):
         raise ValueError("category totals changed")
-    suites = ("dev", "blind", "replication", "confirmation")
+    suites = ("dev", "blind", "replication", "confirmation", "challenge")
     return {
         "implementation": code_provenance(),
         "training_overlap": overlap(

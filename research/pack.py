@@ -66,6 +66,39 @@ def dataset(root):
     return ids
 
 
+def comparison(suite):
+    """Render only numeric fields of a locally replayed report, never example text."""
+    headings = (
+        "| Method | Eligible returned | Clues left | Wording lost | People consistent | "
+        "Required refusals | Joint pass |\n"
+        "|---|---:|---:|---:|---:|---:|---:|"
+    )
+    lines = [headings]
+    for title, method, group in (
+        ("Simple mask", "mask", "all"),
+        ("Rules", "rules", "all"),
+        ("Rules + Gemma", "gemma", "all"),
+        ("Gemma with rules, English", "gemma", "en"),
+        ("Gemma with rules, Swedish", "gemma", "sv"),
+        ("Gemma with rules, Spanish", "gemma", "es"),
+        ("Neon XHigh reference", "reference", "all"),
+    ):
+        counts = suite[method]["metrics"][group]
+        cells = [title]
+        for key, total in (
+            ("returned_eligible", "eligible"),
+            ("exposed_cases", "returned_probe_cases"),
+            ("anchor_error", "returned_eligible"),
+            ("consistent_aliases", "alias_cases"),
+            ("correct_reject", "must_reject"),
+            ("passed_probes_and_anchors", "eligible"),
+        ):
+            n = int(counts.get(total, 0))
+            cells.append(f"{int(counts.get(key, 0))}/{n}" if n else "—")
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
 def model(root, adapter, ids):
     from anonymini.model import checksum, load_with_manifest
     from evaluation.report import replay
@@ -124,13 +157,17 @@ def model(root, adapter, ids):
             parameters=sum(p.numel() for p in instance.adapter().values()),
             threads=clean_exp["threads"],
             artifact=report["adapter_sha256"],
+            implementation=report["implementation"]["sha256"],
+            training_count=report["inputs"]["train"],
+            validation_count=report["inputs"]["validation"],
+            comparison=comparison(report["challenge"]),
             **{
                 "exposed_cases": 0,
                 "anchor_error": 0,
                 "unsafe_return": 0,
                 "correct_reject": 0,
                 "overredacted": 0,
-                **report["confirmation"]["gemma"]["metrics"]["all"],
+                **report["challenge"]["gemma"]["metrics"]["all"],
             },
         ),
     )

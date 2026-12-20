@@ -37,7 +37,7 @@ Person, organization, place, address, contact, account, reference ID, age, ethni
 
 ## Reproduce and inspect
 
-The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/feat/context-anonymizer/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
+The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/5b6d0ea3df83158ce10a4b255872c08cc6b62dfc/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
 
 ```python
 from pathlib import Path

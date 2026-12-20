@@ -47,7 +47,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
             holdouts = {
                 t
-                for suite in ("blind", "dev", "replication", "confirmation")
+                for suite in ("blind", "dev", "replication", "confirmation", "challenge")
                 for case, _ in fixtures(suite)
                 for t in case["turns"]
             }
@@ -84,17 +84,18 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(len(r["anchors"]), len(r["turns"]))
 
     def test_fresh_challenge_is_disjoint_and_reference_has_no_answer_key(self):
-        for suite, rewrites in (("replication", 6), ("confirmation", 8)):
+        for suite, rewrites in (("replication", 6), ("confirmation", 8), ("challenge", 24)):
             with self.subTest(suite=suite):
                 self.check_new_suite(suite, rewrites)
 
     def check_new_suite(self, suite, rewrites):
         data = list(fixtures(suite))
         prompt = blind_prompt(suite).splitlines()[1:]
-        self.assertEqual(len(data), (rewrites + 4) * 3)
+        controls = 6 if suite == "challenge" else 2
+        self.assertEqual(len(data), (rewrites + 2 * controls) * 3)
         old = {
             t.casefold()
-            for name in ("dev", "blind", "replication", "confirmation")
+            for name in ("dev", "blind", "replication", "confirmation", "challenge")
             if name != suite
             for row, _ in fixtures(name)
             for t in row["turns"]
@@ -103,8 +104,30 @@ class DistributionTests(unittest.TestCase):
         for language in ("en", "sv", "es"):
             part = [case for case, _ in data if case["language"] == language]
             self.assertEqual(
-                Counter(r["expect"] for r in part), {"same": 2, "rewrite": rewrites, "reject": 2}
+                Counter(r["expect"] for r in part),
+                {"same": controls, "rewrite": rewrites, "reject": controls},
             )
+            if suite == "challenge":
+                expected = [r for r in part if r["people"]]
+                self.assertEqual(len(expected), 8)
+                self.assertTrue(all(len(r["people"]) == len(r["turns"]) for r in expected))
+                for r in expected:
+                    self.assertRegex("".join(r["people"]), r"^a[ab]+$")
+                    self.assertGreaterEqual(sum(bool(s) for s in r["people"]), 2)
+                reference_requests = {
+                    "en": "52c2b83a30d4fd0d3b337bf38acfa0b0317fafb277a137587240fa0ee77d6032",
+                    "sv": "273262c787fa54c0bccf67f4be3e7610f1c73b5f36dc95e73d91577a34bcb293",
+                    "es": "cd64dfa365a942d3c566c06363c1ccafd8f5b03be021cfa3574bf6faac497aa5",
+                }
+                sent = blind_prompt(suite, language)
+                self.assertEqual(
+                    hashlib.sha256(sent.encode()).hexdigest(), reference_requests[language]
+                )
+                one_language = sent.splitlines()[1:]
+                self.assertEqual(
+                    [json.loads(line) for line in one_language],
+                    [[r["id"], language, r["turns"]] for r in part],
+                )
         seen = set()
         for (case, _), line in zip(data, prompt, strict=True):
             self.assertEqual(case["source"], suite)
@@ -122,6 +145,31 @@ class DistributionTests(unittest.TestCase):
                 self.assertTrue(any(p.casefold() in t.casefold() for t in case["turns"]))
             for turn, phrases in zip(case["turns"], case["anchors"], strict=True):
                 self.assertTrue(phrases and anchored(turn, phrases))
+
+    def test_comparison_uses_all_eligible_cases_and_does_not_publish_drafts(self):
+        from research.pack import comparison
+
+        counts = {
+            "eligible": 20,
+            "returned_eligible": 17,
+            "returned_probe_cases": 8,
+            "exposed_cases": 2,
+            "alias_cases": 4,
+            "consistent_aliases": 3,
+            "anchor_error": 5,
+            "must_reject": 2,
+            "correct_reject": 1,
+            "passed_probes_and_anchors": 13,
+            "text": "private canary",
+        }
+        results = {
+            name: {"metrics": dict.fromkeys(("all", "en", "sv", "es"), counts)}
+            for name in ("rules", "mask", "gemma", "reference")
+        }
+        table = comparison(results)
+        self.assertIn("| Rules + Gemma | 17/20 | 2/8 | 5/17 | 3/4 | 1/2 | 13/20 |", table)
+        self.assertNotIn("canary", table)
+        self.assertEqual(table.count("17/20"), 7)
 
     def test_packed_cards_parse_locally_when_hub_tools_are_available(self):
         try:
@@ -146,6 +194,10 @@ class DistributionTests(unittest.TestCase):
                 selected=1,
                 threads=1,
                 artifact="0" * 64,
+                implementation="1" * 64,
+                training_count=5,
+                validation_count=2,
+                comparison="test replay",
                 total=4,
                 returned_eligible=2,
                 eligible=3,

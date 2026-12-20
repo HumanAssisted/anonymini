@@ -15,6 +15,9 @@ from anonymini.schema import Reject, parse, strict_json
 
 ROOT = Path(__file__).parent
 PINS = {
+    "challenge-prompt.txt": "268ae85b43d5814c7d008e355934c96fdee4d539f929e7c049c16f76400460a9",
+    "challenge.jsonl": "fbc631d9be65b52adfaa8962a8bc854c807cbca734e47c287606d7517dc145dc",
+    "challenge-neon-xhigh.jsonl": "bdf42445618f50e4122ae67dcc34304d49e47464714b7187ec00d6ea9fcd2a9f",
     "confirmation-neon-xhigh.jsonl": "d8359260a421419a71e7b5872e0b5f6d4ab5c7d94cdf778ce218d1de8d23efe6",
     "confirmation.jsonl": "80abe7e55435ecfc4ed4f9952fed3feb3cf9675a3e4656a5f1a57ce237efa18e",
     "replication-neon-xhigh.jsonl": "eeb0eeee19316fe5e7af3370384fdc078ffeea896cd20885761954ae650d26e7",
@@ -53,12 +56,13 @@ def pinned(name):
 
 
 def fixtures(suite="dev"):
-    pinned("reference-prompt.txt")
+    pinned("challenge-prompt.txt" if suite == "challenge" else "reference-prompt.txt")
     source, reference, offset = {
         "dev": ("cases.jsonl", "neon-xhigh.jsonl", 1),
         "blind": ("blind.jsonl", "blind-neon-xhigh.jsonl", 55),
         "replication": ("replication.jsonl", "replication-neon-xhigh.jsonl", 79),
         "confirmation": ("confirmation.jsonl", "confirmation-neon-xhigh.jsonl", 109),
+        "challenge": ("challenge.jsonl", "challenge-neon-xhigh.jsonl", 145),
     }[suite]
     data = [strict_json(line) for line in pinned(source).splitlines()]
     ref = [strict_json(line) for line in pinned(reference).splitlines()]
@@ -73,12 +77,16 @@ def fixtures(suite="dev"):
         yield case, answer
 
 
-def blind_prompt(suite="dev"):
+def blind_prompt(suite="dev", language=None):
     """Only pinned fictional turns, no labels, files, histories, or user text."""
-    return pinned("reference-prompt.txt") + "".join(
+    if language is not None and (suite != "challenge" or language not in {"en", "sv", "es"}):
+        raise ValueError("per-language requests are only available for the last challenge")
+    name = "challenge-prompt.txt" if suite == "challenge" else "reference-prompt.txt"
+    return pinned(name) + "".join(
         json.dumps([r["id"], r["language"], r["turns"]], ensure_ascii=False, separators=(",", ":"))
         + "\n"
         for r, _ in fixtures(suite)
+        if language is None or r["language"] == language
     )
 
 
@@ -267,12 +275,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--adapter")
     parser.add_argument("--prompt", action="store_true")
+    parser.add_argument("--language", choices=("en", "sv", "es"))
     parser.add_argument(
-        "--suite", choices=("dev", "blind", "replication", "confirmation"), default="dev"
+        "--suite",
+        choices=("dev", "blind", "replication", "confirmation", "challenge"),
+        default="dev",
     )
     args = parser.parse_args()
+    if args.language and (not args.prompt or args.suite != "challenge"):
+        parser.error("--language requires --suite challenge --prompt")
     if args.prompt:
-        sys.stdout.write(blind_prompt(args.suite))
+        sys.stdout.write(blind_prompt(args.suite, args.language))
         return
     model = None
     if args.adapter:
