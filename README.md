@@ -18,7 +18,10 @@ Use Python 3.11. The rules and synthetic data tools run with the standard librar
 python3 -m anonymini --rules < examples/city.json
 python3 -m anonymini --rules < examples/district.json
 python3 -m anonymini --rules < examples/compound.json
+python3 -m anonymini --rules < examples/billing.json
 ```
+
+In [the billing example](examples/billing.json), “I am 38 and Kurdish. I could pay £1,200 if the invoice is corrected.” becomes “I am `[ADULT]` and `[ETHNICITY_1]`. I could pay `[MONEY_1]` if the invoice is corrected.” The combination of age and ethnicity calls for a broader age label. The next two turns replace an account number and an email address. The condition on payment and the other speaker’s denial stay in place.
 
 The first pass is intentionally incomplete. It gives a reviewer an initial set of spans. For the learned pass, install the optional dependencies, supply the pinned base and use a local adapter.
 
@@ -147,11 +150,30 @@ The [first report](https://github.com/HumanAssisted/anonymini/blob/a2138acacd399
 
 To inspect the exact reference input offline, run `python -m evaluation.score --suite confirmation --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
 
+## First confirmation results
+
+The [saved confirmation report](https://github.com/HumanAssisted/anonymini/blob/dc104d98d74a98ae2f6bd7fa2ae1d52da1215360/evaluation/results.json) used the [frozen recipe and cases](https://github.com/HumanAssisted/anonymini/tree/f6324f525738f437284312fce6243f9d5d21ecc1). The 4,458-paragraph run selected epoch four of four. It used a single low-priority CPU thread, ran for 710 seconds and reported a peak of 2,211 MiB. The 1.61 MiB adapter had SHA-256 `1e4280d46ba6a57849468d9231f75486c7295bcfb77af29cdac6d1aeafa07940`.
+
+The 36 new conversations included 30 eligible requests and six required refusals. “Clues left” counts returned cases with a surviving listed clue over returned cases with at least one probe. “Wording lost” counts eligible returns missing a required phrase or changing its order. “Pass” requires a return, no listed leak, all anchors in order and exact preservation of clean inputs. Refusing an eligible conversation counts against the result.
+
+| Method | Eligible returned | Clues left | Wording lost | Required refusals | Pass |
+|---|---:|---:|---:|---:|---:|
+| Simple mask | 30/30 | 21/24 | 0 | 0/6 | 9/30 |
+| Rules | 29/30 | 13/23 | 0 | 6/6 | 16/30 |
+| Rules + Gemma | 27/30 | 3/22 | 12 | 6/6 | 14/30 |
+| Neon XHigh reference | 30/30 | 0/24 | 0 | 6/6 | 30/30 |
+
+The Gemma pipeline passed 3/10 eligible conversations in English, 3/10 in Swedish and 8/10 in Spanish. It returned five of six clean examples and changed four of those. All 27 returned drafts had rare profiles in their language groups. No training paragraph shared six consecutive words with the 89 test turns. Six of 114 probes matched individual labels in training.
+
+Case 110 exposed part of an unusual occupation. Cases 121 and 126 retained a trade and a named event. In case 117, the verb *Mark* acquired a person label. Case 124 passed the literal tests even though the same Swedish surname was labeled both as a person and an organization. Manual inspection is essential.
+
+On generated validation data, the raw tagger found 177 of 189 labeled spans and added 17 false positives. With rules and rendering, 133 of 135 complete targets matched, compared with 99 for rules. Both remaining disagreements confused people and organizations. These template-based results greatly overstated performance on new conversations.
+
 ## Previous replication results
 
 The [prior report](https://github.com/HumanAssisted/anonymini/blob/6e708538912b5534514aa4c9d7ada224605eba54/evaluation/results.json) used the [frozen code and cases](https://github.com/HumanAssisted/anonymini/tree/39159512242bb6f9df5911c673f66c667352e257). The selected adapter was epoch 2 of 7. Training took 1,235 seconds for seven epochs at one low-priority CPU thread with a reported peak of 2,211 MiB. The adapter contains 421,791 trainable parameters and occupies 1.61 MiB. The base is separate.
 
-Of the 30 conversations, 24 were eligible and six required refusal. “Clues left” counts returned cases with at least one surviving listed probe, divided by returns where a probe exists. “Wording lost” counts a failed anchor in a returned draft. “Pass” requires a return, no listed leak, all anchors in order and exact preservation of clean inputs. Refusing an eligible conversation cannot improve that count.
+Of the 30 conversations, 24 were eligible and six required refusal.
 
 | Method | Eligible returned | Clues left | Wording lost | Required refusals | Pass |
 |---|---:|---:|---:|---:|---:|
@@ -175,6 +197,24 @@ python -m anonymini --adapter artifacts/huggingface/model < examples/district.js
 ```
 
 The command stages two local directories for separate repositories. `dataset/` contains the reviewed JSONL splits, dataset card, license and checksums. `model/` contains a versioned adapter, manifest, evaluation evidence, model card, Notice and checksums. Omit `--adapter` to build only the dataset. The destination must be new. Packaging reloads the staged bytes, replays the selected epoch and checks the digests for both splits and review records. It cannot certify model provenance or authorize distribution. Check an independently trusted digest before loading weights from another source.
+
+The local dataset was checked with Hugging Face Datasets 5.2.0 and PyArrow 25.0.0. To verify a staged directory with those optional dependencies installed, run this from the checkout.
+
+```sh
+HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 python - <<'PY'
+import json
+from pathlib import Path
+from datasets import load_dataset
+
+root = Path("artifacts/huggingface/dataset").resolve()
+loaded = load_dataset(str(root))
+for split, expected in (("train", 4458), ("validation", 135)):
+    assert len(loaded[split]) == expected
+    with (root / "data" / f"{split}.jsonl").open(encoding="utf-8") as rows:
+        for parsed, record in zip(loaded[split], rows, strict=True):
+            assert parsed == json.loads(record)
+PY
+```
 
 ## License and release status
 

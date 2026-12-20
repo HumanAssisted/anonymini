@@ -61,6 +61,39 @@ class LocalGemmaTests(unittest.TestCase):
         with self.assertRaisesRegex(Reject, "size"):
             self.model.detect("word " * 300)
 
+    def test_local_examples_keep_conditions_roles_and_refusals(self):
+        from anonymini.audit import validate_envelope
+        from anonymini.pipeline import draft
+        from anonymini.schema import parse
+
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        expected = {
+            "city": [
+                "[PERSON_1] proposed a meeting in a larger city in Sweden.",
+                "I can review the draft. I did not agree to it.",
+                "[PERSON_1] asked for a reply.",
+            ],
+            "district": ["I could meet in a district in Stockholm if we keep the rent unchanged."],
+            "counteroffer": [
+                "I could pay [MONEY_1], but not [MONEY_2].",
+                "I accept [MONEY_1] if you wait.",
+            ],
+            "billing": [
+                "I am [ADULT] and [ETHNICITY_1]. I could pay [MONEY_1] if the invoice is corrected.",
+                "I disputed the charge to account [ACCOUNT_1]. I did not authorize a payment.",
+                "Please send the corrected invoice to [CONTACT_1].",
+            ],
+            "description": [
+                "I can return [DETAIL_1] if you pay for shipping.",
+                "I can discuss shipping. I haven't agreed to pay.",
+            ],
+        }
+        for name, target in expected.items():
+            with self.subTest(example=name):
+                view = parse(json.loads((examples / f"{name}.json").read_text(encoding="utf-8")))
+                output = draft(view, self.model)
+                self.assertEqual(validate_envelope(view, output), target)
+
     def test_invalid_checkpoint_is_not_a_rules_fallback(self):
         from anonymini.model import load
 

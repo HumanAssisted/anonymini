@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from anonymini.audit import probe_hits, residual
 from anonymini.hai import typed_candidate
 from anonymini.schema import KINDS, LANGUAGES, Reject
 from evaluation.score import blind_prompt, fixtures, score
@@ -35,6 +36,9 @@ class CorpusTests(unittest.TestCase):
         for split in ("train", "validation"):
             for r in paragraphs(split):
                 result = render(r)
+                clues = [s.source(r["text"]) for s in annotations(r)]
+                self.assertEqual(probe_hits([result], clues), 0, r["id"])
+                self.assertFalse(residual([result]), r["id"])
                 if not r["spans"]:
                     self.assertEqual(r["text"], result)
                 for s in annotations(r):
