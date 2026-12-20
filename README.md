@@ -70,7 +70,7 @@ Example draft, with fresh speaker labels on each call.
 
 - Exit 0 returns a candidate for review. Exit 2 on a rejected request returns a short code such as `{"status":"abstain","reason":"ambiguous"}`. No partial turns, original-to-placeholder maps, names or identifiers accompany a rejection.
 - The CLI accepts at most 32 KiB, 32 turns and 1,600 code points per paragraph. The learned path also limits each paragraph to 256 model tokens and 256 word or punctuation units. Split paragraphs upstream only at natural boundaries within the same view. Oversize input is rejected whole. Controls, mixed scripts, noncanonical Unicode, literal placeholder markup, unexpected metadata and duplicate JSON keys can cause rejection.
-- Repeated mentions use local aliases. Numbers on people and amounts reflect encounter order and have no cross-conversation meaning. Age bands cover 18–29, 30–49, 50–69 and 70+. An identical amount string gets the same placeholder. Different spellings or units can receive different labels. Explicit rent and salary statements can carry an amount even without a currency. The renderer never converts currency. A single date receives a broad within-year period where unambiguous. Multiple fully specified dates become `[DATE_ORDER_1]`, `[DATE_ORDER_2]` and so on, ranked from the earliest even when mentioned out of order. Ambiguous dates can lose ordering information. Durations retain their unit. Unusual roles, events, organizations and combinations can require broader wording or rejection.
+- Repeated mentions use local aliases. Matching treats extra spaces inside names as equivalent. In Swedish a final *s* may be possessive. Unresolved surnames can cause the whole view to be withheld. Numbers on people and amounts reflect encounter order and have no cross-conversation meaning. Age bands cover 18–29, 30–49, 50–69 and 70+. An identical amount string gets the same placeholder. Different spellings or units can receive different labels. Explicit rent and salary statements can carry an amount even without a currency. The renderer never converts currency. A single date receives a broad within-year period where unambiguous. Multiple fully specified dates become `[DATE_ORDER_1]`, `[DATE_ORDER_2]` and so on, ranked from the earliest even when mentioned out of order. Ambiguous dates can lose ordering information. Durations retain their unit. Unusual roles, events, organizations and combinations can require broader wording or rejection.
 - Spoken-out contacts, ambiguous surnames, suspected instructions, underage cues, identity material and secrets are vetoes. Screening is heuristic. Absence of a cue never confirms eligibility. Keep all originals intact and exclude real people, private assistant messages, signing evidence, minors and protected benchmarks from this experiment.
 
 ### HAI preparation boundary
@@ -97,6 +97,15 @@ python -m research.review check --split validation --decisions research/validati
 ```
 
 The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **5,034 training and 207 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
+
+The scanner found no entities in the training paragraph below. Codex marked characters 19 through 70 as one `DETAIL` span because the combination of doors, color and location could identify the house.
+
+| Stage | Paragraph |
+|---|---|
+| Source | You will recognize the house with seven blue doors behind the old ferry. I need the deposit back. |
+| Reviewed target | You will recognize `[DETAIL_1]`. I need the deposit back. |
+
+The request for the deposit stays intact. In another pair, “Mark the wooden boxes with tape” remains unchanged and “Mark counted the broken tiles” starts with `[PERSON_1]`. These are training labels. Model behavior on new wording can differ.
 
 Each queue entry contains the fictional source, deterministic seed spans, authored proposal, rendered target and a binding to that exact review. Compare one paragraph at a time. Check for direct identifiers, details that could be joined, lost constraints and changes to consent. Exclude unresolved cases.
 

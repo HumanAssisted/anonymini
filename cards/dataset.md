@@ -35,9 +35,22 @@ Each line is a JSON object. `text` is one fictional paragraph. `target` is its c
 
 Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety. Longer examples contrast ordinary requests and repair details with sensitive spans, so a reviewer can check that the draft preserves who acted and what was disputed.
 
+## Example from the training split
+
+The scanner found no entities in the training paragraph below. Codex marked characters 19 through 70 as one `DETAIL` span because the combination of doors, color and location could identify the house.
+
+| Stage | Paragraph |
+|---|---|
+| Source | You will recognize the house with seven blue doors behind the old ferry. I need the deposit back. |
+| Reviewed target | You will recognize `[DETAIL_1]`. I need the deposit back. |
+
+The request for the deposit stays intact. In another pair, “Mark the wooden boxes with tape” remains unchanged and “Mark counted the broken tiles” starts with `[PERSON_1]`. These are training labels. Model behavior on new wording can differ.
+
+The row ID is `950b506f93d20c4b7ba31118`. Its `seed_spans` list is empty. Its `spans` list contains `[{"start":19,"end":71,"kind":"DETAIL"}]`.
+
 ## Reproduce and inspect
 
-The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/5b6d0ea3df83158ce10a4b255872c08cc6b62dfc/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
+The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/89e87dc4ab7e910cd43c2b3e9892a5151b70722f/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
 
 ```python
 from pathlib import Path

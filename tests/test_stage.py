@@ -23,6 +23,23 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(len({r["family"] for r in rows}), families)
             self.assertEqual({r["id"] for r in rows}, set(decisions(ledger)))
 
+    def test_card_example_replays_a_contextual_correction(self):
+        from research.pack import card
+        from research.review import ticket
+
+        note = card("dataset", edition="test", train=2, validation=1, reviewed=3, disagreements=1)
+        row = next(r for r in paragraphs("train") if r["id"] == "950b506f93d20c4b7ba31118")
+        review = ticket(row)
+        self.assertEqual(review["seed"], [])
+        self.assertTrue(review["disagreement"])
+        (span,) = row["spans"]
+        self.assertEqual(span["kind"], "DETAIL")
+        self.assertIn(row["id"], note)
+        self.assertIn(row["text"], note)
+        self.assertIn(json.dumps(row["spans"], separators=(",", ":")), note)
+        self.assertIn(review["target"], note.replace("`", ""))
+        self.assertIn("I need the deposit back.", review["target"])
+
     def test_no_holdout_or_extra_content_is_staged(self):
         with tempfile.TemporaryDirectory() as base:
             target = Path(base) / "bundle"
