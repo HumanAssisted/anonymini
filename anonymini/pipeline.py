@@ -7,7 +7,15 @@ from datetime import date
 
 from .amounts import offers
 from .audit import residual, validate_envelope
-from .descriptions import DAMAGE_TAIL, DETAIL_LABEL, detail_kind
+from .descriptions import (
+    BY_NOUN,
+    DAMAGE_TAIL,
+    DETAIL_LABEL,
+    PRODUCT_HEAD,
+    PRODUCT_MODIFIER,
+    SELF_DESCRIPTION,
+    detail_kind,
+)
 from .references import object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
     CITY,
@@ -17,6 +25,7 @@ from .rules import (
     GROUP,
     MONTHS,
     NON_NAMES,
+    ORIGIN_ROLE,
     PROPER,
     age_number,
     deterministic,
@@ -80,7 +89,7 @@ ATTACHED_DETAIL = re.compile(
 # A split inside a modifier can leave a decoration, mark or exact location
 # immediately after the replacement. A longer rule match takes precedence.
 _DANGLING = re.compile(
-    r"\b(?:with|bearing|on|in|along|under|from|of|med|på|vid|av|från|i|con|de|del|en|bajo)$",
+    r"(?<!-)\b(?:with|bearing|on|in|along|under|from|of|med|på|vid|av|från|i|con|de|del|en|bajo)$",
     re.I,
 )
 
@@ -153,6 +162,35 @@ def refine(text, s):
             a += 1
         while a < b and text[b - 1] in ".,;:!?() \t":
             b -= 1
+    if s.kind == "DETAIL":
+        if PRODUCT_HEAD.match(text[b:]) and (product := PRODUCT_MODIFIER.fullmatch(text[a:b])):
+            a += product.start("mark")
+        elif year := re.fullmatch(r"(?:(?:the|år|el) +)?((?:19|20)\d\d)", text[a:b], re.I):
+            return Span(a + year.start(1), b, "DATE")
+        if mark := re.match(r"(?:med|with|con) +(?=\w)", text[a:b], re.I):
+            if re.match(
+                r"[^\W\d_]*(?:fläckar|stains?|scratches|manchas?|arañazos)\b",
+                text[a + mark.end() : b],
+                re.I,
+            ):
+                a += mark.end()
+        # Keep attribution and the action outside the object description.
+        manner = re.match(
+            r"(?:who (?:repaired|fixed|restored)|som (?:lagade|reparerade|renoverade)|"
+            r"que (?:reparó|arregló|restauró)) +(?=\w)",
+            text[a:b],
+            re.I,
+        )
+        if manner:
+            a += manner.end()
+        after = re.search(
+            r" +(?:across|beside|behind|outside|inside|under|near) +"
+            r"(?:our|their|my|your|her|his|the)$",
+            text[a:b],
+            re.I,
+        )
+        if after and re.match(r" +[^\W\d_]", text[b:]):
+            b = a + after.start()
     if s.kind == "DETAIL" and (damage := DAMAGE_TAIL.search(text[a:b])):
         b = a + damage.start()
     if (
@@ -575,6 +613,7 @@ class Renderer:
         self.links = object_links(view, groups)
         self.ids = defaultdict(dict)
         self.places = set()
+        self.product_names = set()
         self.days = {}
         self.risks = set()
         self.source = clean(" ".join(t.text for t in view.turns))
@@ -585,6 +624,13 @@ class Renderer:
                     self.days[value] = day
                 if span.kind == "PLACE":
                     self.places.add(place_key(value))
+                if (
+                    span.kind == "DETAIL"
+                    and PRODUCT_HEAD.match(turn.text[span.end :])
+                    and (product := PRODUCT_MODIFIER.fullmatch(span.source(turn.text)))
+                    and product.start("mark") == 0
+                ):
+                    self.product_names.add(value)
                 if span.kind in DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"}:
                     self.risks.add(span.kind)
         self.distinguish_cities = len(self.places.intersection(CITY)) > 1
@@ -668,7 +714,16 @@ class Renderer:
             copied.append(text[offset : s.start])
             replacement = self.links.get((turn_index, s))
             if replacement is None:
-                replacement = self.replace(s.kind, s.source(text))
+                kind = s.kind
+                if kind == "DETAIL":
+                    role = ORIGIN_ROLE.match(text, s.start)
+                    if role and role.end() == s.end:
+                        kind = "ORIGIN"
+                    elif SELF_DESCRIPTION.search(text[: s.start]):
+                        kind = "SELF_DESCRIPTION"
+                    elif clean(s.source(text)) in self.product_names:
+                        kind = "PRODUCT_NAME"
+                replacement = self.replace(kind, s.source(text))
             elif protected(s.source(text), s.kind):
                 raise Reject("meaning")
             replacements.append(replacement)
@@ -685,6 +740,10 @@ class Renderer:
             or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))
         ):
             raise Reject("recognition")
+        # Generic detector tags are useful in the review queue. A final
+        # draft must have a defensible, more informative replacement.
+        if any(label.startswith("[DETAIL_") for label in replacements):
+            raise Reject("unsupported_detail")
         return result, replacements
 
 
@@ -729,7 +788,28 @@ _IMPERATIVE = {
 }
 
 
+# Unmodified common damage describes the complaint. Longer distinguishing
+# phrases are still subject to the full detection and rendering policy.
+_DAMAGE_WORDS = {
+    "en": {"dent", "scratch", "stain", "crack", "tear", "damage"},
+    "sv": {
+        "buckla",
+        "bucklan",
+        "repa",
+        "repan",
+        "fläck",
+        "fläcken",
+        "spricka",
+        "sprickan",
+        "skadan",
+    },
+    "es": {"abolladura", "arañazo", "mancha", "grieta", "daño"},
+}
+
+
 def grammatical_use(text, span, language):
+    if span.kind == "DETAIL" and span.source(text) in _DAMAGE_WORDS[language]:
+        return True
     if (
         span.kind == "PERSON"
         and span.start == 0
@@ -738,6 +818,18 @@ def grammatical_use(text, span, language):
         and _IMPERATIVE[language].match(text)
     ):
         return True
+    if span.kind in {"DETAIL", "ETHNICITY", "JOB"}:
+        if language == "sv" and clean(span.source(text)) in {"han", "hon", "hen"}:
+            return bool(re.match(r" +som +\w", text[span.end :], re.I))
+        if language == "en" and span.source(text) in {"Polish", "polish"}:
+            # A request to polish a surface, not evidence of origin.
+            return bool(
+                re.match(r" +(?:the|our|your|my|these|those) +[a-z]", text[span.end :])
+                and (
+                    not text[: span.start]
+                    or re.search(r"\b(?:please|to|could you) +$", text[: span.start], re.I)
+                )
+            )
     if language == "es" and span.kind in {"ETHNICITY", "DETAIL", "JOB"}:
         # Keep the predicate in an indirect statement. No title-case names.
         return span.source(text) in {
@@ -757,6 +849,30 @@ def grammatical_use(text, span, language):
     return False
 
 
+def joined_nouns(text, predictions):
+    """Recover a known hyphenated common noun split into conflicting BIO tags."""
+    if len(predictions) < 2 or "-" not in text:
+        return predictions
+    for match in re.finditer(r"\b[^\W\d_]+(?:-[^\W\d_]+)+\b", text):
+        if clean(match[0]) not in BY_NOUN:
+            continue
+        noun = Span(*match.span(), "DETAIL")
+        pieces = [s for s in predictions if s.overlaps(noun)]
+        if (
+            len(pieces) >= 2
+            and pieces[0].start == noun.start
+            and pieces[-1].end == noun.end
+            and any(s.kind == "DETAIL" for s in pieces)
+            and all(s.kind in {"DATE", "EVENT", "JOB", "DETAIL"} for s in pieces)
+            and all(
+                text[left.end : right.start] in {"", "-"}
+                for left, right in zip(pieces, pieces[1:], strict=False)
+            )
+        ):
+            predictions = sorted([s for s in predictions if s not in pieces] + [noun])
+    return predictions
+
+
 def detect(view, detector):
     screen_view(view)
     groups = []
@@ -767,7 +883,7 @@ def detect(view, detector):
         extra = [] if detector is None else checked(text, detector.detect(text))
         extra = [
             s
-            for s in extra
+            for s in joined_nouns(text, extra)
             if not grammatical_use(text, s, view.language)
             and not ordinary_reference(text, s, view.language)
             and not spans_joined_by_relation(text, seeds, s, view.language)

@@ -142,6 +142,95 @@ class MoneyTests(unittest.TestCase):
 
 
 class ObjectTests(unittest.TestCase):
+    def test_common_heads_for_special_equipment_and_property(self):
+        for lang, description, label in (
+            ("en", "a guitar case covered in amber stars", "INSTRUMENT_CASE"),
+            ("en", "the restored mandolin with ivory tuning knobs", "MUSICAL_INSTRUMENT"),
+            ("en", "a hand-built fruit press with a deer emblem", "WORKSHOP_EQUIPMENT"),
+            ("en", "the converted warehouse loft above the old mill", "APARTMENT"),
+            ("en", "a greenhouse with a copper chimney", "BUILDING"),
+            ("sv", "vindslägenheten med mosaik", "APARTMENT"),
+            ("sv", "det runda takfönstret", "WINDOW"),
+            ("sv", "väggtavlan med en ekram", "ARTWORK"),
+            ("sv", "flygbiljetterna", "TICKET"),
+            ("es", "nuestra prensa tallada a mano", "WORKSHOP_EQUIPMENT"),
+            ("es", "la seda morada con bordado rojo", "TEXTILE"),
+            ("es", "un manuscrito pintado a mano", "DOCUMENT"),
+            ("es", "mi microscopio de cobre", "DEVICE"),
+        ):
+            with self.subTest(language=lang, description=description):
+                self.assertEqual(detail_kind(description, lang), label)
+
+    def test_keep_repairs_ordinary_damage_and_pronouns(self):
+        class Proposed:
+            def detect(self, text):
+                if text.startswith("Hon "):
+                    return [Span(0, 3, "DETAIL"), Span(4, text.index(" ringde"), "DETAIL")]
+                return [Span(text.index("my "), text.index("."), "DETAIL")]
+
+        self.assertEqual(
+            render("Hon som reparerade takfönstret ringde.", language="sv", detector=Proposed()),
+            ["Hon som reparerade [WINDOW_1] ringde."],
+        )
+        self.assertEqual(
+            render("Please return my old mandolin with a cracked bridge.", detector=Proposed()),
+            ["Please return my [MUSICAL_INSTRUMENT_1] with a cracked bridge."],
+        )
+
+    def test_a_verb_is_not_a_demographic_claim(self):
+        class Word:
+            def detect(self, text):
+                start = text.index("Polish")
+                return [Span(start, start + 6, "ETHNICITY")]
+
+        self.assertEqual(
+            render("Please Polish our chairs.", detector=Word()), ["Please Polish our chairs."]
+        )
+        self.assertEqual(
+            render("The Polish supplier called.", detector=Word()),
+            ["The [ORIGIN_1] supplier called."],
+        )
+        self.assertEqual(render("My Mexican neighbor called."), ["My [ORIGIN_1] neighbor called."])
+        self.assertEqual(
+            render("I am Diné and I declined."), ["I am [ETHNICITY_1] and I declined."]
+        )
+        self.assertEqual(render("I drove a Cherokee."), ["I drove [VEHICLE_1]."])
+
+    def test_an_implied_vehicle_can_be_named_again_without_guessing_a_speaker(self):
+        self.assertEqual(
+            render("I parked a Calvino.", "The Calvino is still here."),
+            ["I parked [VEHICLE_1].", "[VEHICLE_1] is still here."],
+        )
+        self.assertEqual(render("Jag körde en Noreli.", language="sv"), ["Jag körde [VEHICLE_1]."])
+        self.assertEqual(render("Conduje un Verolin.", language="es"), ["Conduje [VEHICLE_1]."])
+        self.assertEqual(render("Calvino asked for help."), ["[PERSON_1] asked for help."])
+
+    def test_split_common_heads_and_unmodified_damage(self):
+        class Fragments:
+            def detect(self, text):
+                return [Span(0, 5, "DATE"), Span(5, 8, "DETAIL"), Span(15, 19, "DETAIL")]
+
+        self.assertEqual(
+            render("Carry-on has a dent.", detector=Fragments()),
+            ["[LUGGAGE_ITEM_1] has a dent."],
+        )
+        self.assertEqual(detail_kind("min silverkompass", "sv"), "DEVICE")
+        self.assertEqual(
+            render("I am a Kurdish-British resident."), ["I am a [ETHNICITY_1] resident."]
+        )
+
+    def test_an_unknown_description_withholds_the_entire_view(self):
+        class Unknown:
+            def detect(self, text):
+                return (
+                    []
+                    if "Zelvon" not in text
+                    else [Span(text.index("Zelvon"), text.index("."), "DETAIL")]
+                )
+
+        with self.assertRaisesRegex(Reject, "^unsupported_detail$"):
+            render("I can pay $450.", "I still need the Zelvon.", detector=Unknown())
+
     def test_references_with_location_verbs_and_compound_nouns(self):
         for lang, first, later, expected in (
             (
@@ -416,7 +505,7 @@ class ObjectTests(unittest.TestCase):
             ("en", "the boat with a piano on the deck", "BOAT"),
             ("en", "the painting of a suitcase", "ARTWORK"),
             ("en", "the suitcase repair shop", "SHOP"),
-            ("en", "the only piano tuner", "DETAIL"),
+            ("en", "the only piano tuner", "JOB"),
             ("en", "the mysterious Florinex", "DETAIL"),
             ("en", "the luggage with my initials", "LUGGAGE_ITEM"),
             ("en", "a hurdy-gurdy from the parade", "MUSICAL_INSTRUMENT"),

@@ -312,6 +312,10 @@ class DistributionTests(unittest.TestCase):
                 training_count=5,
                 validation_count=2,
                 comparison="test replay",
+                utility_exact=70,
+                reference_exact=27,
+                dialogue_exact=21,
+                dialogue_labels=22,
                 total=4,
                 returned_eligible=2,
                 eligible=3,
@@ -326,3 +330,5 @@ class DistributionTests(unittest.TestCase):
         )
         self.assertEqual(model.data.license, "gemma")
         self.assertEqual(model.data.base_model, "google/gemma-3-270m")
+        for measure in ("70/72", "27/30", "21/24", "22/24"):
+            self.assertIn(measure, model.text)

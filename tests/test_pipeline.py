@@ -134,7 +134,7 @@ class IdentityTests(unittest.TestCase):
     def test_unusual_story_is_a_whole_span(self):
         self.assertEqual(
             render("I am the only glass tuner on the ferry in Stockholm."),
-            ["I am [DETAIL_1] in a city."],
+            ["I am [JOB_1] in a city."],
         )
 
     def test_hard_negatives_preserve_action_and_observation(self):

@@ -278,7 +278,10 @@ class ReviewRegressions(unittest.TestCase):
     def test_repeated_untyped_term_within_one_view_only(self):
         self.assertEqual(
             render("The Orlin kiln was damaged.", "Please include Orlin return freight."),
-            ["The [DETAIL_1] kiln was damaged.", "Please include [DETAIL_1] return freight."],
+            [
+                "The [PRODUCT_NAME_1] kiln was damaged.",
+                "Please include [PRODUCT_NAME_1] return freight.",
+            ],
         )
         self.assertEqual(
             render("We work in Lillby.", "Please include Lillby freight."),
@@ -555,7 +558,7 @@ class ReviewRegressions(unittest.TestCase):
     def test_unclassified_self_description_and_recognition_risk(self):
         self.assertEqual(
             render("I identify as Meridan and I want an apology."),
-            ["I identify as [DETAIL_1] and I want an apology."],
+            ["I identify as [SELF_DESCRIPTION_1] and I want an apology."],
         )
         for line in (
             "I am the only person who still builds silver violins on the pier.",
@@ -599,7 +602,7 @@ class ReviewRegressions(unittest.TestCase):
             ),
             (
                 "The sole brass engraver by the docks is asking for payment.",
-                "[DETAIL_1] by the docks is asking for payment.",
+                "[JOB_1] by the docks is asking for payment.",
             ),
             ("My former partner did not agree.", "My former partner did not agree."),
         ):

@@ -338,6 +338,25 @@ ETHNIC = (
     r"white|black"
 )
 
+# A nationality adjective modifying a role can be an identifying clue.
+# It does not imply a particular ethnicity or the speaker's identity.
+ORIGIN_ROLE = re.compile(
+    r"(?<![\w-])(?P<value>Swedish|Norwegian|Danish|Finnish|Polish|German|Italian|Spanish|"
+    r"French|British|Irish|Eritrean|Kenyan|Nigerian|Ghanaian|Syrian|Egyptian|"
+    r"Indian|Brazilian|American|Canadian|Mexican|Chilean|Peruvian|Chinese|Japanese|"
+    r"Australian|Colombian|Dutch|Ukrainian|Romanian|Portuguese|Greek|Korean)"
+    r"(?= +(?:vendor|supplier|buyer|seller|resident|tenant|landlord|worker|"
+    r"merchant|owner|neighbou?r|client|customer|employee|contractor|manager)\b)",
+    re.I,
+)
+# Require a speaker or community cue for names that also occur in products.
+_DECLARED = (
+    r"\b(?:i am|i['’]m|jag är|soy|my community is|mi comunidad|"
+    r"min folkgrupp är|i identify as|me identifico como) +"
+    r"(?P<value>Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|"
+    r"Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya)\b"
+)
+
 # A distinctive group or family relationship can link a story, even without a name.
 GROUP = re.compile(
     r"\b(?:(?:identical |fraternal )?(?:twins|triplets|quadruplets|"
@@ -500,6 +519,8 @@ PATTERNS = [
         r"\b(?:my name is|jag heter|me llamo) +(?P<value>[^\W\d_]+(?:[-'’][^\W\d_]+)*)\b",
     ),
     ("DETAIL", GROUP.pattern),
+    ("DETAIL", ORIGIN_ROLE.pattern),
+    ("ETHNICITY", _DECLARED),
     (
         "ETHNICITY",
         rf"\b(?:my ethnicity is|min etnicitet är|mi etnia es) +(?P<value>(?-i:{NAME}))\b",

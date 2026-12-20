@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, NOUNS, detail_kind
+from .descriptions import BRANDED, NOUNS, detail_kind, named_item, vehicle_at
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -226,7 +226,7 @@ def _brand_pattern(view, groups):
         for turn, spans in zip(view.turns, groups, strict=True)
         for span in spans
         if span.kind == "DETAIL"
-        and (m := BRANDED[lang].match(span.source(turn.text)))
+        and (m := named_item(turn.text, span, lang))
         and not re.fullmatch(_COLORS[lang], clean(m["mark"]))
     }
     return (
@@ -258,7 +258,7 @@ def _candidates(text, spans, lang, mark_ref, quoted):
                 x.start <= match.start("mark")
                 and x.end >= match.end("mark")
                 and x.kind == "DETAIL"
-                and BRANDED[lang].match(x.source(text))
+                and named_item(text, x, lang)
                 for x in overlaps
             ):
                 continue
@@ -302,7 +302,7 @@ def object_links(view, groups):
         for s, annotated in sorted(candidates.items()):
             raw = s.source(text)
             value = " ".join(clean(raw).split())
-            kind = detail_kind(raw, lang)
+            kind = "VEHICLE" if vehicle_at(text, s, lang) else detail_kind(raw, lang)
             ellipsis = lang == "en" and value.endswith(" one") and _REF[lang].fullmatch(value)
             brand = brand_refs.get(s)
             if kind not in NOUNS and not (ellipsis or brand):
@@ -372,7 +372,7 @@ def object_links(view, groups):
             else:
                 counts[kind] += 1
                 item = _Object(kind, counts[kind], owner, color, (i, s.start), quoted=quoted)
-                if branded := BRANDED[lang].match(raw):
+                if branded := named_item(text, s, lang):
                     item.mark = clean(branded["mark"])
                 objects.append(item)
             if owner and not item.owner:

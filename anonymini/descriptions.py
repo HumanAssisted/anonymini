@@ -7,7 +7,11 @@ from .schema import clean
 # Only public, ordinary categories may reach a placeholder. Rare artifacts
 # deliberately share a parent. Never transcribe a brand, model or free-text noun.
 NOUNS = {
-    "WORKSHOP_EQUIPMENT": "pottery kiln|ceramic kiln|printing press|wood lathe|weaving loom|keramikugnen|glasugnen|vävstolen|telar",
+    "WORKSHOP_EQUIPMENT": (
+        "pottery kiln|ceramic kiln|printing press|wood lathe|weaving loom|cider press|fruit press|"
+        "wine press|kiln|lathe|loom|furnace|keramikugnen|glasugnen|vävstolen|tryckpressen|"
+        "svarven|pressen|telar|horno|prensa|torno"
+    ),
     "SUITCASE": "suitcase|resväska|resväskan|maleta|valija",
     "LUGGAGE_ITEM": "luggage|baggage|carry-on|bagage|bagaget|equipaje|bulto",
     "BAG": "bag|purse|pouch|handbag|duffel|väska|väskan|skinnpåsen|bolsa|bolso",
@@ -21,7 +25,7 @@ NOUNS = {
     "BOX": "box|crate|låda|lådan|reseskrinet|caja",
     "CHEST": "chest|trunk|kista|kistan|cofre|baúl",
     "BICYCLE": "bicycle|bike|cykel|cykeln|kristallcykeln|bicicleta|bici",
-    "BOAT": "boat|canoe|sailboat|båt|båten|lampbåten|barco|bote|velero",
+    "BOAT": "boat|canoe|sailboat|kayak|rowboat|båt|båten|lampbåten|snipa|snipan|kanoten|kajaken|barco|bote|velero|canoa|kayak",
     "CAR": "car|automobile|bil|bilen|coche|automóvil|auto",
     "VEHICLE": "vehicle|van|truck|bus|fordon|fordonet|buss|bussen|vehículo|camión|furgoneta|autobús|triciclo",
     "TRAILER": "trailer|släp|släpet|remolque",
@@ -32,11 +36,32 @@ NOUNS = {
     "BENCH": "bench|bänk|bänken|banco de jardín",
     "CABINET": "cabinet|wardrobe|dresser|skåp|skåpet|byrå|byrån|armario|cómoda",
     "CHAIR": "chair|stol|stolen|silla",
-    "CLOCK": "clock|watch|klocka|klockan|reloj",
+    "CLOCK": "clock|watch|klocka|klockan|tornur|tornuret|fickuret|kyrkuret|vägguret|uret|reloj",
     "LAMP": "lamp|lampa|lampan|kopparlampan|lámpara",
     "KETTLE": "kettle|vattenkokaren|hervidor",
+    "KITCHEN_EQUIPMENT": (
+        "coffee urn|coffee maker|coffee machine|espresso machine|percolator|samovar|toaster|"
+        "kaffebryggaren|kaffeurnan|brödrosten|cafetera|tostadora"
+    ),
+    "AQUARIUM": "aquarium|fish tank|akvarium|akvariet|acuario|pecera",
+    "PLANT": "bonsai|orchid|seedling|rosebush|plant|orkidé|orkidén|plantan|planta|orquídea",
+    "DOCUMENT": (
+        "parchment|scroll|manuscript|certificate|document|manuskriptet|pergamentet|"
+        "dokumentet|intyget|pergamino|manuscrito|documento|certificado"
+    ),
+    "TICKET": "ticket|tickets|biljett|biljetten|biljetterna|billete|billetes|entrada|entradas",
+    "RENTAL": "rental|hyra|hyran|alquiler",
+    "WINDOW": "window|skylight|fönster|fönstret|ventana|claraboya",
+    "MATERIAL": (
+        "plastic|oak|pine|birch|walnut|plywood|marble|porcelain|plast|ek|furu|björk|marmor|"
+        "plástico|roble|pino|nogal|mármol|porcelana"
+    ),
+    "TEXTILE": (
+        "fabric|velvet|silk|satin|denim|linen|tyg|tyget|sammet|siden|linne|"
+        "tela|terciopelo|seda|satén|lino"
+    ),
     "GLOBE": "globe|jordgloben|globo",
-    "ARTWORK": "mosaic|mosaik|mosaiken|mosaico|painting|tavla|tavlan|cuadro|pintura",
+    "ARTWORK": "mosaic|mural|fresco|portrait|mosaik|mosaiken|mosaico|painting|tavla|tavlan|fresken|cuadro|pintura|retrato",
     "SCULPTURE": "sculpture|statue|statuette|träskulpturen|skulptur|skulpturen|statyett|escultura|estatua",
     "ORNAMENT": "ornament|figurine|brooch|mässingsälgen|stålblomman|broche|adorno",
     "MODEL": "model ship|model boat|model train|modellbåten|maqueta",
@@ -44,18 +69,27 @@ NOUNS = {
     "VIOLIN": "violin|fiol|fiolen|myntfiolen|violín",
     "MUSICAL_INSTRUMENT": (
         "musical instrument|instrument|instrumentet|instrumento|flaskharpa|skedorgeln|"
-        "clavichord|orchestrion|harmonium|calliope|hurdy-gurdy|aerófono|clavicordio"
+        "clavichord|orchestrion|harmonium|calliope|hurdy-gurdy|harpsichord|mandolin|horn|"
+        "cello|harp|guitar|trumpet|flute|clarinet|viola|banjo|accordion|drum|saxophone|oboe|"
+        "gitarren|hornet|harpan|mandolinen|cembalon|flöjten|dragspel|dragspelet|"
+        "aerófono|clavicordio|mandolina|guitarra|trompeta|violonchelo|flauta|arpa|acordeón"
     ),
-    "DEVICE": "device|astrolabe|zoetrope|autómata|astrolabio|zoótropo|gramófono|caleidoscopio",
+    "DEVICE": (
+        "device|astrolabe|zoetrope|telescope|microscope|projector|camera|compass|binoculars|"
+        "sextant|teleskopet|kameran|projektorn|kompass|kompassen|kikaren|sextanten|autómata|"
+        "astrolabio|zoótropo|gramófono|caleidoscopio|telescopio|microscopio|proyector|cámara|"
+        "brújula|prismáticos|sextante"
+    ),
     "PHONE": "phone|smartphone|mobile phone|mobil|mobilen|telefon|telefonen|teléfono|móvil",
     "COMPUTER": "computer|laptop|dator|datorn|portátil|ordenador|computadora",
     "HOUSE": "house|hus|huset|casa",
-    "APARTMENT": "apartment|flat|lägenhet|lägenheten|apartamento|piso",
+    "APARTMENT": "apartment|flat|loft|lägenhet|lägenheten|apartamento|piso",
     "CABIN": "cabin|cottage|stuga|stugan|cabaña",
     "ROOM": "room|attic|rum|rummet|vinden|habitación|ático",
-    "BUILDING": "building|windmill|mill|shed|kvarnen|byggnaden|molino|edificio",
+    "BUILDING": "building|windmill|mill|shed|greenhouse|barn|warehouse|kvarnen|byggnaden|växthus|växthuset|lagret|molino|edificio|invernadero|almacén",
+    "PREMISES": "premises|lokal|lokalen|local",
     "WORKSHOP": "workshop|studio|verkstad|verkstaden|ateljén|taller|estudio",
-    "SHOP": "shop|kiosk|bakery|butik|butiken|kiosken|tienda|quiosco|panadería",
+    "SHOP": "shop|kiosk|bakery|storefront|butik|butiken|kiosken|tienda|quiosco|panadería",
 }
 BY_NOUN = {word: kind for kind, words in NOUNS.items() for word in words.split("|")}
 ACTIVITIES = {
@@ -66,10 +100,47 @@ ACTIVITIES = {
     "ORGANIZING": r"hosting|ordnar|organizar",
     "ACTIVITY": r"taking|carrying|painting|bringing|building|running|transporting",
 }
-DETAIL_KINDS = frozenset(NOUNS) | ACTIVITIES.keys() | {"DETAIL"}
+# These categories are only applied *inside* already detected spans. Keep
+# them out of object matching, which could otherwise join an owner to an item.
+_NON_OBJECT = {
+    "SEASON": r"spring|summer|autumn|winter|vår(?:ens?)?|sommar(?:ens?)?|höst(?:ens?)?|vinter(?:ns?)?|primavera|verano|otoño|invierno",
+    "OWNER": r"(?:boat|car|shop|property|home) ?owner|(?:båt|bil|butiks|fastighets|hus)ägare[n]?|propietari[oa]",
+    "GROUP": r"(?:hantverks|arbets|musik|teater|projekt|dans|konstnärs)gruppen|(?:dance|theatre|music|craft) group",
+    "DAMAGE": r"(?:[^\W\d_]*)(?:stains?|fläckar|manchas?|repor|scratches|arañazos)",
+}
+# Explicit role nouns in a rare description can stand for an actor. Don't
+# misclassify the person as the object they work with ("a piano tuner").
+_ROLE = re.compile(
+    r"(?:[\w'-]+ +){0,5}(?:tuner|restorer|maker|engraver|bookbinder|"
+    r"craftsperson|carver|conservator|repairer|sailor|pilot|captain|"
+    r"illustrator|musician|weaver|smith|boatbuilder|clockmaker|watchmaker|"
+    r"violinist|pianist|artist|painter|tailor|baker|designer|architect|"
+    r"pianostämmaren|bokbindaren|konservatorn|urmakaren|gravören|kaptenen)|"
+    r"(?:ex)?(?:capitán|capitana|piloto|calígraf[oa]|restaurador[a]?|"
+    r"artesan[oa]|diseñador[a]?|ilustrador[a]?|grabador[a]?|encuadernador[a]?|"
+    r"afinador[a]?|músic[oa]|pianista|violinista)(?: +[^\W\d_]+){0,4}"
+)
+PRODUCT_HEAD = re.compile(
+    r" +(?:kiln|lathe|loom|press|stove|furnace|projector|camera|telescope|"
+    r"ugn|tryckpress|vävstol|kamera|horno|prensa|telar|cámara)\b",
+    re.I,
+)
+PRODUCT_MODIFIER = re.compile(
+    r"(?:(?i:the|a|an|my|your|our|den|det|mi|tu|el|la) +)?"
+    r"(?:(?i:cracked|broken|damaged|dented|scratched|faulty|new|old) +)?"
+    r"(?P<mark>[A-ZÀ-ÖØ-Þ][^\W\d_]{2,})"
+)
+SELF_DESCRIPTION = re.compile(r"\b(?:identify as|identifierar mig som|me identifico como) +$", re.I)
+DETAIL_KINDS = (
+    frozenset(NOUNS)
+    | ACTIVITIES.keys()
+    | _NON_OBJECT.keys()
+    | {"PRODUCT_NAME", "SELF_DESCRIPTION", "ORIGIN", "DETAIL"}
+)
 DETAIL_LABEL = "(?:" + "|".join(sorted(DETAIL_KINDS)) + r")_[1-9]\d*"
 _HEAD_END = re.compile(
-    r"[,;]|\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|"
+    r"[,;]|(?<!-)\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|"
+    r"covered|decorated|bearing|engraved|embroidered|adorned|trimmed|featuring|across|outside|through|"
     r"of|on|at|under|in|from|by|behind|above|beside|beneath|inside|near|"
     r"med|som|formad|av|på|från|vid|intill|ovanför|under|sydd|i|"
     r"con|que|del?|hech[ao]|pintad[ao]|cosid[ao]|en|junto|encima|bajo)\b"
@@ -79,11 +150,29 @@ _ES_COMPOUND = re.compile(
 )
 
 
+_ANIMAL = (
+    r"fox|lion|dragon|bird|owl|horse|bear|cat|dog|deer|fish|rabbit|"
+    r"räv|lejon|drake|fågel|uggla|häst|björn|katt|hund|hjort|fisk|kanin|"
+    r"zorro|león|dragón|pájaro|búho|caballo|oso|gato|perro|ciervo|pez|conejo"
+)
+_MATERIAL = (
+    r"brass|porcelain|ceramic|bronze|glass|wooden|wood|ivory|pewter|copper|gold|silver|"
+    r"mässing|porslin|brons|glas|trä|tenn|koppar|guld|latón|porcelana|bronce|cristal|"
+    r"madera|estaño|cobre|oro|plata"
+)
+_CRAFT = re.compile(
+    rf"\b(?:{_ANIMAL}) +(?:(?:with (?:its )?wings |med vingar |con (?:las )?alas )?"
+    rf"(?:made (?:of|from)|(?:gjort |gjord )?av|(?:hech[ao] )?de)) +(?:{_MATERIAL})\b"
+)
+
+
 def detail_kind(source, language):
     value = " ".join(clean(source).split())
-    if re.search(
-        r"\b(?:brass|porcelain|ceramic|bronze|glass|wooden|ivory) +(?:fox|lion|dragon|bird|owl|horse|bear|cat|dog|deer|fish|rabbit)\b",
-        _HEAD_END.split(value, 1)[0],
+    noun_phrase = re.sub(r"^(?:that|en|ett) +", "", value)
+    head_text = _HEAD_END.split(noun_phrase, 1)[0].strip()
+    sculpture = _CRAFT.search(noun_phrase)
+    if re.search(rf"\b(?:{_MATERIAL}) +(?:{_ANIMAL})$", head_text) or (
+        sculpture and sculpture.start() < len(head_text)
     ):
         return "ORNAMENT"
     for label, pattern in ACTIVITIES.items():
@@ -99,15 +188,43 @@ def detail_kind(source, language):
     head = _HEAD_END.split(value, 1)[0].split()
     if head and head[-1] == "painted":
         head.pop()
+    phrase = " ".join(head)
+    if _ROLE.fullmatch(phrase):
+        return "JOB"
+    for label, pattern in _NON_OBJECT.items():
+        if re.fullmatch(pattern, phrase):
+            return label
     if language == "es":
         # A Spanish head usually precedes its modifiers. Don't take a noun
         # from a complement ("el asa de la maleta").
-        if head and head[0] in {"un", "una", "mi", "tu", "su", "la", "el", "esa", "ese"}:
+        if head and head[0] in {
+            "un",
+            "una",
+            "mi",
+            "tu",
+            "su",
+            "nuestro",
+            "nuestra",
+            "la",
+            "el",
+            "esa",
+            "ese",
+        }:
             head = head[1:]
         if head and head[0] in {"gran", "pequeña", "pequeño", "viejo", "vieja"}:
             head = head[1:]
         return BY_NOUN.get(head[0], "DETAIL") if head else "DETAIL"
     if language == "sv" and head:
+        # Strip only known Swedish modifiers of otherwise common heads.
+        head[-1] = re.sub(
+            r"^(?:hörn|tak|vinds?|botten|källar)(?=(?:lägenhet(?:en)?|fönst(?:er|ret))$)|"
+            r"^(?:mässings|silver|koppar|fick|skepps|hand)(?=kompass(?:en)?$)|"
+            r"^(?:altar|olje|vägg)(?=tavlan?$)|^(?:trä|motor|rodd|segel)(?=(?:snipa|båt)(?:n|en)?$)|"
+            r"^(?:båt|tåg|buss|flyg|teater|konsert)(?=biljett(?:en|erna)?$)|"
+            r"^(?:tält|bil|båt|lokal|cykel)(?=hyran?$)",
+            "",
+            head[-1],
+        )
         if re.fullmatch(r"[^\W\d_]{3,}buss(?:en)?", head[-1]):
             return "VEHICLE"
         head[-1] = re.sub(
@@ -236,6 +353,8 @@ def distinctive_objects(text, language):
             and not _DAMAGE.search(detail)
         ):
             yield opener.start(), opener.end() + len(detail)
+    for match in DRIVEN[language].finditer(text):
+        yield match.span("item")
     for pattern in (BRANDED, _DECORATED, _EQUIPMENT):
         for match in pattern[language].finditer(text):
             yield match.span()
@@ -266,11 +385,36 @@ BRANDED = {
         r"(?:maleta|bolso|mochila|equipaje|bicicleta|coche|reloj) +" + _MARK + r"\b"
     ),
 }
+# Model names need not be in a brand list. Limit the implicit noun to an
+# indefinite article, a driving verb and a complete short complement.
+DRIVEN = {
+    lang: re.compile(rf"\b(?i:{verbs}) +(?P<item>(?:{articles}) +{_MARK})(?=[.!?]|$)")
+    for lang, verbs, articles in (
+        ("en", "drive|drives|drove|driving|parked", "a|an"),
+        ("sv", "kör|körde|parkerade", "en|ett"),
+        ("es", "conduje|conducía|conduzco|conduce|aparqué", "un|una"),
+    )
+}
+
+
+def vehicle_at(text, span, lang):
+    return next(
+        (m for m in DRIVEN[lang].finditer(text) if m.span("item") == (span.start, span.end)),
+        None,
+    )
+
+
+def named_item(text, span, lang):
+    return BRANDED[lang].match(span.source(text)) or vehicle_at(text, span, lang)
+
+
 # Only these ordinary damage phrases may be retained as a unit at the end
 # of a predicted description. A damaged item is often the basis of a dispute.
 DAMAGE_TAIL = re.compile(
     r" +(?:with (?:a |the )?(?:broken|missing|torn|jammed|cracked|loose|damaged) "
-    r"(?:handle|wheel|strap|zipper|zip|clasp|lock|lid|lining|leg|door)|"
+    r"(?:handle|wheel|strap|zipper|zip|clasp|lock|lid|lining|leg|door|bridge|hinge|string)|"
+    r"with (?:a |the )?(?:dent|scratch|crack)|med (?:en )?(?:buckla|repa|spricka)|"
+    r"con (?:una? )?(?:abolladura|grieta|arañazo)|"
     r"med (?:ett |en )?(?:trasig[t]?|skada[dt]) (?:handtag|hjul|lås|dragkedja)|"
     r"con (?:el |la )?(?:asa|rueda|cierre|cremallera) (?:rot[ao]|dañad[ao]))$",
     re.I,

@@ -191,14 +191,14 @@ class PrivacyTests(unittest.TestCase):
                 return [Span(start, start + len(self.part), "DETAIL")]
 
         for lang, phrase, tail, kind in (
-            ("en", "the small winged lion", "made of pewter", "DETAIL"),
-            ("sv", "en ensam drake", "av koppar", "DETAIL"),
-            ("sv", "ett litet lejon", "gjort av tenn", "DETAIL"),
+            ("en", "the small winged lion", "made of pewter", "ORNAMENT"),
+            ("sv", "en ensam drake", "av koppar", "ORNAMENT"),
+            ("sv", "ett litet lejon", "gjort av tenn", "ORNAMENT"),
             ("sv", "en statyett", "av en ovanlig lera", "SCULPTURE"),
             ("es", "un broche", "hecho del mismo oro", "ORNAMENT"),
             ("es", "la escultura", "de un cristal oscuro", "SCULPTURE"),
             ("en", "that model ship", "made of an unusual bronze", "MODEL"),
-            ("es", "un león con las alas", "de plata", "DETAIL"),
+            ("es", "un león con las alas", "de plata", "ORNAMENT"),
         ):
             with self.subTest(lang=lang):
                 whole = phrase + " " + tail
