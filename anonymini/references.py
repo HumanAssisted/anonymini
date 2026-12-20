@@ -1,0 +1,387 @@
+"""View-local object references. Leave uncertain ordinary language unchanged."""
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+from .descriptions import BRANDED, NOUNS, detail_kind
+from .schema import Reject, Span, checked, clean
+
+# Explicit singular references only. Pronouns do not assert a new identity.
+_LUGGAGE = {"BAG", "SUITCASE", "LUGGAGE_ITEM", "BACKPACK"}
+_GENERAL = {
+    "BAG": _LUGGAGE,
+    "LUGGAGE_ITEM": _LUGGAGE,
+    "VEHICLE": {"CAR", "VEHICLE", "TRAILER"},
+    "MUSICAL_INSTRUMENT": {"PIANO", "VIOLIN", "MUSICAL_INSTRUMENT"},
+}
+# Short references must be ordinary nouns, never the rare word that motivated
+# redaction. Keep ownership cues visible when part of a predicted span.
+_ALIASES = {
+    "en": "suitcase|luggage|bag|backpack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
+    "sv": "resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn",
+    "es": "maleta|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|ordenador",
+}
+_COLORS = {
+    "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold",
+    "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
+    "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa",
+}
+_REF = {
+    "en": re.compile(
+        rf"\b(?:the|this|that|my|your|our|their|his|her|a|an|another|the other) +(?:(?:{_COLORS['en']}) +)?"
+        rf"(?:{_ALIASES['en']})\b|\bthe +(?:{_COLORS['en']}) +one\b",
+        re.I,
+    ),
+    "sv": re.compile(
+        rf"\b(?:(?:den|det|min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
+        rf"(?:{_ALIASES['sv']})\b",
+        re.I,
+    ),
+    "es": re.compile(
+        rf"\b(?:el|la|mi|tu|su|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b",
+        re.I,
+    ),
+}
+_OWNER = re.compile(
+    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|deras|mi|tu|su) +", re.I
+)
+_INDEFINITE = {"a", "an", "another", "other", "en", "ett", "un", "una", "otra", "otro"}
+_QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
+# A compound modifier does not establish an object mention ("the bag maker").
+_FOLLOWS = re.compile(
+    r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|went|came|belongs?|broke|"
+    r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
+    r"before|after|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
+    r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
+    re.I,
+)
+
+
+_AFTER = {
+    "en": _FOLLOWS,
+    "sv": re.compile(
+        r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|stod|kvar|måste|har|hade|behöver|"
+        r"din|min|här|där|i|på|till|för|vid|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker)\b)",
+        re.I,
+    ),
+    "es": re.compile(
+        r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|fue|tiene|necesita|tengo|puede|puedes|"
+        r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|en|a|al)\b)",
+        re.I,
+    ),
+}
+
+
+# An object mention is a relation to an earlier anchor, not a new anchor just
+# because the tagger marks only the noun. Only ignore a prediction wholly
+# inside an ordinary common phrase. Revisit it using the full conversation.
+def ordinary_reference(text, prediction, language):
+    if prediction.kind != "DETAIL":
+        return False
+    for match in _REF[language].finditer(text):
+        if match.start() <= prediction.start and prediction.end <= match.end():
+            if re.search(r"[A-ZÀ-ÖØ-Þ]", match[0][1:]):
+                return False
+            if re.match(
+                r" +(?:with|made|bearing|med|av|con|del?|que)\b", text[match.end() :], re.I
+            ):
+                return False
+            return True
+    return False
+
+
+_CONNECTOR = re.compile(
+    r" *(?:,|and|or|beside|next to|alongside|near|between|och|eller|bredvid|intill|"
+    r"y|o|junto a|al lado de|cerca de) +",
+    re.I,
+)
+
+
+def spans_joined_by_relation(text, seeds, prediction, language):
+    """Protect two whole noun phrases when a prediction swallows their relation."""
+    if prediction.kind != "DETAIL":
+        return False
+    for left, right in zip(seeds, seeds[1:], strict=False):
+        if left.kind != "DETAIL" or right.kind != "DETAIL":
+            continue
+        if not (left.start <= prediction.start < prediction.end <= right.end):
+            continue
+        if _CONNECTOR.fullmatch(text[left.end : right.start]) and all(
+            detail_kind(s.source(text), language) in NOUNS for s in (left, right)
+        ):
+            return True
+    return False
+
+
+def _color(value, lang):
+    # Look only in the head phrase, never at the color of a decoration.
+    head = re.split(r"\b(?:with|med|con|que|bearing)\b", value, maxsplit=1)[0]
+    m = re.search(rf"\b({_COLORS[lang]})\b", head)
+    if not m:
+        return ""
+    color = m[1].replace("grey", "gray")
+    if lang == "sv" and color not in {"lila", "rosa"}:
+        color = color.removesuffix("a")
+    return color
+
+
+@dataclass(repr=False)
+class _Object:
+    kind: str
+    index: int
+    owner: str | None
+    color: str
+    first: tuple[int, int]
+    descriptions: set[str] = field(default_factory=set)
+    features: set[str] = field(default_factory=set)
+    mark: str = ""
+
+    @property
+    def label(self):
+        return f"[{self.kind}_{self.index}]"
+
+
+_PRECEDING_OWNER = re.compile(
+    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|deras|mi|tu|su) +$", re.I
+)
+
+
+def _owner(text, speaker, other):
+    if not (m := _OWNER.match(text)):
+        return "", ""
+    word = clean(m[1])
+    if word in {"my", "min", "mitt", "mi"}:
+        return speaker, m[0]
+    if word in {"your", "din", "ditt", "tu"}:
+        return other, m[0]
+    # Possessives outside the two speaker roles cannot establish identity.
+    return None, m[0]
+
+
+# Short descriptions can repeat a clue even when the object name is absent.
+# Compare only to earlier, already protected descriptors in this view.
+_FEATURE_CUE = {
+    "en": re.compile(r"\b(?:the|that) one with +", re.I),
+    "sv": re.compile(r"\b(?:den|det) med +", re.I),
+    "es": re.compile(r"\b(?:el|la) (?:de|con|que (?:tiene|lleva)) +", re.I),
+}
+_CLAUSE = re.compile(
+    r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
+    r"är|var|kom|har|behöver|tillhör|snälla|själv|först|här|där|nu|om|men|och|eller|"
+    r"es|era|está|fue|llegó|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
+    re.I,
+)
+_ARTICLES = set("a an the en ett den det un una el la".split())
+_HARDWARE = set(
+    "its her his med del con och for handle clasp lining zipper lid handtag lock spänne asa cierre tapa forro".split()
+)
+
+
+def _feature_words(phrase, lang):
+    words = set(re.findall(r"[^\W\d_]+", clean(phrase))) - _ARTICLES
+    if lang == "sv":
+        words = {re.sub(r"(?<=\w{3})(?:en|et)$", "", w) for w in words}
+        words = {re.sub(r"(?<=\w{3}a)n$", "", w) for w in words}
+    return words
+
+
+def _link_features(i, turn, spans, objects, links, lang):
+    for cue in _FEATURE_CUE[lang].finditer(turn.text):
+        boundary = _CLAUSE.search(turn.text, cue.end())
+        tail = turn.text[cue.end() : boundary.start() if boundary else None].rstrip()
+        if not tail:
+            continue
+        candidate = Span(cue.start(), cue.end() + len(tail), "DETAIL")
+        terms = _feature_words(tail, lang)
+        clues = {term for term in terms - _HARDWARE if len(term) >= 3}
+        possible = [
+            item for item in objects if item.first < (i, cue.start()) and item.features & clues
+        ]
+        if not possible:
+            continue
+        matches = [item for item in possible if terms <= item.features]
+        if len(matches) != 1 or _QUOTED.search(turn.text):
+            raise Reject("ambiguous")
+        if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}", tail):
+            raise Reject("recognition")
+        for overlap in [s for s in spans if s.overlaps(candidate)]:
+            if (
+                overlap.kind != "DETAIL"
+                or overlap.start < candidate.start
+                or overlap.end > candidate.end
+            ):
+                raise Reject("conflict")
+            spans.remove(overlap)
+            links.pop((i, overlap), None)
+        spans.append(candidate)
+        links[i, candidate] = matches[0].label
+
+
+def _brand_pattern(view, groups):
+    lang = view.language
+    marks = {
+        clean(m["mark"])
+        for turn, spans in zip(view.turns, groups, strict=True)
+        for span in spans
+        if span.kind == "DETAIL"
+        and (m := BRANDED[lang].match(span.source(turn.text)))
+        and not re.fullmatch(_COLORS[lang], clean(m["mark"]))
+    }
+    return (
+        re.compile(
+            r"\b(?:(?:my|your|the|min|din|den|mi|tu|el|la) +)?(?P<mark>"
+            + "|".join(
+                re.escape(mark) for mark in sorted(marks, key=lambda word: (-len(word), word))
+            )
+            + r")\b",
+            re.I,
+        )
+        if marks
+        else None
+    )
+
+
+def _candidates(text, spans, lang, mark_ref, quoted):
+    candidates = {s: True for s in spans if s.kind == "DETAIL"}
+    for match in _REF[lang].finditer(text):
+        s = Span(*match.span(), "DETAIL")
+        if not any(s.overlaps(original) for original in spans):
+            candidates[s] = False
+    brand_refs = {}
+    if mark_ref:
+        for match in mark_ref.finditer(text):
+            s = Span(*match.span(), "DETAIL")
+            overlaps = [other_span for other_span in spans if other_span.overlaps(s)]
+            if any(
+                x.start <= match.start("mark")
+                and x.end >= match.end("mark")
+                and x.kind == "DETAIL"
+                and BRANDED[lang].match(x.source(text))
+                for x in overlaps
+            ):
+                continue
+            if (
+                match.start() == match.start("mark")
+                or quoted
+                or not _AFTER[lang].match(text[s.end :])
+            ):
+                raise Reject("ambiguous")
+            for hit in overlaps:
+                if (
+                    hit.kind not in {"DETAIL", "ORG", "PLACE"}
+                    or hit.start < s.start
+                    or hit.end > s.end
+                ):
+                    raise Reject("ambiguous")
+                spans.remove(hit)
+                candidates.pop(hit, None)
+            candidates[s] = False
+            brand_refs[s] = clean(match["mark"])
+    return candidates, brand_refs
+
+
+def object_links(view, groups):
+    """Return offset-bound substitutions. No map or ID leaves this view."""
+    if not any(s.kind == "DETAIL" for spans in groups for s in spans):
+        return {}
+    speakers = {turn.speaker for turn in view.turns}
+    lang = view.language
+    objects = []
+    counts = Counter()
+    links = {}
+    # A plain alternative also blocks a future uniqueness inference.
+    plain = set()
+    mark_ref = _brand_pattern(view, groups)
+    for i, (turn, spans) in enumerate(zip(view.turns, groups, strict=True)):
+        text = turn.text
+        other = next(iter(speakers - {turn.speaker}), None)
+        quoted = bool(_QUOTED.search(text))
+        candidates, brand_refs = _candidates(text, spans, lang, mark_ref, quoted)
+        for s, annotated in sorted(candidates.items()):
+            raw = s.source(text)
+            value = " ".join(clean(raw).split())
+            kind = detail_kind(raw, lang)
+            ellipsis = lang == "en" and value.endswith(" one") and _REF[lang].fullmatch(value)
+            brand = brand_refs.get(s)
+            if kind not in NOUNS and not (ellipsis or brand):
+                continue
+            short = bool(brand or _REF[lang].fullmatch(value))
+            color = _color(value, lang)
+            if (
+                annotated
+                and BRANDED[lang].fullmatch(raw)
+                and re.match(rf" +(?:{_COLORS[lang]}\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)", text[s.end :])
+            ):
+                raise Reject("recognition")
+            if short and not annotated and (quoted or not _AFTER[lang].match(text[s.end :])):
+                if color:
+                    raise Reject("ambiguous")
+                continue
+            owner, prefix = _owner(raw, turn.speaker, other)
+            # The learned span may begin immediately after a possessive.
+            if owner == "" and (before := _PRECEDING_OWNER.search(text[: s.start])):
+                owner, _ = _owner(before[0], turn.speaker, other)
+            if quoted:
+                owner = None
+            description = re.sub(r"^(?:the|a|an|den|det|el|la|un|una) +", "", _OWNER.sub("", value))
+            types = NOUNS.keys() if ellipsis or brand else _GENERAL.get(kind, {kind})
+            possible = [
+                item
+                for item in objects
+                if item.kind in types
+                and (not brand or brand == item.mark)
+                and owner is not None
+                and item.owner is not None
+                and (not owner or not item.owner or item.owner == owner)
+                and (not color or color == item.color)
+            ]
+            identical = [item for item in possible if description in item.descriptions]
+            indefinite = value.split()[0] in _INDEFINITE or value.startswith("the other ")
+            if indefinite and not annotated:
+                if color:
+                    raise Reject("ambiguous")
+                plain.add(kind)
+                continue
+            if quoted or indefinite:
+                identical = []
+            if brand and len(possible) != 1:
+                raise Reject("ambiguous")
+            if len(identical) == 1:
+                item = identical[0]
+            elif (
+                short
+                and not quoted
+                and not indefinite
+                and (brand or not (plain & types))
+                and len(possible) == 1
+            ):
+                item = possible[0]
+            elif not annotated:
+                if color:
+                    raise Reject("ambiguous")
+                if not ellipsis and not possible:
+                    plain.add(kind)
+                continue
+            elif short and (len(possible) > 1 or ellipsis):
+                raise Reject("ambiguous")
+            else:
+                counts[kind] += 1
+                item = _Object(kind, counts[kind], owner, color, (i, s.start))
+                if branded := BRANDED[lang].match(raw):
+                    item.mark = clean(branded["mark"])
+                objects.append(item)
+            if owner and not item.owner:
+                item.owner = owner
+            if not short:
+                item.descriptions.add(description)
+                parts = re.split(r"\b(?:with|bearing|med|con|que lleva) +", value, maxsplit=1)
+                if len(parts) == 2:
+                    item.features.update(_feature_words(parts[1], lang))
+            if not annotated:
+                spans.append(s)
+            links[i, s] = prefix + item.label
+        _link_features(i, turn, spans, objects, links, lang)
+        spans.sort()
+        checked(text, spans)
+    return links

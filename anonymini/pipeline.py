@@ -5,7 +5,10 @@ import secrets
 from collections import defaultdict
 from datetime import date
 
+from .amounts import offers
 from .audit import residual, validate_envelope
+from .descriptions import DAMAGE_TAIL, DETAIL_LABEL, detail_kind
+from .references import object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
     CITY,
     COUNTRIES,
@@ -51,7 +54,7 @@ STORY_CUE = re.compile(
     re.I,
 )
 STORY_REPLACED = re.compile(
-    r" +\[(?:DETAIL|EVENT|JOB)_[1-9]\d*\]"
+    rf" +\[(?:{DETAIL_LABEL}|(?:EVENT|JOB)_[1-9]\d*)\]"
     r"(?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\[PLACE_[1-9]\d*\]))?"
     r"\s*(?=[.!?]|$)",
     re.I,
@@ -59,10 +62,29 @@ STORY_REPLACED = re.compile(
 # A trailing composition phrase may still single out a person or object.
 # Abstain instead of guessing how far to extend the detected description.
 PARTIAL_DESCRIPTION = re.compile(
-    r"\[DETAIL_[1-9]\d*\](?:\s+|,\s*)"
+    rf"\[{DETAIL_LABEL}\](?:\s+|,\s*)"
     r"(?:(?:made\s+)?of|(?:gjor(?:da?|t)\s+)?av|(?:hech[ao]s?\s+)?del?)\s+[^\W\d_]",
     re.I,
 )
+# A tag ending at the noun can leave the most recognizable words exposed.
+# Preserve narrow ordinary continuations, including explicitly described damage.
+ATTACHED_DETAIL = re.compile(
+    rf"\[{DETAIL_LABEL}\](?P<tail>(?: +|, +)"
+    r"(?:(?:with|med|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
+    r"(?:bearing|inlaid|engraved|embroidered|embroidered with|painted|decorated|"
+    r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]|bordad[ao]|grabad[ao]) +)[^\W\d_])",
+    re.I,
+)
+
+
+def unfinished_object(text):
+    for match in ATTACHED_DETAIL.finditer(text):
+        phrase = re.split(r"[.,!?;:]", text[match.start("tail") :], maxsplit=1)[0]
+        if not DAMAGE_TAIL.fullmatch(phrase):
+            return True
+    return False
+
+
 SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nueva York"}
 DESCRIPTIONS = {"JOB", "DETAIL", "EVENT"}
 DIRECT = {"CONTACT", "ACCOUNT", "ID", "ADDRESS"}
@@ -107,6 +129,8 @@ def refine(text, s):
             a += 1
         while a < b and text[b - 1] in ".,;:!?() \t":
             b -= 1
+    if s.kind == "DETAIL" and (damage := DAMAGE_TAIL.search(text[a:b])):
+        b = a + damage.start()
     value = text[a:b]
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
@@ -242,6 +266,9 @@ def combine(text, seeds, predictions):
             continue
         # A family label describes an actor. Keep nearby actions separate.
         if any(s.kind == "DETAIL" and GROUP.fullmatch(s.source(text)) for s in overlaps):
+            raise Reject("conflict")
+        # A broad prediction must never fuse independent references.
+        if sum(s.kind == "DETAIL" for s in overlaps) > 1:
             raise Reject("conflict")
         if (
             pred.kind in MULTI
@@ -495,6 +522,7 @@ class Renderer:
     def __init__(self, view, groups):
         self.index = LANGUAGES.index(view.language)
         self.people = aliases(view, groups)
+        self.links = object_links(view, groups)
         self.ids = defaultdict(dict)
         self.places = set()
         self.days = {}
@@ -509,6 +537,7 @@ class Renderer:
                     self.places.add(value)
                 if span.kind in DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"}:
                     self.risks.add(span.kind)
+        self.links.update(offers(view, groups))
         self.ranks = {v: i for i, v in enumerate(sorted(set(self.days.values())), 1)}
         if len(self.risks & DESCRIPTIONS) >= 2 and len(self.risks) >= 4:
             raise Reject("recognition")
@@ -519,6 +548,8 @@ class Renderer:
             raise Reject("meaning")
         if kind == "DETAIL" and GROUP.fullmatch(value):
             kind = "GROUP"
+        elif kind == "DETAIL":
+            kind = detail_kind(value, LANGUAGES[self.index])
         if kind == "PERSON":
             if value.endswith("'s"):
                 return self.replace("PERSON", original[:-2]) + original[-2:]
@@ -546,6 +577,8 @@ class Renderer:
                 if broaden:
                     return lookup("broad")
                 return lookup("city").format(country).replace(" de el ", " del ")
+        if kind == "MONEY":
+            raise Reject("amount")  # All financial spans must be resolved by position.
         if kind == "AGE":
             n = age_number(value)
             if not 18 <= n <= 120:
@@ -564,24 +597,36 @@ class Renderer:
         number = table.setdefault(value, len(table) + 1)
         return f"[{kind}_{number}]"
 
-    def render(self, text, spans):
+    def render(self, text, spans, turn_index=0):
+        return self.render_with_replacements(text, spans, turn_index)[0]
+
+    def render_with_replacements(self, text, spans, turn_index=0):
         parts = []
+        replacements = []
         copied = []
         offset = 0
         for s in checked(text, spans):
             copied.append(text[offset : s.start])
-            parts.extend((copied[-1], self.replace(s.kind, s.source(text))))
+            replacement = self.links.get((turn_index, s))
+            if replacement is None:
+                replacement = self.replace(s.kind, s.source(text))
+            elif protected(s.source(text), s.kind):
+                raise Reject("meaning")
+            replacements.append(replacement)
+            parts.extend((copied[-1], replacement))
             offset = s.end
         copied.append(text[offset:])
         parts.append(copied[-1])
         if any(RESIDUAL.search(piece) for piece in copied):
             raise Reject("residual")
         result = "".join(parts)
-        if PARTIAL_DESCRIPTION.search(result) or any(
-            not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result)
+        if (
+            unfinished_object(result)
+            or PARTIAL_DESCRIPTION.search(result)
+            or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))
         ):
             raise Reject("recognition")
-        return result
+        return result, replacements
 
 
 NAME_PART = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
@@ -619,7 +664,13 @@ def detect(view, detector):
     for turn in view.turns:
         text = turn.text
         seeds = deterministic(text, view.language)
-        extra = [] if detector is None else detector.detect(text)
+        extra = [] if detector is None else checked(text, detector.detect(text))
+        extra = [
+            s
+            for s in extra
+            if not ordinary_reference(text, s, view.language)
+            and not spans_joined_by_relation(text, seeds, s, view.language)
+        ]
         if view.language == "sv":
             # A relative clause can turn an apparent job into an action.
             extra = [
@@ -654,10 +705,12 @@ def draft(view: View, detector=None):
     renderer = Renderer(view, groups)
     speakers = {}
     turns = []
-    for turn, spans in zip(view.turns, groups, strict=True):
+    for index, (turn, spans) in enumerate(zip(view.turns, groups, strict=True)):
         if turn.speaker not in speakers:
             speakers[turn.speaker] = "Speaker " + secrets.token_hex(12)
-        turns.append({"speaker": speakers[turn.speaker], "text": renderer.render(turn.text, spans)})
+        turns.append(
+            {"speaker": speakers[turn.speaker], "text": renderer.render(turn.text, spans, index)}
+        )
     result = {"status": "review", "turns": turns}
     if residual(validate_envelope(view, result)):
         raise Reject("residual")

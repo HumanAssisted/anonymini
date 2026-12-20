@@ -15,7 +15,7 @@ from research.review import render, reviewed, ticket
 class CorpusTests(unittest.TestCase):
     def test_repeatable_disjoint_inputs_and_value_pools(self):
         train, validation = list(paragraphs("train")), list(paragraphs("validation"))
-        self.assertEqual(len(train), 6162)
+        self.assertEqual(len(train), 6426)
         self.assertEqual(len(validation), 207)
         for name, rows in (("train", train), ("validation", validation)):
             self.assertEqual(digest(rows), digest(list(paragraphs(name))))

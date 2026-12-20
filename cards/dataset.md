@@ -12,14 +12,21 @@ tags:
 - privacy
 configs:
 - config_name: default
+  default: true
   data_files:
   - split: train
     path: data/train.jsonl
   - split: validation
     path: data/validation.jsonl
+- config_name: coreference
+  data_files:
+  - split: train
+    path: coreference/train.jsonl
+  - split: validation
+    path: coreference/validation.jsonl
 ---
 
-# Anonymini fictional paragraphs
+# Anonymini fictional paragraphs and conversations
 
 Local draft for training a small model to flag identifying spans in adult disputes. Edition `{{edition}}` contains {{train}} training paragraphs and {{validation}} validation paragraphs in English, Swedish and Spanish. Follow the MIT license in this directory for the original synthetic dataset.
 
@@ -29,11 +36,17 @@ The project authors used OpenAI Codex to write original templates, phrases, span
 
 Codex reviewed all {{reviewed}} paragraphs in the two splits, grouped by common wording with each set of substitutions visible. The scanner differed from the final labels on {{disagreements}} paragraphs. Corrections were made in the source templates or the scanner before recording the accepted checksums. The same assistant wrote and reviewed the data. No independent human approval is implied. The contrast set includes ordinary objects, names used in lower case, commands that resemble names, and trades, events and employers expressed as a single word. Paired readings use the same opening word for a person and an ordinary meaning. Both appear at the beginning of a paragraph and after an opening sentence. All four are grouped as one family. Other examples preserve damage or a disputed charge beside an unusual object. Earlier evaluation mistakes informed the choice of contrasts. A separate evaluation used Gemini Neon XHigh. Its conversations and answers are excluded from these splits.
 
-## Fields
+## Conversation references
 
-Each line is a JSON object. `text` is one fictional paragraph. `target` is its controlled rewrite. `spans` are the authored labels used by the trainer and `seed_spans` are the noisier first pass. Offsets are half-open Unicode code point ranges in the original string. `language` is the declared language. `source` names the generator edition. `id` and `family` are reproducible identifiers for synthetic review and split tests only. `review` records the review level. Training consumes just the source text and the authored span labels.
+Select `datasets.load_dataset(path, "coreference")` for a separate set of 144 training and 24 validation conversations. They contain 420 and 66 turns respectively, evenly divided across the three languages. The speakers alternate within a shared fictional view. Codex wrote and checked the templates, all substitutions and the rule drafts. The validation wording informed the rules, so a replay measures regression on known examples.
 
-Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety. Longer examples contrast ordinary requests and repair details with sensitive spans, so a reviewer can check that the draft preserves who acted and what was disputed.
+Each turn has `speaker`, `text`, `target` and selected `mentions`. Start and end count Unicode code points within that turn. A mention can be part of a word, such as a pronoun attached to a Spanish verb. An action of `replace` uses the one label in `referents`. An action of `preserve` keeps the original words. Its referent list records the earlier label or several plausible labels when identity is unresolved. These 42 ambiguous mentions teach preservation of uncertainty. The annotations cover selected chains, so an unmarked pronoun conveys no negative label. Never join IDs across conversations. The current Gemma span detector consumes only the paragraph configuration.
+
+## Paragraph fields
+
+Each line is a JSON object. `text` is one fictional paragraph. `target` is its controlled rewrite. Each entry of `replacements` aligns with one original span, in order. A replacement may retain a possessive. Reconstruct the target by copying the unmarked slices and applying each replacement once. `spans` are the authored labels used by the trainer and `seed_spans` are the noisier first pass. Offsets are half-open Unicode code point ranges in the original string. `language` is the declared language. `source` names the generator edition. `id` and `family` are reproducible identifiers for synthetic review and split tests only. `review` records the review level. Training consumes just the source text and the authored span labels.
+
+Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Amounts retain their scale. One offer of 1,900 euros becomes `[MONEY_THOUSANDS]`. Distinct offers in that band use encounter-order suffixes. Percentages have separate labels. An identifiable suitcase becomes `[SUITCASE_1]` and unspecified luggage becomes `[LUGGAGE_ITEM_1]`. The same `DETAIL` detector type can therefore have many targets. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety. Longer examples contrast ordinary requests and repair details with sensitive spans, so a reviewer can check that the draft preserves who acted and what was disputed.
 
 ## Example from the training split
 
@@ -42,7 +55,7 @@ The scanner found no entities in the training paragraph below. Codex marked char
 | Stage | Paragraph |
 |---|---|
 | Source | You will recognize the house with seven blue doors behind the old ferry. I need the deposit back. |
-| Reviewed target | You will recognize `[DETAIL_1]`. I need the deposit back. |
+| Reviewed target | You will recognize `[HOUSE_1]`. I need the deposit back. |
 
 The request for the deposit stays intact. In another pair, “Mark the wooden boxes with tape” remains unchanged and “Mark counted the broken tiles” starts with `[PERSON_1]`. These are training labels. Model behavior on new wording can differ.
 
@@ -58,8 +71,8 @@ import json
 
 with Path("data/train.jsonl").open(encoding="utf-8") as raw:
     example = json.loads(next(raw))
-for span in example["spans"]:
-    print(span["kind"], example["text"][span["start"]:span["end"]])
+for span, replacement in zip(example["spans"], example["replacements"], strict=True):
+    print(span["kind"], example["text"][span["start"]:span["end"]], replacement)
 print(example["target"])
 ```
 

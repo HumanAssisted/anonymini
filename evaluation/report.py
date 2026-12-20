@@ -9,10 +9,12 @@ from pathlib import Path
 from anonymini.model import LABELS, checksum, decode_labels, load_with_manifest
 from anonymini.schema import KINDS
 from research.corpus import annotations, digest
+from research.dialogues import LEDGER
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
 
 from .score import PINS, SUITES, evaluate, fixtures
+from .utility import coreference, examples, utility
 from .validation import overlap, transformations
 
 
@@ -20,9 +22,9 @@ def code_provenance():
     """Pin the code around the weights, including the replacement and rejection policy."""
     root = Path(__file__).resolve().parents[1]
     files = {
-        "anonymini": "__init__ __main__ schema audit rules pipeline hai model",
-        "research": "context contrast corpus frames lexicon mixed ordinary readings review train pack",
-        "evaluation": "report score validation",
+        "anonymini": "__init__ __main__ schema audit amounts descriptions references rules pipeline hai model",
+        "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack",
+        "evaluation": "report score utility validation",
     }
     values = {
         f"{package}/{module}.py": checksum(root / package / f"{module}.py")
@@ -79,8 +81,12 @@ def comparison_only(directory):
         "inputs": {
             **{key: exp[key] for key in keys},
             "evaluation_sha256": PINS,
+            "coreference_review_sha256": checksum(LEDGER),
         },
         "transfer": evaluate(model, include_baselines=False, suite="transfer"),
+        "utility": utility(model),
+        "generalization": utility(model, suite="generalization"),
+        "coreference": coreference(model),
     }
 
 
@@ -118,7 +124,13 @@ def replay(model, meta):
     return {
         "implementation": code_provenance(),
         "training_overlap": overlap(
-            training, validation, {name: [case for case, _ in fixtures(name)] for name in SUITES}
+            training,
+            validation,
+            {name: [case for case, _ in fixtures(name)] for name in SUITES}
+            | {
+                suite: [dict(row, probes=[]) for row in examples(suite)]
+                for suite in ("utility", "generalization")
+            },
         ),
         "adapter_sha256": meta["sha256"],
         "base_revision": meta["revision"],
@@ -131,11 +143,15 @@ def replay(model, meta):
             "review_sha256": checksum(TRAIN_REVIEW),
             "validation_review_sha256": checksum(VALIDATION_REVIEW),
             "evaluation_sha256": PINS,
+            "coreference_review_sha256": checksum(LEDGER),
         },
         "selected_epoch": fit["selected_epoch"],
         "validation": observed,
         "span_counts": by_kind,
         "validation_drafts": transformations(validation, model),
+        "utility": utility(model),
+        "generalization": utility(model, suite="generalization"),
+        "coreference": coreference(model),
         **{name: evaluate(model, suite=name) for name in SUITES},
     }
 

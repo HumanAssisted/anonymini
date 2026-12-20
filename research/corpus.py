@@ -12,6 +12,9 @@ from .context import EXTRA, NARRATIVES
 from .contrast import AMBIGUOUS, CHECKS, SCENES, SLOTS
 from .frames import TRAIN, VALIDATION
 from .lexicon import COMMON, DISTINCTIVE, EXTRA_VALUES, LOCAL
+from .meaning import PARAGRAPHS
+from .meaning import SCENES as MEANING_SCENES
+from .meaning import VALUES as MEANING_VALUES
 from .mixed import MIXED, MIXED_VALUES
 from .ordinary import CONTRASTS, FOLLOWUPS, ORDINARY
 from .readings import SCENES as ROLE_SCENES
@@ -20,7 +23,7 @@ from .readings import readings
 
 # Keep IDs and corresponding approvals stable for unchanged fictional rows.
 ID_NAMESPACE = "fiction-v4"
-EDITION = "fiction-v8"
+EDITION = "fiction-v9"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -46,13 +49,18 @@ def paragraphs(split: str):
         )
         pool = COMMON | LOCAL[language] | DISTINCTIVE[language]
         extra = (
-            (MIXED_VALUES[language] | SLOTS[language] | ROLE_VALUES[language])
+            (
+                MIXED_VALUES[language]
+                | SLOTS[language]
+                | ROLE_VALUES[language]
+                | MEANING_VALUES[language]
+            )
             if split == "train"
             else {}
         )
         standard = [(f, 16 if split == "train" else 4) for f in templates.strip().splitlines()]
         if split == "train":
-            for batch in (MIXED, SCENES, ROLE_SCENES):
+            for batch in (MIXED, SCENES, ROLE_SCENES, MEANING_SCENES):
                 standard.extend((f, 6) for f in batch[language].strip().splitlines())
         for frame, samples in standard:
             family = digest([language, frame])[:16]
@@ -110,7 +118,10 @@ def paragraphs(split: str):
                         "spans": [],
                     }
         manual = (
-            "\n".join(source[language].strip() for source in (NARRATIVES, CONTRASTS, AMBIGUOUS))
+            "\n".join(
+                source[language].strip()
+                for source in (NARRATIVES, CONTRASTS, AMBIGUOUS, PARAGRAPHS)
+            )
             if split == "train"
             else CHECKS[language].strip()
         )

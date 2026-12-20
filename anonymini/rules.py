@@ -3,6 +3,16 @@
 import re
 import unicodedata
 
+from .amounts import (
+    CURRENCY,
+    NUMBER,
+    NUMBER_WITH_SCALE,
+    NUMERIC_MONEY,
+    WRITTEN,
+    WRITTEN_MONEY,
+    ranges,
+)
+from .descriptions import distinctive_objects
 from .schema import Reject, Span, checked, clean
 
 # Local language-aware descriptions. Do not infer a region for an unknown name.
@@ -145,7 +155,7 @@ AGE_LEAD = (
 )
 AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|åring(?:en|ar(?:na)?)?|años)"
 NOT_QUANTITY = (
-    r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|"
+    r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|cents?|céntimos?|bucks?|"
     r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
     r"horas?|minutos?|procent|por ciento|hundred|thousand|million|billion|grand|mil|hundra|tusen)\b| *[%$€£])"
 )
@@ -276,19 +286,6 @@ def screen_view(view):
 UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
 CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
 NAME = rf"{CAP}(?: +(?:(?:de la|de|van|von|del) +)?{CAP}){{0,2}}"
-MONEY_WORDS = (
-    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
-    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
-    r"fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion)(?: and)?|"
-    r"(?:ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio)?(?:hundra|tusen)(?: och)?|"
-    r"ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|elva|tolv|tretton|fjorton|femton|sexton|sjutton|arton|nitton|tjugo|trettio|fyrtio|femtio|sextio|sjuttio|åttio|nittio|miljon(?:er)?|"
-    r"un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|"
-    r"dieci(?:séis|seis|siete|ocho|nueve)|veinte|veinti(?:ún|uno|dós|trés|cuatro|cinco|séis|siete|ocho|nueve)|"
-    r"(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?: y)?|"
-    r"cien|ciento|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|mil|millón|millones)"
-)
-CURRENCY = r"(?:[$€£¥₹]|USD|SEK|EUR|GBP|NOK|DKK|CHF|kr|dollars?|euros?|kronor|pounds?|procent|por ciento|percent)"
-NUMBER = r"\d+(?:[., \u00a0]\d{3})*(?:[.,]\d{1,2})?"
 MONTHS = (
     "january|januari|enero",
     "february|februari|febrero",
@@ -419,15 +416,13 @@ PATTERNS = [
     ("AGE", r"\bAt +(?P<value>\d{1,3}),"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b{NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
+    ("MONEY", NUMERIC_MONEY),
+    ("MONEY", WRITTEN_MONEY),
+    ("MONEY", rf"(?<!\w){NUMBER} +grand\b"),
     (
         "MONEY",
-        rf"\b(?:{MONEY_WORDS}[ -]){{1,14}}(?:dollars?|dólar(?:es)?|euros?|pounds?|libras?|kronor|percent|procent|por ciento|grand|bucks?|cents?)\b",
+        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b",
     ),
-    (
-        "MONEY",
-        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[kKmM])\b",
-    ),
-    ("MONEY", rf"(?<!\w){CURRENCY}\s*{NUMBER}(?!\d)|(?<!\w){NUMBER}\s*(?:{CURRENCY}(?!\w)|%)"),
     ("DATE", r"\b(?:in|since|during|from|by|under|sedan|år|desde|en) +(?P<value>(?:19|20)\d{2})\b"),
     # A currency symbol is often omitted when the payment is already clear.
     # Do not erase a duration, a conjunction or the next condition.
@@ -437,15 +432,16 @@ PATTERNS = [
         r"monthly payment|deposit|mortgage) (?:is|was|of|comes to|totals?)|"
         r"(?:hyran|inkomsten|lönen|priset|avgiften|skulden) (?:är|var|ligger på)|"
         r"(?:salario|sueldo|alquiler|renta|saldo|deuda|precio|cuota) (?:es|era|fue|asciende a)(?: de)?) +"
-        rf"(?P<value>{NUMBER}[km]?|(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS})"
+        rf"(?P<value>{NUMBER_WITH_SCALE}|{WRITTEN})"
         r"(?<! and)(?<! och)(?<! y)"
         r"(?=$|[.,;:!?](?!\d)| +(?:and|or|if|but|per|monthly|annually|a month|a year|"
         r"och|eller|men|om|i månaden|om året|y|o|pero|si|al mes|al año|mensuales)\b)",
     ),
     (
         "MONEY",
-        rf"\b(?:pay|paid|owe|owes|earned|earn|betala|betalade|betalar|pago|pagar|pagué|debo)"
-        rf" +(?P<value>{NUMBER})"
+        rf"\b(?:pay|paid|owe|owes|earned|earn|offer(?:ed)?|accept(?:ed)?|refund(?:ed)?|"
+        rf"betala|betalade|betalar|erbjöd|erbjuder|accepterar|pago|pagar|pagué|debo|ofrecí|ofrezco|acepto)"
+        rf" +(?P<value>{NUMBER_WITH_SCALE})"
         r"(?=$|[.,;!?](?!\d)| +(?:if|but|and|or|for|to|per|om|och|för|men|till|si|pero|por|y|a)\b)",
     ),
     ("DURATION", rf"\b{DURATION}\b"),
@@ -595,6 +591,7 @@ Are Was Were Should Which Ask He Her Here His How If In Is It Just May Me My No 
 That The Their They This To We What When Where Who Why Will Would Yes You Your January February March
 April June July August September October November December Mr Mrs Ms Dr Monday Tuesday Wednesday
 Thursday Friday Saturday Sunday Jag Min Mitt Vi Det Den De En Ett Du Som Om Kan Mitt På Nej Ja
+Bad Nämnde Frågade Hörde Såg Först Pidió Mencionó Preguntó Vio
 Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
@@ -634,6 +631,13 @@ WORKPLACES = set(
     "trucking construction printing logistics engineering furnishings "
     "tryckeri gjuteri bokbinderi lackering snickeri vävstuga verkstad kakel "
     "verkstäder fastigheter snickeriverkstad".split()
+)
+
+
+SWEDISH_BUSINESS = re.compile(
+    rf"\b(?:hos|från|anställd på|arbetar på|jobbar på) +(?P<company>(?-i:[{UPPER}])[^\W\d_]{{3,}}"
+    r"(?:konsult(?:byrå)?|verkstad|tryckeri|bokbinderi|grossist|byggservice|försäkring|fastigheter|transport|rederi))\b",
+    re.I,
 )
 
 
@@ -726,6 +730,19 @@ def deterministic(text, language="en"):
                 candidate = Span(*match.span(field), kind)
                 if not any(candidate.overlaps(s) for s in found):
                     found.append(candidate)
+    for main, bare, _ in ranges(text):
+        if main in found and not any(bare.overlaps(s) for s in found):
+            found.append(bare)
+    for start, end in distinctive_objects(text, language):
+        candidate = Span(start, end, "DETAIL")
+        if not any(candidate.overlaps(s) for s in found):
+            found.append(candidate)
+    if language == "sv":
+        # A Swedish employer can be a single compound after a workplace cue.
+        for match in SWEDISH_BUSINESS.finditer(text):
+            candidate = Span(*match.span("company"), "ORG")
+            if not any(candidate.overlaps(s) for s in found):
+                found.append(candidate)
     found.extend(proper_names(text, found))
     for match in RARE.finditer(text):
         candidate = Span(*match.span(), "DETAIL")

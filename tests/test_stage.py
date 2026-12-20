@@ -15,7 +15,7 @@ from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
 class DistributionTests(unittest.TestCase):
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
-            ("train", TRAIN_REVIEW, 6162, 996),
+            ("train", TRAIN_REVIEW, 6426, 1080),
             ("validation", VALIDATION_REVIEW, 207, 132),
         ):
             rows = reviewed(split, ledger, require_all=True)
@@ -56,6 +56,8 @@ class DistributionTests(unittest.TestCase):
                     "dataset/SHA256SUMS",
                     "dataset/data/train.jsonl",
                     "dataset/data/validation.jsonl",
+                    "dataset/coreference/train.jsonl",
+                    "dataset/coreference/validation.jsonl",
                 },
             )
             ds = target / "dataset"
@@ -64,11 +66,25 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
             holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}
             for split in ("train", "validation"):
+                from research.dialogues import reviewed as verified_dialogues
+
+                dialogues = (ds / "coreference" / (split + ".jsonl")).read_text().splitlines()
+                self.assertEqual(
+                    [json.loads(line) for line in dialogues], verified_dialogues()[split]
+                )
                 lines = (ds / "data" / (split + ".jsonl")).read_text().splitlines()
                 for line, source in zip(lines, paragraphs(split), strict=True):
                     item = json.loads(line)
                     self.assertEqual(item["text"], source["text"])
                     self.assertEqual(item["spans"], source["spans"])
+                    pieces = []
+                    cursor = 0
+                    for span, replacement in zip(item["spans"], item["replacements"], strict=True):
+                        pieces.extend((item["text"][cursor : span["start"]], replacement))
+                        cursor = span["end"]
+                    pieces.append(item["text"][cursor:])
+                    self.assertEqual("".join(pieces), item["target"])
+                    self.assertNotRegex(item["target"], r"\[(?:MONEY|DETAIL)_\d+\]")
                     self.assertFalse(residual([item["target"]]))
                     self.assertEqual(item["review"], "codex")
                     self.assertTrue(

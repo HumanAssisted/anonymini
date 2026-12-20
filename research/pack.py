@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from anonymini.schema import Reject
 
 from .corpus import EDITION, SPLITS, digest, serialized
+from .dialogues import reviewed as reviewed_dialogues
 from .review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed, ticket
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,11 +48,20 @@ def dataset(root):
                 export = {
                     **row,
                     "target": item["target"],
+                    "replacements": item["replacements"],
                     "seed_spans": item["seed"],
                     "source": EDITION,
                     "review": reviewed_by[row["id"]]["reviewer"],
                 }
                 stream.write(serialized(export) + "\n")
+    # Dialogue references are distinct supervision, never BIO training rows.
+    dialogue_root = root / "coreference"
+    dialogue_root.mkdir()
+    for split, records in reviewed_dialogues().items():
+        write_text(
+            dialogue_root / f"{split}.jsonl",
+            "".join(serialized(record) + "\n" for record in records),
+        )
     write_text(
         root / "README.md",
         card(
@@ -161,6 +171,10 @@ def model(root, adapter, ids):
             training_count=report["inputs"]["train"],
             validation_count=report["inputs"]["validation"],
             comparison=comparison(report["transfer"]),
+            utility_exact=report["utility"]["gemma"]["metrics"]["all"]["exact"],
+            reference_exact=report["utility"]["gemma"]["metrics"]["all"]["reference_labels_exact"],
+            dialogue_exact=report["coreference"]["gemma"]["metrics"]["all"]["exact"],
+            dialogue_labels=report["coreference"]["gemma"]["metrics"]["all"]["labels_exact"],
             **{
                 "exposed_cases": 0,
                 "anchor_error": 0,

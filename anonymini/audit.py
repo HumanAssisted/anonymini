@@ -5,11 +5,13 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 
+from .amounts import AMOUNT_LABEL
+from .descriptions import DETAIL_LABEL
 from .schema import LANGUAGES, Reject, View
 
 LABEL = re.compile(
-    r"\[(?:ADULT|AGE_(?:18-29|30-49|50-69|70\+)|"
-    r"(?:PERSON|GROUP|CONTACT|MONEY|ACCOUNT|ETHNICITY|ORG|ADDRESS|ID|PLACE|JOB|EVENT|DETAIL|"
+    rf"\[(?:{AMOUNT_LABEL}|{DETAIL_LABEL}|ADULT|AGE_(?:18-29|30-49|50-69|70\+)|"
+    r"(?:PERSON|GROUP|CONTACT|MONEY|ACCOUNT|ETHNICITY|ORG|ADDRESS|ID|PLACE|JOB|EVENT|"
     r"DATE_(?:JAN_APR|MAY_AUG|SEP_DEC|TIME|DAY|YEAR|ORDER)|"
     r"DURATION_(?:MINUTES|HOURS|DAYS|WEEKS|MONTHS|YEARS|INTERVAL))_[1-9]\d*)\]"
 )

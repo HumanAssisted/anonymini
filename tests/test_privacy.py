@@ -154,9 +154,9 @@ class PrivacyTests(unittest.TestCase):
                 "La cuenta que termina en 45 días está pausada.",
                 "La cuenta que termina en [DURATION_DAYS_1] está pausada.",
             ),
-            ("sv", "Kontot slutar på 1236 kr.", "Kontot slutar på [MONEY_1]."),
-            ("sv", "Kontot slutar på 12 680 kr.", "Kontot slutar på [MONEY_1]."),
-            ("sv", "Kontot slutar på 85,60 kr.", "Kontot slutar på [MONEY_1]."),
+            ("sv", "Kontot slutar på 1236 kr.", "Kontot slutar på [MONEY_THOUSANDS]."),
+            ("sv", "Kontot slutar på 12 680 kr.", "Kontot slutar på [MONEY_TENS_OF_THOUSANDS]."),
+            ("sv", "Kontot slutar på 85,60 kr.", "Kontot slutar på [MONEY_TENS]."),
             ("en", "My card ends with 2029.", "My card ends with [ACCOUNT_1]."),
         ):
             with self.subTest(text=text):
@@ -190,22 +190,22 @@ class PrivacyTests(unittest.TestCase):
                 start = text.index(self.part)
                 return [Span(start, start + len(self.part), "DETAIL")]
 
-        for lang, phrase, tail in (
-            ("en", "the small winged lion", "made of pewter"),
-            ("sv", "en ensam drake", "av koppar"),
-            ("sv", "ett litet lejon", "gjort av tenn"),
-            ("sv", "en statyett", "av en ovanlig lera"),
-            ("es", "un broche", "hecho del mismo oro"),
-            ("es", "la escultura", "de un cristal oscuro"),
-            ("en", "that model ship", "made of an unusual bronze"),
-            ("es", "un león con las alas", "de plata"),
+        for lang, phrase, tail, kind in (
+            ("en", "the small winged lion", "made of pewter", "DETAIL"),
+            ("sv", "en ensam drake", "av koppar", "DETAIL"),
+            ("sv", "ett litet lejon", "gjort av tenn", "DETAIL"),
+            ("sv", "en statyett", "av en ovanlig lera", "SCULPTURE"),
+            ("es", "un broche", "hecho del mismo oro", "ORNAMENT"),
+            ("es", "la escultura", "de un cristal oscuro", "SCULPTURE"),
+            ("en", "that model ship", "made of an unusual bronze", "MODEL"),
+            ("es", "un león con las alas", "de plata", "DETAIL"),
         ):
             with self.subTest(lang=lang):
                 whole = phrase + " " + tail
                 with self.assertRaisesRegex(Reject, "^recognition$"):
                     render("Ok.", whole + ".", language=lang, detector=Partial(phrase))
                 self.assertEqual(
-                    render(whole + ".", language=lang, detector=Partial(whole)), ["[DETAIL_1]."]
+                    render(whole + ".", language=lang, detector=Partial(whole)), [f"[{kind}_1]."]
                 )
         with self.assertRaisesRegex(Reject, "^recognition$"):
             render("a carved arch, made of rosewood.", detector=Partial("a carved arch"))
@@ -213,7 +213,7 @@ class PrivacyTests(unittest.TestCase):
             render(
                 "Move the odd clock with the rest of the order.", detector=Partial("the odd clock")
             ),
-            ["Move [DETAIL_1] with the rest of the order."],
+            ["Move [CLOCK_1] with the rest of the order."],
         )
 
     def test_model_cannot_turn_a_promise_into_a_job_or_drop_a_commitment(self):

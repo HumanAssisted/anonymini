@@ -72,7 +72,10 @@ class IdentityTests(unittest.TestCase):
     def test_counteroffers_do_not_collapse(self):
         self.assertEqual(
             render("I could pay $875, but not $975.", "I accept $875 if you wait."),
-            ["I could pay [MONEY_1], but not [MONEY_2].", "I accept [MONEY_1] if you wait."],
+            [
+                "I could pay [MONEY_HUNDREDS_1], but not [MONEY_HUNDREDS_2].",
+                "I accept [MONEY_HUNDREDS_1] if you wait.",
+            ],
         )
 
     def test_dates_durations_and_age_bands(self):
@@ -102,12 +105,12 @@ class IdentityTests(unittest.TestCase):
             ("Call +46 70 123 45 67.", "Call [CONTACT_1]."),
             ("Use account TEST-AC-0187.", "Use account [ACCOUNT_1]."),
             ("I dispute invoice INV-3204.", "I dispute invoice [ID_1]."),
-            ("I owe forty thousand dollars.", "I owe [MONEY_1]."),
+            ("I owe forty thousand dollars.", "I owe [MONEY_TENS_OF_THOUSANDS]."),
             ("I live at 17 Clover Quay.", "I live at [ADDRESS_1]."),
-            ("I owe 9 800 kr.", "I owe [MONEY_1]."),
-            ("I have 800 €.", "I have [MONEY_1]."),
-            ("My share is 16%.", "My share is [MONEY_1]."),
-            ("I paid €750,50.", "I paid [MONEY_1]."),
+            ("I owe 9 800 kr.", "I owe [MONEY_THOUSANDS]."),
+            ("I have 800 €.", "I have [MONEY_HUNDREDS]."),
+            ("My share is 16%.", "My share is [PERCENT_TENS]."),
+            ("I paid €750,50.", "I paid [MONEY_HUNDREDS]."),
             (
                 "Send the draft to https://example.invalid/doc/583.",
                 "Send the draft to [CONTACT_1].",

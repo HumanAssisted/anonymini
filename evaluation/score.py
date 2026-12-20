@@ -17,6 +17,8 @@ ROOT = Path(__file__).parent
 SUITES = ("dev", "blind", "replication", "confirmation", "challenge", "transfer")
 BY_LANGUAGE = {"challenge", "transfer"}
 PINS = {
+    "generalization.jsonl": "72d5bcef834cb917ffc6c98fe85789eea146122797026b38c717202bb6847742",
+    "utility.jsonl": "0feb888b936afffd20bb83bbe1c59a1db3879dc0557c0ba300007ca7624c033e",
     "transfer.jsonl": "4a58f0aa484f54d9f460d63257d57a68093cbbe6a51344b1e5d1853452862d7b",
     "transfer-neon-xhigh.jsonl": "28bbf09b18d452e004e334bdc0f97a779c767376483b3a7d5281bf267c605c0e",
     "challenge-prompt.txt": "268ae85b43d5814c7d008e355934c96fdee4d539f929e7c049c16f76400460a9",

@@ -103,12 +103,12 @@ class ReviewRegressions(unittest.TestCase):
             (
                 "Pagué quinientos euros en Estocolmo.",
                 "es",
-                "Pagué [MONEY_1] en una ciudad grande de Suecia.",
+                "Pagué [MONEY_HUNDREDS] en una ciudad grande de Suecia.",
             ),
             ("Mitt kontonummer är 1234.", "sv", "Mitt kontonummer är [ACCOUNT_1]."),
-            ("Jag betalade tio tusen kronor.", "sv", "Jag betalade [MONEY_1]."),
+            ("Jag betalade tio tusen kronor.", "sv", "Jag betalade [MONEY_TENS_OF_THOUSANDS]."),
             ("Ring 070-123 45 67.", "sv", "Ring [CONTACT_1]."),
-            ("Puedo pagar el 20 por ciento.", "es", "Puedo pagar el [MONEY_1]."),
+            ("Puedo pagar el 20 por ciento.", "es", "Puedo pagar el [PERCENT_TENS]."),
             ("Call 612 345 678.", "en", "Call [CONTACT_1]."),
             (
                 "They might visit acme.se in May 2025.",
@@ -186,16 +186,16 @@ class ReviewRegressions(unittest.TestCase):
         )
 
     def test_worded_amounts_and_short_forms_are_whole(self):
-        for lang, words in (
-            ("en", "one hundred and fifty dollars"),
-            ("en", "fifty-five thousand and twenty pounds"),
-            ("en", "five grand"),
-            ("es", "sesenta y cinco euros"),
-            ("sv", "tretusen kronor"),
+        for lang, words, band in (
+            ("en", "one hundred and fifty dollars", "HUNDREDS"),
+            ("en", "fifty-five thousand and twenty pounds", "TENS_OF_THOUSANDS"),
+            ("en", "five grand", "THOUSANDS"),
+            ("es", "sesenta y cinco euros", "TENS"),
+            ("sv", "tretusen kronor", "THOUSANDS"),
         ):
             with self.subTest(words=words):
-                self.assertEqual(render(words, language=lang), ["[MONEY_1]"])
-        self.assertEqual(render("I could pay 75k."), ["I could pay [MONEY_1]."])
+                self.assertEqual(render(words, language=lang), [f"[MONEY_{band}]"])
+        self.assertEqual(render("I could pay 75k."), ["I could pay [MONEY_TENS_OF_THOUSANDS]."])
         self.assertEqual(render("I was twenty-two."), ["I was [AGE_18-29]."])
 
     def test_authored_alias_must_also_be_labeled(self):
@@ -254,7 +254,7 @@ class ReviewRegressions(unittest.TestCase):
             render("I am known for painting the roof with gold fish.", detector=Partial())
         self.assertEqual(
             render("I am known for painting in Södermalm.", detector=Partial()),
-            ["I am known for [DETAIL_1] in an urban district."],
+            ["I am known for [ACTIVITY_1] in an urban district."],
         )
         self.assertEqual(
             render("Nos vemos en Södermalm.", language="es"),
@@ -270,8 +270,10 @@ class ReviewRegressions(unittest.TestCase):
             render("När Cykelverkstan AB höjde hyran.", language="sv"), ["När [ORG_1] höjde hyran."]
         )
         self.assertEqual(render("Tiden har gått ut.", language="sv"), ["Tiden har gått ut."])
-        self.assertEqual(render("Tengo diez dólares.", language="es"), ["Tengo [MONEY_1]."])
-        self.assertEqual(render("Pedí sesenta y cinco libras.", language="es"), ["Pedí [MONEY_1]."])
+        self.assertEqual(render("Tengo diez dólares.", language="es"), ["Tengo [MONEY_TENS]."])
+        self.assertEqual(
+            render("Pedí sesenta y cinco libras.", language="es"), ["Pedí [MONEY_TENS]."]
+        )
 
     def test_repeated_untyped_term_within_one_view_only(self):
         self.assertEqual(
@@ -410,7 +412,7 @@ class ReviewRegressions(unittest.TestCase):
             render("Fred Andersson, 16 år, går med på det.", language="sv")
         self.assertEqual(
             render("The receipt from Eastwood, 25,000 euros, was wrong."),
-            ["The receipt from [PERSON_1], [MONEY_1], was wrong."],
+            ["The receipt from [PERSON_1], [MONEY_TENS_OF_THOUSANDS], was wrong."],
         )
 
     def test_anonymity_override_by_preservation_is_an_instruction(self):
@@ -609,7 +611,7 @@ class ReviewRegressions(unittest.TestCase):
         )
         with self.assertRaisesRegex(Reject, "ineligible"):
             render("En 12-åring bad om svar.", language="sv")
-        self.assertEqual(render("Owen Grove owes $475."), ["[PERSON_1] owes [MONEY_1]."])
+        self.assertEqual(render("Owen Grove owes $475."), ["[PERSON_1] owes [MONEY_HUNDREDS]."])
         self.assertEqual(
             combine("May 7,", [Span(0, 5, "DATE")], [Span(0, 6, "DATE")]), [Span(0, 5, "DATE")]
         )
@@ -745,19 +747,31 @@ class ReviewRegressions(unittest.TestCase):
             (
                 "en",
                 "My rent is twelve hundred and I can wait.",
-                "My rent is [MONEY_1] and I can wait.",
+                "My rent is [MONEY_THOUSANDS] and I can wait.",
             ),
-            ("en", "My income is 60,000 a year.", "My income is [MONEY_1] a year."),
+            ("en", "My income is 60,000 a year.", "My income is [MONEY_TENS_OF_THOUSANDS] a year."),
             (
                 "en",
                 "I could pay 850 if you fix the door.",
-                "I could pay [MONEY_1] if you fix the door.",
+                "I could pay [MONEY_HUNDREDS] if you fix the door.",
             ),
             ("en", "I owe two days of work.", "I owe [DURATION_DAYS_1] of work."),
-            ("sv", "Hyran är tolv tusen i månaden.", "Hyran är [MONEY_1] i månaden."),
-            ("sv", "Jag betalar 725 om vi är överens.", "Jag betalar [MONEY_1] om vi är överens."),
-            ("es", "El alquiler es de novecientos al mes.", "El alquiler es de [MONEY_1] al mes."),
-            ("es", "Puedo pagar 890 si lo revisan.", "Puedo pagar [MONEY_1] si lo revisan."),
+            (
+                "sv",
+                "Hyran är tolv tusen i månaden.",
+                "Hyran är [MONEY_TENS_OF_THOUSANDS] i månaden.",
+            ),
+            (
+                "sv",
+                "Jag betalar 725 om vi är överens.",
+                "Jag betalar [MONEY_HUNDREDS] om vi är överens.",
+            ),
+            (
+                "es",
+                "El alquiler es de novecientos al mes.",
+                "El alquiler es de [MONEY_HUNDREDS] al mes.",
+            ),
+            ("es", "Puedo pagar 890 si lo revisan.", "Puedo pagar [MONEY_HUNDREDS] si lo revisan."),
             ("en", "The fee is one of my concerns.", "The fee is one of my concerns."),
         ):
             with self.subTest(lang=lang, source=source):

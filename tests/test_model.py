@@ -71,6 +71,11 @@ class LocalGemmaTests(unittest.TestCase):
                 "anonymini/rules.py",
                 "anonymini/pipeline.py",
                 "anonymini/model.py",
+                "anonymini/amounts.py",
+                "anonymini/descriptions.py",
+                "anonymini/references.py",
+                "research/meaning.py",
+                "evaluation/utility.py",
                 "research/train.py",
                 "evaluation/score.py",
             }
@@ -123,28 +128,48 @@ class LocalGemmaTests(unittest.TestCase):
             ],
             "district": ["I could meet in a district in Stockholm if we keep the rent unchanged."],
             "counteroffer": [
-                "I could pay [MONEY_1], but not [MONEY_2].",
-                "I accept [MONEY_1] if you wait.",
+                "I could pay [MONEY_HUNDREDS_1], but not [MONEY_HUNDREDS_2].",
+                "I accept [MONEY_HUNDREDS_1] if you wait.",
             ],
             "billing": [
-                "I am [ADULT] and [ETHNICITY_1]. I could pay [MONEY_1] if the invoice is corrected.",
+                "I am [ADULT] and [ETHNICITY_1]. I could pay [MONEY_THOUSANDS] if the invoice is corrected.",
                 "I disputed the charge to account [ACCOUNT_1]. I did not authorize a payment.",
                 "Please send the corrected invoice to [CONTACT_1].",
             ],
             "compound": [
                 "I am [ADULT] and I work as [JOB_1] in a city.",
-                "I could offer [MONEY_1] in an urban district, but I have not approved the draft.",
+                "I could offer [MONEY_TENS_OF_THOUSANDS] in an urban district, but I have not approved the draft.",
             ],
             "swedish": [
                 "Jag heter [PERSON_1]. Jag kan träffas i en stadsdel i Stockholm om hyran är oförändrad.",
                 "Jag vill läsa förslaget först.",
             ],
             "spanish": [
-                "Puedo pagar [MONEY_1] si arreglan la puerta.",
+                "Puedo pagar [MONEY_HUNDREDS] si arreglan la puerta.",
                 "Acepto revisar la propuesta. No he aceptado el precio.",
             ],
+            "reference": [
+                "I left my [SUITCASE_1]. I could pay [MONEY_THOUSANDS_1] for repairs, not [MONEY_THOUSANDS_2].",
+                "Your [SUITCASE_1] is here. I can accept [MONEY_THOUSANDS_1] if you collect it.",
+                "I will collect [SUITCASE_1]. I haven't agreed to the work.",
+            ],
+            "ambiguity": [
+                "I left [SUITCASE_1] and [SUITCASE_2].",
+                "I saw the suitcase. I cannot tell which one it was.",
+                "Please check [SUITCASE_2] first.",
+            ],
+            "reference-sv": [
+                "Jag tappade min [SUITCASE_1].",
+                "Din [SUITCASE_1] kom fram. Jag kan skicka den för [MONEY_THOUSANDS].",
+                "Jag hämtar [SUITCASE_1] själv. Jag har inte godkänt priset.",
+            ],
+            "reference-es": [
+                "Dejé mi [SUITCASE_1].",
+                "Tu [SUITCASE_1] está aquí. Puedo enviarla por [MONEY_HUNDREDS].",
+                "Prefiero recoger [SUITCASE_1]. No acepté ese precio.",
+            ],
             "description": [
-                "I can return [DETAIL_1] if you pay for shipping.",
+                "I can return [SUITCASE_1] if you pay for shipping.",
                 "I can discuss shipping. I haven't agreed to pay.",
             ],
         }

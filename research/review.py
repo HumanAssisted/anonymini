@@ -17,6 +17,10 @@ DECISIONS = {"approve", "correct", "exclude"}
 
 
 def render(row):
+    return render_with_replacements(row)[0]
+
+
+def render_with_replacements(row):
     source = row["text"]
     screen(source)
     view = parse(
@@ -31,12 +35,12 @@ def render(row):
     renderer = Renderer(view, [resolved])
     if resolved != spans:
         raise Reject("review_coverage")
-    return renderer.render(source, resolved)
+    return renderer.render_with_replacements(source, resolved)
 
 
 def ticket(row):
     seeds = [asdict(s) for s in deterministic(row["text"], row["language"])]
-    target = render(row)
+    target, replacements = render_with_replacements(row)
     return {
         "id": row["id"],
         "binding": digest([row, seeds, target]),
@@ -45,6 +49,7 @@ def ticket(row):
         "seed": seeds,
         "proposed": row["spans"],
         "target": target,
+        "replacements": replacements,
         "disagreement": seeds != row["spans"],
     }
 
@@ -120,7 +125,10 @@ GUIDE = (
     "Use no tools. Check the proposed spans and target against the source and initial rule pass. "
     "Find direct identifiers, financial or demographic information, places, rare roles, events "
     "and distinctive combinations. Keep roles, refusals, proposals, uncertainty, conditions, "
-    "chronology and the distinction between an action and its effects. Return exactly one JSON "
+    "chronology and the distinction between an action and its effects. Verify each replacement. "
+    "Keep the order of magnitude, separate percentages and distinct offers, and keep familiar "
+    "object nouns while removing brands and unique features. Link only clear references and "
+    "preserve ownership and ambiguous pronouns. Return exactly one JSON "
     "object containing id and binding copied from the record, reviewer set to frontier, "
     "decision set to approve, correct or exclude, and spans. For correct supply the complete "
     "ordered list of nonoverlapping spans with start, end and kind. Offsets are zero-based "

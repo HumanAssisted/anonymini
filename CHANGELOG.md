@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-20
+
+### 0.2.0 research preview
+
+- Retain amount and percentage bands, distinguish competing offers and resolve short references to people and everyday objects. Suppress brand names and recognizable physical details.
+- Add 264 reviewed paragraphs and per-span replacement targets. Refit the Gemma 3 270M adapter on 6,426 training paragraphs with 207 for validation.
+- Add a separate coreference configuration with 144 training and 24 validation conversations. The 42 ambiguous mentions keep multiple possible referents.
+- Check 72 known utility examples and 36 fresh conversations. On first use the combined pipeline matched 34 of the 36 fresh targets, including the correct label sequence in 17 of 18 reference cases. A prior suite still flags a word shared by a firm name and an ordinary description.
+
 ## 2026-12-19
 
 ### 0.1.0 research preview
@@ -8,5 +17,5 @@
 - Added 6,162 training paragraphs and 207 validation paragraphs in English, Swedish and Spanish. The generator provides deterministic first passes, paragraph review records, 120 pairs of ambiguous words and checks for overlap.
 - Added 342 fictional conversations across development and five independent tests. The reports compare masking, rules, Gemma and a recorded reference on privacy, wording, actor consistency, abstention and cohort risks.
 - Preserved the [first transfer results](https://github.com/HumanAssisted/anonymini/blob/828b38eb71070031173af1f65ce614b76cc48073/evaluation/results.json). The 6,162-paragraph fit passed 60 of 72 eligible cases, up from 44 with the prior fit. Two returned drafts retained clues and four disclosure requests passed the screen.
-- Revised deterministic checks for disclosure, future ages, birth records, incomplete descriptions, named streets and trades. Separated account numbers from balances and deadlines. The [same-weight replay](evaluation/results.json) passed 62 of 72 eligible cases and withheld 18 of 18 known privacy overrides. Other suites still show privacy and meaning failures.
+- Revised deterministic checks for disclosure, future ages, birth records, incomplete descriptions, named streets and trades. Separated account numbers from balances and deadlines. The [same-weight replay](https://github.com/HumanAssisted/anonymini/blob/41ace906a599202c4c9044f71209431163c7659a/evaluation/results.json) passed 62 of 72 eligible cases and withheld 18 of 18 known privacy overrides. Other suites still show privacy and meaning failures.
 - Added separate local Hugging Face packages, checksums, cards and verification of staged data and weights. Independent human review and release approval remain pending. No model weights, live route or automatic publication are included in Git.
