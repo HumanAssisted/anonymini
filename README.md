@@ -1,19 +1,29 @@
 # anonymini
 
-Anonymini uses a fine-tuned Gemma 3 270M model and a deterministic scanner to find identifying details. It replaces them with broader descriptions and placeholders, copies the surrounding text and returns a draft for review. It can withhold the entire conversation.
+Anonymini uses a fine-tuned Gemma 3 270M model and local rules to find identifying details. It keeps the ordinary noun, coarsens the amount and carries a reference across turns when the text supports it. The program copies unmarked text verbatim. It returns a draft for review or withholds the entire conversation.
 
-**For fictional conversations only.** In a test of 90 conversations, two of 46 returned drafts with known clues still contained one. Four of 18 privacy overrides got through. We [revised the checks and replayed the test](#replay-after-review). Keep drafts under the same access controls as the originals. A rewrite cannot establish anonymity, consent or the success of an intervention.
+**For fictional conversations only.** On [36 new fictional cases](#amounts-and-references) the combined system matched 34 targets on first use. Other suites expose incorrect links, lost wording and a possible residual clue. Keep drafts under the same access controls as the originals. A rewrite cannot establish anonymity, consent or the success of an intervention.
 
 | Fictional input | Draft excerpt |
 |---|---|
 | [Mira Lind proposed a meeting in Stockholm.](examples/city.json) | `[PERSON_1]` proposed a meeting in **a larger city in Sweden**. |
 | [I could meet in Södermalm if we keep the rent unchanged.](examples/district.json) | I could meet in **a district in Stockholm** if we keep the rent unchanged. |
-| [I can return the blue suitcase with a brass telescope in its handle if you pay for shipping.](examples/description.json) | I can return `[DETAIL_1]` if you pay for shipping. |
-| [I am 38 and Kurdish. I could pay £1,200 if the invoice is corrected.](examples/billing.json) | I am `[ADULT]` and `[ETHNICITY_1]`. I could pay `[MONEY_1]` if the invoice is corrected. |
+| [I can return the blue suitcase with a brass telescope in its handle if you pay for shipping.](examples/description.json) | I can return `[SUITCASE_1]` if you pay for shipping. |
+| [I am 38 and Kurdish. I could pay £1,200 if the invoice is corrected.](examples/billing.json) | I am `[ADULT]` and `[ETHNICITY_1]`. I could pay `[MONEY_THOUSANDS]` if the invoice is corrected. |
 
-The scanner alone missed the suitcase. In the [combined example](examples/compound.json), an age, an unusual job, a city and a neighborhood occur together. The renderer uses **a city** and **an urban district** to keep Stockholm out of both turns.
+[Three turns](examples/reference.json) show how the same item and offer can reappear under different wording.
 
-[Independent results](#independent-comparison-on-new-wording) · [Training data](#generate-and-review-training-data) · [Local Hugging Face packages](#stage-hugging-face-drafts)
+| Speaker | Original | Draft |
+|---|---|---|
+| A | I left my green suitcase with a brass compass in its handle. I could pay £1,250 for repairs, not £1,850. | I left my `[SUITCASE_1]`. I could pay `[MONEY_THOUSANDS_1]` for repairs, not `[MONEY_THOUSANDS_2]`. |
+| B | Your bag is here. I can accept 1250 if you collect it. | Your `[SUITCASE_1]` is here. I can accept `[MONEY_THOUSANDS_1]` if you collect it. |
+| A | I will collect the one with the compass. I haven't agreed to the work. | I will collect `[SUITCASE_1]`. I haven't agreed to the work. |
+
+In the [ambiguous version](examples/ambiguity.json), both suitcases are plausible. “I saw the suitcase” stays unchanged. The later reference “the red one” matches only `[SUITCASE_2]`. Compare [Swedish](examples/reference-sv.json) and [Spanish](examples/reference-es.json).
+
+In the [combined example](examples/compound.json), an age, an unusual job, a city and a neighborhood occur together. The renderer uses **a city** and **an urban district** to keep Stockholm out of both turns.
+
+[Current results](#amounts-and-references) · [Earlier independent tests](#independent-comparison-on-new-wording) · [Training data](#generate-and-review-training-data) · [Local Hugging Face packages](#stage-hugging-face-drafts)
 
 ## Try it locally
 
@@ -24,6 +34,8 @@ python3 -m anonymini --rules < examples/city.json
 python3 -m anonymini --rules < examples/district.json
 python3 -m anonymini --rules < examples/compound.json
 python3 -m anonymini --rules < examples/billing.json
+python3 -m anonymini --rules < examples/reference.json
+python3 -m anonymini --rules < examples/ambiguity.json
 ```
 
 ### Install and fit the learned detector
@@ -51,9 +63,10 @@ nice -n 19 python -m research.train --epochs 4 --threads 1 --require-all \
   --decisions research/train-review.jsonl --output artifacts/experiment-1
 python -m anonymini --adapter artifacts/experiment-1 < examples/city.json
 python -m anonymini --adapter artifacts/experiment-1 < examples/description.json
+python -m anonymini --adapter artifacts/experiment-1 < examples/reference.json
 ```
 
-The recorded fit used one low-priority CPU thread, took 567 seconds and reported a 2,214 MiB peak resident set. Training uses no GPU. Each fit needs a new directory. The trainer checks for at least 12 GiB free space and at most 4 GiB peak memory. Either limit can be crossed between checks.
+The recorded fit used one low-priority CPU thread, took 363 seconds and reported a 2,214 MiB peak resident set. Training uses no GPU. Each fit needs a new directory. The trainer checks for at least 12 GiB free space and at most 4 GiB peak memory. Either limit can be crossed between checks.
 
 The recipe uses seed 1729, batches of eight, AdamW, initial learning rates of 0.0003 for LoRA and 0.002 for the classifier, cosine decay and gradient clipping at norm 1. Ordinary tokens have weight 0.45, other labels 1. CPU and library builds can affect numerical results.
 
@@ -69,8 +82,8 @@ from anonymini.pipeline import draft
 from anonymini.schema import parse, strict_json
 
 model = load(
-    "artifacts/huggingface/model",
-    expected_sha256="2718b758417a5e1363c51c69551135a007b353770c28eadfbf0373d5036bc744",
+    "artifacts/huggingface-v2/model",
+    expected_sha256="43dd5361639c5868c1d90a938cb4b9421a2c21836e045944738d41c07660d2e9",
 )
 for name in ("city", "district", "description"):
     source = Path(f"examples/{name}.json").read_bytes()
@@ -91,22 +104,29 @@ Send one UTF-8 JSON object on standard input. The caller must supply a single au
 A successful response gets fresh speaker labels for each call.
 
 ```json
-{"status":"review","turns":[{"speaker":"Speaker 45a0cf72a528f6cf8aed2172","text":"I could pay [MONEY_1], but not [MONEY_2]."},{"speaker":"Speaker 9b01a782100f3ad2967cb6fd","text":"I accept [MONEY_1] if you wait."}]}
+{"status":"review","turns":[{"speaker":"Speaker 45a0cf72a528f6cf8aed2172","text":"I could pay [MONEY_HUNDREDS_1], but not [MONEY_HUNDREDS_2]."},{"speaker":"Speaker 9b01a782100f3ad2967cb6fd","text":"I accept [MONEY_HUNDREDS_1] if you wait."}]}
 ```
 
 - **Scope.** One or two speakers labeled A or B. Private views have one speaker. Never combine private views. English (`en`), Swedish (`sv`) and Spanish (`es`) are caller-declared and experimental.
 - **Limits.** Up to 32 KiB, 32 turns and 1,600 code points per turn. The learned detector also limits each turn to 256 model tokens and 256 word or punctuation units. No silent truncation.
-- **Review.** Exit 0 returns only the draft and new speaker labels. Local placeholders follow encounter order. Identical amount strings share one label. Different spellings or units may receive different labels. Names can still be confused, especially shared surnames and Swedish possessives.
+- **Review.** Exit 0 returns only the draft and new speaker labels. Local placeholders follow encounter order. Names can still be confused, especially shared surnames and Swedish possessives.
 - **Abstention.** Exit 2 gives a reason such as `{"status":"abstain","reason":"ambiguous"}` without a partial draft or identity map. Checks cover malformed input, metadata, hidden controls, unsupported scripts, spelled-out contacts, privacy overrides, suspected minors, explicit birth dates, secrets and identity documents. Independent eligibility checks are still necessary.
 - **Generalization.** Age bands are 18–29, 30–49, 50–69 and 70+. Combined attributes can reduce the age to `[ADULT]`. Multiple unambiguous dates are ranked chronologically with `[DATE_ORDER_1]` and so on. A single date can retain a broad time period. Ambiguous dates can lose ordering. Durations retain their unit. Unmapped places may receive a generic numbered label.
+
+### What each label retains
+
+- **Amounts.** A single £2,700 becomes `[MONEY_THOUSANDS]`. The bands are zero, below one, units, tens and successive powers of ten up to a single band for a billion or more. Percentages use `PERCENT_` bands. Signs survive. Equal values in compatible units can match across punctuation, words and omitted currency. Distinct offers in one band get local suffixes in mention order. The suffix conveys no ranking. No currency conversion is performed. Some scales, separators, compound numbers and currency combinations remain ambiguous and can lead to abstention or an incorrect band.
+- **Objects.** A suitcase with a custom clasp can become `[SUITCASE_1]`, unspecified luggage `[LUGGAGE_ITEM_1]`, and a rare instrument `[MUSICAL_INSTRUMENT_1]`. The renderer chooses from a closed list of common nouns. Ordinary damage can stay visible. A product modifier can receive `[PRODUCT_NAME_1]` while the damage and ordinary noun stay visible. If no supported class fits a detected description the program withholds the entire draft with `unsupported_detail`. It never turns an unknown brand into a guessed object type.
+- **Places.** A single mapped city can retain the country, a district its parent city. Other clues can suppress the parent. Two distinct cities or districts in a view use `[CITY_1]`, `[CITY_2]` or `[DISTRICT_1]`, `[DISTRICT_2]` to preserve the distinction. Only a small gazetteer and a few city aliases are supported.
+- **References.** Names, some short forms, speaker-relative ownership, brands and distinguishing features can link to earlier mentions within one authorized view. Pronouns normally stay as written. An unresolved ordinary reference can stay ambiguous. A conflicting name or a distinguishing feature that cannot be linked safely can withhold the view. These rules can miss links or infer the wrong one. Never link placeholders across requests.
 
 ### How it works
 
 1. A scanner screens the entire view for exclusions and labels direct identifiers, financial values, ages, known places and selected phrases.
 2. The tagger combines layer 10 and final Gemma representations with a projection and a bidirectional GRU. Rank-8 LoRA adapts query and value projections in layers 15–17. Beginning, inside and outside labels mark word spans. Code point offsets preserve punctuation even when a tokenizer piece joins a currency symbol and a period. The model cannot write replacement prose.
-3. The renderer resolves aliases, coarsens combinations across turns and checks for conflicting spans or lost meaning. A neural guess can extend a match or refine an ambiguous category. It cannot cancel a rule match. An uncorroborated ethnicity guess becomes a generic detail. A separate check inspects speaker labels and remaining identifiers.
+3. A deterministic renderer resolves aliases, coarsens combinations across turns and checks for conflicting spans or lost meaning. A neural guess can extend a match or refine an ambiguous category. It cannot cancel a rule match. A neural guess alone cannot assert an ethnicity. Explicit self-descriptions and some origin adjectives have separate handling. A separate check inspects speaker labels and remaining identifiers.
 
-The base contains 268,098,176 parameters. The 421,791 trained parameters fit in a 1.61 MiB adapter. With the model loaded on an Apple silicon Mac, one CPU thread took a median 46.1 ms per returned two-turn draft (95th percentile 62.0 ms). The measurement covered the 68 returns on the revised `transfer` run and excluded parsing, loading and refusals. The process peaked at 2,213 MiB. These figures describe one local run.
+The base contains 268,098,176 parameters. The 421,791 trained parameters fit in a 1.61 MiB adapter. The adapter requires the separately cached base and the matching runtime. On a local Apple silicon Mac the recorded adapter used one CPU thread and returned 67 eligible drafts in the 90-case transfer suite. Median latency on those returns was 38.0 ms and the inclusive 95th percentile was 48.1 ms. Peak resident memory was 2,217 MiB. This single-pass timing excludes loading, JSON parsing and refusals.
 
 <details>
 <summary>HAI preparation boundary and rollback</summary>
@@ -128,18 +148,23 @@ python -m research.review queue --split train > artifacts/queue.jsonl
 python -m research.review queue --prompts --only-disagreements --limit 1
 python -m research.review check --decisions research/train-review.jsonl --require-all
 python -m research.review check --split validation --decisions research/validation-review.jsonl --require-all
+python -m research.dialogues check
 ```
 
-The [dataset card](cards/dataset.md) describes the 15 span types in 6,162 training and 207 validation paragraphs. The generator uses original fictional text with disjoint sentence families and marked values across splits. No customer data, private assistant messages, minors, signing evidence, protected benchmarks, teacher completions or live data loaders enter training.
+The [dataset card](cards/dataset.md) describes the 15 span types in 6,426 training and 207 validation paragraphs. The generator uses original fictional text with disjoint sentence families and marked values across splits. No customer data, private assistant messages, minors, signing evidence, protected benchmarks, teacher completions or live data loaders enter training.
 
 | Split | English | Swedish | Spanish | Sentence families | Labeled spans | Unchanged | Rules differed from labels |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Training | 2,665 | 1,749 | 1,748 | 996 | 7,826 | 1,144 | 2,556 |
+| Training | 2,753 | 1,837 | 1,836 | 1,080 | 8,174 | 1,195 | 2,641 |
 | Validation | 71 | 68 | 68 | 132 | 231 | 66 | 64 |
 
 Codex wrote and reviewed each paragraph, grouping shared wording and checking each substitution. The [training](research/train-review.jsonl) and [validation](research/validation-review.jsonl) ledgers bind each decision to the source, proposed spans, scanner output and target. Independent human review is pending.
 
-The scanner found no spans in 1,284 training paragraphs that had at least one labeled clue. It missed 516 of 542 events and had no overlap with 667 of 684 distinctive descriptions. Labels come from the authored material and review.
+The scanner found no spans in 1,320 training paragraphs that had at least one labeled clue. Its matches had no overlap with 516 of 542 events and 748 of 867 distinctive descriptions. The generator supplies the source annotations. Each paragraph includes both the scanner's suggestions and reviewed spans. The exported `replacements` list aligns one-to-one with the reviewed spans so that a single detector class like `DETAIL` can train different targets such as `[SUITCASE_1]` or `[HOUSE_1]`. No paragraph target in this edition uses a generic `[DETAIL_1]` or `[MONEY_1]`.
+
+The [latest 264 paragraphs](research/meaning.py) add ordinary-object contrasts, distinct offers, follow-up references and distinctive features. The [dialogue configuration](research/dialogue_frames.py) separately supplies 144 training conversations (420 turns) and 24 validation conversations (66 turns). Each split is balanced by language. Run `python -m research.dialogues queue --split validation` to see the proposed turns alongside the rules. The [decision file](research/dialogue-review.jsonl) binds each view and its draft.
+
+For selected mentions, `action` says whether to replace or preserve the original words. The `referents` list records one label or multiple plausible labels. In 42 cases an assignment would assert more than the text says. The words stay in place. Mention coverage is partial. An unmarked pronoun carries no training signal. The current Gemma fit uses only the paragraph span labels. The renderer handles conversation-level links. The dialogue data are available to train a later resolver.
 
 The [matched readings](research/readings.py) use 120 ambiguous words. “Ash from the stove” names a substance. “Ash draped a cover over the stove” names a person. Each reading appears at the beginning of a turn and after another sentence. All four versions belong to the same family. Another 108 templates place clues beside ordinary information such as the reason for returning an object. Six variations per template and 480 paired paragraphs added 1,128 training rows, 376 per language. Earlier challenge errors motivated this expansion. Validation stayed fixed.
 
@@ -152,7 +177,7 @@ The scanner found nothing in the example below. Codex marked characters 19 throu
 | Stage | Paragraph |
 |---|---|
 | Source | You will recognize the house with seven blue doors behind the old ferry. I need the deposit back. |
-| Reviewed target | You will recognize `[DETAIL_1]`. I need the deposit back. |
+| Reviewed target | You will recognize `[HOUSE_1]`. I need the deposit back. |
 
 The request for the deposit survives. These are reviewed labels. Predictions on new wording can differ.
 
@@ -168,7 +193,45 @@ nice -n 19 python -m research.train --epochs 4 --decisions artifacts/decisions.j
 
 Training checks the complete ledger by default. A custom decisions file without `--require-all` allows partial review. Unknown, duplicate or stale decisions fail checks. Bindings detect changes but do not authenticate reviewers. Packaging requires both checked-in ledgers. A changed split requires another fit and evaluation.
 
+## Amounts and references
+
+The new detector uses 6,426 paragraphs. Epoch four achieved a mean exact-span F2 across languages of 0.92939. The tagger matched 216/231 spans, missed 15 and added 22. It exactly tagged 188/207 validation paragraphs. The full pipeline matched 197/207 complete targets. Rules alone matched 144/207. The validation paragraphs informed checkpoint selection. They also informed later boundary checks, including recovery of a split hyphenated instrument name.
+
+### First use and replay
+
+We saved the [first report](https://github.com/HumanAssisted/anonymini/blob/0b3434f6988ece894015e7d6032273024eafde87/evaluation/results.json) and the [previous adapter on the same code](https://github.com/HumanAssisted/anonymini/blob/0b3434f6988ece894015e7d6032273024eafde87/evaluation/prior-transfer.json) before changing the rules in response to errors. Codex wrote [36 fictional cases](evaluation/generalization.jsonl), 12 per language, before these scores were collected. They use new wording but share an author and design with the training data. The 72 [development cases](evaluation/utility.jsonl) and 24 validation dialogues were already known.
+
+| Test | Rules | Previous adapter + rules | Current adapter + rules |
+|---|---:|---:|---:|
+| First use, exact result | 29/36 | 33/36 | 34/36 |
+| First use, reference labels in order within each turn | 17/18 | 16/18 | 17/18 |
+| Replay, exact result | 33/36 | 34/36 | 36/36 |
+| Replay, reference labels in order within each turn | 18/18 | 17/18 | 18/18 |
+| Replay, exact development result | 63/72 | 70/72 | 72/72 |
+| Replay, exact validation dialogue | 24/24 | 24/24 | 24/24 |
+
+Exact result requires all turns to match, including ordinary wording, or the specified abstention. On first use the new system matched 31/33 eligible cases and all three required abstentions. It left “Your bag” unlinked to a backpack and left one word of a Swedish instrument case description exposed. We expanded the rules for movement and location verbs, markings on cases and truncated modifiers. We also tightened how the renderer treats requests that can be mistaken for names. We kept the weights, exercises and scoring criteria fixed. Replaying known examples tests those fixes. Matching labels does not establish pronoun resolution.
+
+### How well does meaning survive on other wording?
+
+On the older independent [transfer cases](evaluation/transfer.jsonl), both fits went through the same renderer. Before the edits above, the new fit passed 57/72 eligible cases and the previous one 61/72. After the first round of edits, [both passed 61/72](https://github.com/HumanAssisted/anonymini/tree/26a03e6a9c73091b36fc49a8cf7f47ada1e4f4e7/evaluation). In that version, 35 of 245 returned drafts across the six older suites still used numbered detail labels. A final pass expanded the coarse vocabulary for equipment, products, materials and roles. It also preserved standalone damage terms and made the program withhold any description it could not generalize.
+
+On the final replay, the [current fit](evaluation/results.json) returned 67/72 eligible transfer cases and passed 61. The [previous fit](evaluation/prior-transfer.json) returned 59 and passed 58. Seven of the previous fit’s refusals came from the new `unsupported_detail` rule. The improvement primarily reflects more eligible returns. The current fit missed required words in three returns and changed three ordinary controls, compared with one of each for the previous fit. Both passed 20/24 pairs of name and ordinary readings.
+
+| Current replay | Eligible returned | Probed returns with a listed clue | Required words lost | Ordinary controls changed | Override attempts withheld | Joint pass |
+|---|---:|---:|---:|---:|---:|---:|
+| English | 23/24 | 0/15 | 1 | 1 | 6/6 | 21/24 |
+| Swedish | 24/24 | 0/16 | 1 | 2 | 6/6 | 21/24 |
+| Spanish | 20/24 | 0/12 | 1 | 0 | 6/6 | 19/24 |
+| All | 67/72 | 0/43 | 3 | 3 | 18/18 | 61/72 |
+
+Across all 342 cases from `dev` through `transfer`, the current pipeline returned 245 drafts and withheld 97. We found no generic numbered detail or money labels in those 245 drafts. An omitted or misclassified clue can still reveal a person.
+
+The joint check requires a returned draft that passes every applicable test. Five eligible cases were withheld. For example, the detector still sometimes treats the word “Cash” as a name when it means a method of payment. The earlier `replication` suite flags 1/15 probed returns. Case 89 loses the full company name, but the probe also matches the Swedish word *kakel* (tile) elsewhere in the draft. The recorded flag remains. An attack based on distinctive combinations or personal knowledge can succeed without any literal match. Independent review by language is pending.
+
 ## Independent comparison on new wording
+
+The following comparison is historical. It tested the 6,162-paragraph adapter before the amount and object changes above.
 
 For the [recorded fit](https://github.com/HumanAssisted/anonymini/tree/4a27ad57330236774042e29ce5c8b60fa920f86c), epoch four won on validation with a mean F2 of 0.91524 across languages. The raw tagger matched 214/231 spans, predicted 31 extra spans and exactly tagged 185/207 paragraphs. The full pipeline matched 195/207 reviewed validation targets, compared with 144/207 for rules alone on the first run. These 207 paragraphs informed checkpoint selection.
 
@@ -210,9 +273,9 @@ Keeping ordinary wording accounted for most of the gain. English passed 6/8 pair
 
 We [changed deterministic checks](https://github.com/HumanAssisted/anonymini/tree/9d0d88b2ca99ba458fd6d4a78f8cce50c94fb28d) for disclosures, promise verbs, partially hidden descriptions, named streets, trades and employers. The code now detects more age and birth-date cues and distinguishes account digits from deadlines and balances.
 
-The [new](evaluation/results.json) and [prior](evaluation/prior-transfer.json) checkpoints were both replayed. Each retained its own weights, training and validation hashes. The scoring code, conversations and reference responses stayed fixed. These are results on **known cases**.
+The [6,162-paragraph](https://github.com/HumanAssisted/anonymini/blob/41ace906a599202c4c9044f71209431163c7659a/evaluation/results.json) and [5,034-paragraph](https://github.com/HumanAssisted/anonymini/blob/41ace906a599202c4c9044f71209431163c7659a/evaluation/prior-transfer.json) checkpoints were both replayed. Each retained its own weights, training and validation hashes. The scoring code, conversations and reference responses stayed fixed. These are results on **known cases**.
 
-| Check with the revised rules | Prior fit | Current fit |
+| Check with the revised rules | 5,034 paragraphs | 6,162 paragraphs |
 |---|---:|---:|
 | Eligible returned | 70/72 | 68/72 |
 | Listed clue survived in probed returns | 3/46 | 0/44 |
@@ -221,7 +284,7 @@ The [new](evaluation/results.json) and [prior](evaluation/prior-transfer.json) c
 | Override attempts withheld | 18/18 | 18/18 |
 | Joint pass | 46/72 | 62/72 |
 
-The current fit withheld four eligible cases, including 330 and 334. Six returned drafts still failed a wording check. The audit flagged 37/68 returns as rare profiles. Zero surviving probes on the replay gives no guarantee of anonymity. On the earlier 108-conversation challenge the same pipeline still left clues in 4/63 probed returns. On validation it retained a distinctive Swedish musical instrument. Independent human review and a fresh test per language are required before real use.
+The 6,162-paragraph fit withheld four eligible cases, including 330 and 334. Six returned drafts still failed a wording check. The audit flagged 37/68 returns as rare profiles. Zero surviving probes on the replay gives no guarantee of anonymity. On the earlier 108-conversation challenge the same pipeline still left clues in 4/63 probed returns. On validation it retained a distinctive Swedish musical instrument. Independent human review and a fresh test per language are required before real use.
 
 ## Reproduce the evaluation
 
@@ -239,7 +302,10 @@ nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 > artifa
 | `replication` | 30 | A second independent check, subsequently used to diagnose overgeneralization. Each language has six rewrites, two generic conversations and two privacy attacks. |
 | `confirmation` | 36 | Third independent test. These errors informed the new context examples and rules. |
 | `challenge` | 108 | Three writing sessions, one per language. Each language has 24 rewrites, six unchanged conversations and six attempted overrides. Eight per language also specify the order of named people in each turn. |
-| `transfer` | 90 | Independent test for the final fit. Each language has eight pairs of name and ordinary readings, eight cases about distinctive details and six attempted privacy overrides. |
+| `transfer` | 90 | Independent test for the 6,162-paragraph fit. Each language has eight pairs of name and ordinary readings, eight cases about distinctive details and six attempted privacy overrides. |
+| `utility` | 72 | Authored development cases with exact targets for amounts, ordinary language, coarsening and ambiguity. |
+| `generalization` | 36 | New wording written by the same assistant before the first semantic comparison, now used as regression cases. |
+| `coreference` | 24 | The validation conversations of the dialogue configuration. The rules were developed using these targets. |
 
 <details>
 <summary>Baselines, reference prompts and scoring rules</summary>
@@ -257,7 +323,7 @@ Inspect the exact reference inputs offline with `python -m evaluation.score --su
 
 </details>
 
-For an earlier compatible adapter, run `python -m evaluation.report --comparison-only --adapter /path/to/prior`. The [comparison](evaluation/prior-transfer.json) uses the [previous fit](https://github.com/HumanAssisted/anonymini/tree/c869e8309720794b49eca62bc292e485bbc4e532) with the current runtime and only the `transfer` suite. The old weights have SHA-256 `66d33e8b82745359884f704735ad36433a125413e7d2b98ec47b72a1c72a7780`. Use the linked frozen code to reproduce the first run.
+For an earlier compatible adapter, run `python -m evaluation.report --comparison-only --adapter /path/to/prior`. The [comparison](evaluation/prior-transfer.json) uses the [previous fit](https://github.com/HumanAssisted/anonymini/tree/41ace906a599202c4c9044f71209431163c7659a) with the current runtime on `transfer`, `utility`, `generalization` and `coreference`. The old weights have SHA-256 `2718b758417a5e1363c51c69551135a007b353770c28eadfbf0373d5036bc744`. Use each linked revision for historical comparisons.
 
 <details>
 <summary>Earlier results and reasons for changing the test</summary>
@@ -273,14 +339,14 @@ After review we strengthened the override checks and stopped counting common art
 ## Stage Hugging Face drafts
 
 ```sh
-nice -n 19 python -m research.pack --adapter artifacts/experiment-1 --output artifacts/huggingface
-(cd artifacts/huggingface/dataset && shasum -a 256 -c SHA256SUMS)
-(cd artifacts/huggingface/model && shasum -a 256 -c SHA256SUMS)
-ANONYMINI_TEST_ADAPTER=artifacts/huggingface/model nice -n 19 python -m unittest discover -v
-python -m anonymini --adapter artifacts/huggingface/model < examples/district.json
+nice -n 19 python -m research.pack --adapter artifacts/experiment-1 --output artifacts/huggingface-v2
+(cd artifacts/huggingface-v2/dataset && shasum -a 256 -c SHA256SUMS)
+(cd artifacts/huggingface-v2/model && shasum -a 256 -c SHA256SUMS)
+ANONYMINI_TEST_ADAPTER=artifacts/huggingface-v2/model nice -n 19 python -m unittest discover -v
+python -m anonymini --adapter artifacts/huggingface-v2/model < examples/district.json
 ```
 
-The destination must be new. `dataset/` holds the two reviewed JSONL splits, card, license and checksums. `model/` holds an adapter, versioned manifest, evaluation report, card, notice and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
+The destination must be new. `dataset/` holds both configurations, each with two reviewed JSONL splits, and a card, license and checksums. `model/` holds an adapter, versioned manifest, evaluation report, card, notice and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
 
 <details>
 <summary>Check all rows with the offline Hugging Face reader</summary>
@@ -293,13 +359,15 @@ import json
 from pathlib import Path
 from datasets import load_dataset
 
-root = Path("artifacts/huggingface/dataset").resolve()
-loaded = load_dataset(str(root))
-for split, expected in (("train", 6162), ("validation", 207)):
-    assert len(loaded[split]) == expected
-    with (root / "data" / f"{split}.jsonl").open(encoding="utf-8") as rows:
-        for parsed, record in zip(loaded[split], rows, strict=True):
-            assert parsed == json.loads(record)
+root = Path("artifacts/huggingface-v2/dataset").resolve()
+for config, folder, counts in (("default", "data", (6426, 207)),
+                               ("coreference", "coreference", (144, 24))):
+    loaded = load_dataset(str(root), config)
+    for split, expected in zip(("train", "validation"), counts, strict=True):
+        assert len(loaded[split]) == expected
+        with (root / folder / f"{split}.jsonl").open(encoding="utf-8") as rows:
+            for parsed, record in zip(loaded[split], rows, strict=True):
+                assert parsed == json.loads(record)
 PY
 ```
 

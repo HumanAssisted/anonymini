@@ -8,6 +8,8 @@
 - Add 264 reviewed paragraphs and per-span replacement targets. Refit the Gemma 3 270M adapter on 6,426 training paragraphs with 207 for validation.
 - Add a separate coreference configuration with 144 training and 24 validation conversations. The 42 ambiguous mentions keep multiple possible referents.
 - Check 72 known utility examples and 36 fresh conversations. On first use the combined pipeline matched 34 of the 36 fresh targets, including the correct label sequence in 17 of 18 reference cases. A prior suite still flags a word shared by a firm name and an ordinary description.
+- After reviewing the first results, add distinct city and district labels for competing places and improve links across ownership changes, exterior markings and movement verbs. On the intermediate replay, both adapters passed 61/72 eligible cases on the older transfer suite. The current adapter matched all 36 known checks after the rule changes. The first scores remain in [the frozen report](https://github.com/HumanAssisted/anonymini/blob/0b3434f6988ece894015e7d6032273024eafde87/evaluation/results.json).
+- Keep ordinary complaints and damage visible, add categories for products, property, materials and roles, and withhold descriptions with no defensible category. The renderer no longer returns generic numbered detail or money labels. With these final rules the new adapter passed 61/72 eligible transfer cases, compared with 58/72 for the previous adapter. The new system reproduced 197/207 validation targets.
 
 ## 2026-12-19
 
