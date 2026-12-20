@@ -50,7 +50,7 @@ The row ID is `950b506f93d20c4b7ba31118`. Its `seed_spans` list is empty. Its `s
 
 ## Reproduce and inspect
 
-The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/89e87dc4ab7e910cd43c2b3e9892a5151b70722f/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
+The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/4a27ad57330236774042e29ce5c8b60fa920f86c/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
 
 ```python
 from pathlib import Path
@@ -65,4 +65,4 @@ print(example["target"])
 
 ## Limits
 
-The generator uses separate templates and case-folded entity values for validation. Repeated wording, limited vocabulary, unnatural combinations and template imbalance make these splits optimistic. Some generated sentences have awkward grammar. The examples cannot establish privacy, cultural coverage, eligibility or suitability for real records. Inspect failures by language, probe recognition and linkability, and keep uncertain cases out of downstream data.
+The generator uses separate templates and case-folded entity values for validation. Repeated wording, limited vocabulary, unnatural combinations and template imbalance make these splits optimistic. Some generated sentences have awkward grammar. Controls deliberately include uncommon sentence openings. The same word may appear in multiple training contexts. The examples cannot establish privacy, cultural coverage, eligibility or suitability for real records. Inspect failures by language, probe recognition and linkability, and keep uncertain cases out of downstream data.

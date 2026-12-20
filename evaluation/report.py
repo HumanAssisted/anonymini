@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from research.corpus import annotations, digest
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
 
-from .score import PINS, evaluate, fixtures
+from .score import PINS, SUITES, evaluate, fixtures
 from .validation import overlap, transformations
 
 
@@ -51,6 +52,38 @@ def span_breakdown(model, rows):
     return by_kind
 
 
+def comparison_only(directory):
+    """Apply today's policy and scoring to an earlier compatible adapter.
+
+    This is an inference comparison only. Its training hashes are the ones
+    recorded with the earlier experiment. Never stage it as a current fit.
+    """
+    model, meta = load_with_manifest(directory)
+    exp = meta["experiment"]
+    keys = ("train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256")
+    if (
+        not isinstance(exp, dict)
+        or type(exp.get("selected_epoch")) is not int
+        or not 1 <= exp["selected_epoch"] <= 12
+        or any(
+            not isinstance(exp.get(k), str) or not re.fullmatch(r"[0-9a-f]{64}", exp[k])
+            for k in keys
+        )
+    ):
+        raise ValueError("invalid comparison metadata")
+    return {
+        "adapter_sha256": meta["sha256"],
+        "base_revision": meta["revision"],
+        "selected_epoch": exp["selected_epoch"],
+        "implementation": code_provenance(),
+        "inputs": {
+            **{key: exp[key] for key in keys},
+            "evaluation_sha256": PINS,
+        },
+        "transfer": evaluate(model, include_baselines=False, suite="transfer"),
+    }
+
+
 def report(directory):
     instance, meta = load_with_manifest(directory)
     return replay(instance, meta)
@@ -82,11 +115,10 @@ def replay(model, meta):
     by_kind = span_breakdown(model, validation)
     if any(sum(c[k] for c in by_kind.values()) != observed[k] for k in ("tp", "fp", "fn")):
         raise ValueError("category totals changed")
-    suites = ("dev", "blind", "replication", "confirmation", "challenge")
     return {
         "implementation": code_provenance(),
         "training_overlap": overlap(
-            training, validation, {name: [case for case, _ in fixtures(name)] for name in suites}
+            training, validation, {name: [case for case, _ in fixtures(name)] for name in SUITES}
         ),
         "adapter_sha256": meta["sha256"],
         "base_revision": meta["revision"],
@@ -104,12 +136,18 @@ def replay(model, meta):
         "validation": observed,
         "span_counts": by_kind,
         "validation_drafts": transformations(validation, model),
-        **{name: evaluate(model, suite=name) for name in suites},
+        **{name: evaluate(model, suite=name) for name in SUITES},
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--adapter", required=True, type=Path)
+    parser.add_argument(
+        "--comparison-only",
+        action="store_true",
+        help="score a prior checkpoint on transfer with the current runtime, without staging",
+    )
     args = parser.parse_args()
-    print(json.dumps(report(args.adapter), indent=2, ensure_ascii=False, sort_keys=True))
+    result = comparison_only(args.adapter) if args.comparison_only else report(args.adapter)
+    print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))

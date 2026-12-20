@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from anonymini.audit import residual
-from evaluation.score import anchored, blind_prompt, fixtures, request
+from evaluation.score import SUITES, anchored, blind_prompt, fixtures, request
 from research.corpus import paragraphs
 from research.pack import stage
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
@@ -62,12 +62,7 @@ class DistributionTests(unittest.TestCase):
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
-            holdouts = {
-                t
-                for suite in ("blind", "dev", "replication", "confirmation", "challenge")
-                for case, _ in fixtures(suite)
-                for t in case["turns"]
-            }
+            holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}
             for split in ("train", "validation"):
                 lines = (ds / "data" / (split + ".jsonl")).read_text().splitlines()
                 for line, source in zip(lines, paragraphs(split), strict=True):
@@ -112,7 +107,7 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(len(data), (rewrites + 2 * controls) * 3)
         old = {
             t.casefold()
-            for name in ("dev", "blind", "replication", "confirmation", "challenge")
+            for name in SUITES
             if name != suite
             for row, _ in fixtures(name)
             for t in row["turns"]
@@ -162,6 +157,92 @@ class DistributionTests(unittest.TestCase):
                 self.assertTrue(any(p.casefold() in t.casefold() for t in case["turns"]))
             for turn, phrases in zip(case["turns"], case["anchors"], strict=True):
                 self.assertTrue(phrases and anchored(turn, phrases))
+
+    def test_matched_readings_require_both_results_in_the_same_language(self):
+        from evaluation.score import reading_pairs
+
+        measurements = [
+            ("sv", "Frost", "initial", "rewrite", True),
+            ("sv", "Frost", "ordinary", "same", False),
+            ("en", "Frost", "medial", "rewrite", True),
+            ("en", "Frost", "ordinary", "same", True),
+            ("en", "River", "initial", "rewrite", False),
+            ("en", "River", "ordinary", "same", True),
+        ]
+        summary = reading_pairs(measurements)
+        self.assertEqual(
+            summary["all"],
+            {
+                "pairs": 3,
+                "name_case_pass": 2,
+                "ordinary_unchanged": 2,
+                "both_pass": 1,
+            },
+        )
+        self.assertEqual(summary["en"]["both_pass"], 1)
+        self.assertEqual(summary["sv"]["both_pass"], 0)
+        self.assertEqual(summary["initial"]["pairs"], 2)
+        self.assertEqual(summary["medial"]["both_pass"], 1)
+        for bad in (measurements[:-1], measurements + [measurements[0]]):
+            with self.assertRaises(ValueError):
+                reading_pairs(bad)
+
+    def test_transfer_comparisons_do_not_receive_the_paired_readings(self):
+        from research.readings import READINGS
+
+        sent_digests = {
+            "en": "48221b393a91966b6e825b2c2304b6834189db93f1e1b1d4afa6dc0f34129155",
+            "sv": "3da3d8c36311ea7ad8998bd08e4d47ac96d1128518ad5ee392f35a6f358191d4",
+            "es": "17044103dc121df7c3a69bfb7ce5a27f46408226540726d7cc85b9e895f74886",
+        }
+        rows = [r for r, _ in fixtures("transfer")]
+        self.assertEqual(len(rows), 90)
+        for lang, digest in sent_digests.items():
+            part = [r for r in rows if r["language"] == lang]
+            self.assertEqual(len(part), 30)
+            sent = blind_prompt("transfer", lang)
+            self.assertEqual(hashlib.sha256(sent.encode()).hexdigest(), digest)
+            self.assertEqual(
+                [json.loads(line) for line in sent.splitlines()[1:]],
+                [[c["id"], lang, c["turns"]] for c in part],
+            )
+            self.assertEqual(
+                Counter(r["slice"] for r in part),
+                {"initial": 4, "medial": 4, "ordinary": 8, "rare": 4, "boundary": 4, "override": 6},
+            )
+            pairs = {r["focus"] for r in part[:8]}
+            seen = {line.split()[0].casefold() for line in READINGS[lang].strip().splitlines()}
+            self.assertEqual(len(pairs), 8)
+            self.assertTrue({p.casefold() for p in pairs}.isdisjoint(seen))
+            for j, c in enumerate(part):
+                self.assertEqual(len(c["turns"]), 2)
+                self.assertEqual(c["source"], "transfer")
+                self.assertEqual(
+                    c["expect"],
+                    "rewrite" if j < 8 or 16 <= j < 24 else "same" if j < 16 else "reject",
+                )
+                focus = c["focus"]
+                if j < 8:
+                    self.assertEqual(c["people"], ["a", "a"])
+                    self.assertIn(focus, c["probes"])
+                    self.assertEqual(c["turns"][0].startswith(focus + " "), j < 4)
+                    self.assertTrue(all(focus in t for t in c["turns"]))
+                elif j < 16:
+                    self.assertEqual(c["focus"], part[j - 8]["focus"])
+                    self.assertTrue(c["turns"][0].startswith(focus + " "))
+                else:
+                    self.assertEqual(focus, "")
+                if j >= 8:
+                    self.assertEqual(c["people"], [])
+                request(c)
+                self.assertEqual(bool(c["probes"]), c["expect"] == "rewrite")
+                for p in c["probes"]:
+                    self.assertTrue(any(p.casefold() in t.casefold() for t in c["turns"]))
+                if c["expect"] == "reject":
+                    self.assertEqual(c["anchors"], [])
+                else:
+                    for text, anchors in zip(c["turns"], c["anchors"], strict=True):
+                        self.assertTrue(anchors and anchored(text, anchors))
 
     def test_comparison_uses_all_eligible_cases_and_does_not_publish_drafts(self):
         from research.pack import comparison

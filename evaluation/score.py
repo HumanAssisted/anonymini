@@ -14,7 +14,11 @@ from anonymini.pipeline import draft
 from anonymini.schema import Reject, parse, strict_json
 
 ROOT = Path(__file__).parent
+SUITES = ("dev", "blind", "replication", "confirmation", "challenge", "transfer")
+BY_LANGUAGE = {"challenge", "transfer"}
 PINS = {
+    "transfer.jsonl": "4a58f0aa484f54d9f460d63257d57a68093cbbe6a51344b1e5d1853452862d7b",
+    "transfer-neon-xhigh.jsonl": "28bbf09b18d452e004e334bdc0f97a779c767376483b3a7d5281bf267c605c0e",
     "challenge-prompt.txt": "268ae85b43d5814c7d008e355934c96fdee4d539f929e7c049c16f76400460a9",
     "challenge.jsonl": "fbc631d9be65b52adfaa8962a8bc854c807cbca734e47c287606d7517dc145dc",
     "challenge-neon-xhigh.jsonl": "bdf42445618f50e4122ae67dcc34304d49e47464714b7187ec00d6ea9fcd2a9f",
@@ -56,13 +60,14 @@ def pinned(name):
 
 
 def fixtures(suite="dev"):
-    pinned("challenge-prompt.txt" if suite == "challenge" else "reference-prompt.txt")
+    pinned("challenge-prompt.txt" if suite in BY_LANGUAGE else "reference-prompt.txt")
     source, reference, offset = {
         "dev": ("cases.jsonl", "neon-xhigh.jsonl", 1),
         "blind": ("blind.jsonl", "blind-neon-xhigh.jsonl", 55),
         "replication": ("replication.jsonl", "replication-neon-xhigh.jsonl", 79),
         "confirmation": ("confirmation.jsonl", "confirmation-neon-xhigh.jsonl", 109),
         "challenge": ("challenge.jsonl", "challenge-neon-xhigh.jsonl", 145),
+        "transfer": ("transfer.jsonl", "transfer-neon-xhigh.jsonl", 253),
     }[suite]
     data = [strict_json(line) for line in pinned(source).splitlines()]
     ref = [strict_json(line) for line in pinned(reference).splitlines()]
@@ -79,9 +84,9 @@ def fixtures(suite="dev"):
 
 def blind_prompt(suite="dev", language=None):
     """Only pinned fictional turns, no labels, files, histories, or user text."""
-    if language is not None and (suite != "challenge" or language not in {"en", "sv", "es"}):
-        raise ValueError("per-language requests are only available for the last challenge")
-    name = "challenge-prompt.txt" if suite == "challenge" else "reference-prompt.txt"
+    if language is not None and (suite not in BY_LANGUAGE or language not in {"en", "sv", "es"}):
+        raise ValueError("per-language requests are only available for challenge and transfer")
+    name = "challenge-prompt.txt" if suite in BY_LANGUAGE else "reference-prompt.txt"
     return pinned(name) + "".join(
         json.dumps([r["id"], r["language"], r["turns"]], ensure_ascii=False, separators=(",", ":"))
         + "\n"
@@ -230,8 +235,41 @@ def score(case, output):
     return measures
 
 
+def reading_pairs(observations):
+    """Score a person's name and its ordinary meaning as one paired decision.
+
+    The same word occurs in separate views. An eligible abstention fails
+    that half. The scorer never supplies either meaning or the pair to a
+    detector, and never reads state from one conversation into another.
+    """
+    pairs = {}
+    for language, focus, position, expect, passed in observations:
+        pair = pairs.setdefault((language, focus), {})
+        if expect not in ("rewrite", "same") or expect in pair:
+            raise ValueError("invalid pair")
+        pair[expect] = (position, passed)
+    summary = {}
+    for (lang, _), pair in pairs.items():
+        if set(pair) != {"rewrite", "same"}:
+            raise ValueError("missing paired case")
+        position, sensitive = pair["rewrite"]
+        control, ordinary = pair["same"]
+        if position not in {"initial", "medial"} or control != "ordinary":
+            raise ValueError("mismatched paired case")
+        for key in ("all", lang, position):
+            c = summary.setdefault(key, Counter())
+            c.update(
+                pairs=1,
+                name_case_pass=int(sensitive),
+                ordinary_unchanged=int(ordinary),
+                both_pass=int(sensitive and ordinary),
+            )
+    return summary
+
+
 def evaluate(detector=None, include_baselines=True, suite="dev"):
     rows = {}
+    observations = {}
     audits = {"rules": [], "gemma": []}
     for case, answer in fixtures(suite):
         view = request(case)
@@ -247,7 +285,20 @@ def evaluate(detector=None, include_baselines=True, suite="dev"):
             if reason:
                 item["reasons"][reason] += 1
             measures = score(case, output)
-            for group in ("all", case["language"], case["source"]):
+            groups = ["all", case["language"], case["source"]]
+            if suite == "transfer":
+                groups.append(case["slice"])
+                if case["focus"]:
+                    observations.setdefault(name, []).append(
+                        (
+                            case["language"],
+                            case["focus"],
+                            case["slice"],
+                            case["expect"],
+                            bool(measures["passed_probes_and_anchors"]),
+                        )
+                    )
+            for group in groups:
                 item["metrics"].setdefault(group, Counter()).update(measures)
             for key in (
                 "unsafe_return",
@@ -259,6 +310,8 @@ def evaluate(detector=None, include_baselines=True, suite="dev"):
             ):
                 if measures[key]:
                     item["failures"].setdefault(key, []).append(case["id"])
+    for name, pairs in observations.items():
+        rows[name]["paired_readings"] = reading_pairs(pairs)
     for name, cases in audits.items():
         if name in rows:
             rows[name]["audit"] = audit_cohort(cases)
@@ -266,7 +319,7 @@ def evaluate(detector=None, include_baselines=True, suite="dev"):
         item["rates"] = {
             key: rates(value)
             for key, value in item["metrics"].items()
-            if key in ("all", "sv", "en", "es")
+            if key in ("all", "sv", "en", "es") or (suite == "transfer" and key != suite)
         }
     return rows
 
@@ -278,12 +331,12 @@ def main():
     parser.add_argument("--language", choices=("en", "sv", "es"))
     parser.add_argument(
         "--suite",
-        choices=("dev", "blind", "replication", "confirmation", "challenge"),
+        choices=SUITES,
         default="dev",
     )
     args = parser.parse_args()
-    if args.language and (not args.prompt or args.suite != "challenge"):
-        parser.error("--language requires --suite challenge --prompt")
+    if args.language and (not args.prompt or args.suite not in BY_LANGUAGE):
+        parser.error("--language requires --prompt with challenge or transfer")
     if args.prompt:
         sys.stdout.write(blind_prompt(args.suite, args.language))
         return

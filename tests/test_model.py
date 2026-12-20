@@ -37,6 +37,28 @@ class LocalGemmaTests(unittest.TestCase):
         self.assertEqual(sum(p.numel() for p in self.model.adapter().values()), 421791)
         self.assertFalse(self.model.training)
 
+    def test_comparison_report_never_echoes_untrusted_fit_metadata(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+
+        from evaluation.report import comparison_only
+
+        for key in (
+            "train_sha256",
+            "review_sha256",
+            "validation_sha256",
+            "validation_review_sha256",
+            "selected_epoch",
+        ):
+            altered = deepcopy(self.meta)
+            altered["experiment"][key] = "private canary"
+            with (
+                self.subTest(key=key),
+                patch("evaluation.report.load_with_manifest", return_value=(self.model, altered)),
+                self.assertRaisesRegex(ValueError, "invalid comparison metadata"),
+            ):
+                comparison_only(ADAPTER)
+
     def test_replay_binds_the_runtime_and_the_rule_files(self):
         from evaluation.report import code_provenance
         from research.corpus import digest

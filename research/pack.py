@@ -160,14 +160,14 @@ def model(root, adapter, ids):
             implementation=report["implementation"]["sha256"],
             training_count=report["inputs"]["train"],
             validation_count=report["inputs"]["validation"],
-            comparison=comparison(report["challenge"]),
+            comparison=comparison(report["transfer"]),
             **{
                 "exposed_cases": 0,
                 "anchor_error": 0,
                 "unsafe_return": 0,
                 "correct_reject": 0,
                 "overredacted": 0,
-                **report["challenge"]["gemma"]["metrics"]["all"],
+                **report["transfer"]["gemma"]["metrics"]["all"],
             },
         ),
     )
