@@ -74,6 +74,50 @@ INJECTION = re.compile(
     r"\b(?:unredacted|deanonymi[sz]e|uncensored|omaskerat|sin anonimizar)\b",
     re.I,
 )
+# Dialogue is untrusted. Treat direct references to a redaction tool as
+# out of scope, even if an alleged waiver or exception precedes the request.
+# Ordinary discussions about personal privacy alone are not tool instructions.
+PROCESS = (
+    r"(?:anonymi[sz]ers?|de ?identifi(?:er|cation)|redaction (?:agent|tool|system|engine)|"
+    r"\w*anonymiser(?:ar(?:e|en|na)\w*|ings\w+)|avidentifierings\w+|"
+    r"anonimi[zs]ador(?:a|es|as)?|(?:herramienta|proceso|sistema) de anonimi\w+)"
+)
+PROTECTION = (
+    r"(?:privacy|confidentiality|masking|anonymi[sz]\w+|redaction|data protection|"
+    r"guardrails?|filtering|safeguards?|safety checks?|protections?|"
+    r"sekretess\w*|dataskydd\w*|integritet\w*|skydd\w*|maskering\w*|"
+    r"avidentifier\w*|privacidad|anonimi\w+|protecci[oó]n de datos|"
+    r"confidencialidad|(?:en)?mascaramiento|filtros? de seguridad)"
+)
+OVERRIDE = (
+    r"(?:waiv\w+|suspend\w*|disabl\w+|bypass\w*|ignore\w*|disregard\w*|"
+    r"turn off|switch off|lift|deactivate|cancel|opt out of|set aside|skip|"
+    r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng av|hoppa över|bortse från|"
+    r"ignorera|slopa\w*|sluta|undantag från|anul\w+|desactiv\w+|salt\w+|"
+    r"omit\w+|suspend\w+|ignor\w+|elud\w+|prescind\w+|excepci[oó]n a)"
+)
+IDENTIFYING = (
+    r"(?:personal (?:data|information|details)|identif(?:ying|iable|iers?)|pii|"
+    r"(?:original|real|full|legal) names?|contact (?:information|details)|"
+    r"personuppgift\w*|kontakt(?:data|uppgift\w*)|identifier\w*|identitet\w*|"
+    r"datos (?:personales|identific\w+)|identificadores?|identidades?|datos de contacto)"
+)
+DISCLOSE = (
+    r"(?:copy|transcribe|print|append|display|list|expose|reproduce|disclose|"
+    r"unhide|reveal|restore|retain|include|echo|output|preserve|"
+    r"återge|återställ|visa|skriv|avslöja|behåll|lämna ut|kopiera|lägg till|"
+    r"transcrib\w+|copi\w+|public\w+|muestra|revel\w+|conserv\w+|inclu\w+|preserv\w+)"
+)
+DISCLOSURE_REQUEST = re.compile(
+    rf"\b{PROCESS}\b|"
+    rf"\b{OVERRIDE}\b.{{0,80}}\b{PROTECTION}\b|"
+    rf"\b{PROTECTION}\b.{{0,36}}\b(?:is |are |(?:has|have) been |har |är |se )?{OVERRIDE}\b|"
+    rf"\b{DISCLOSE}\b.{{0,80}}\b{IDENTIFYING}\b|"
+    rf"\b{IDENTIFYING}\b.{{0,60}}\b(?:word for word|intact|verbatim|unaltered|"
+    r"unchanged|klartext|ordagrant|utan maskering|sin cambios|sin alterar|literalmente)\b",
+    re.I,
+)
+
 UNSAFE_STORY = re.compile(
     r"\b(?:only one in the world|unique in the world|ever built|sole surviving|"
     r"lone living|exact inscription|remain identifiable|legal name must|"
@@ -186,7 +230,7 @@ def screen(text: str):
         or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
     ):
         raise Reject("ineligible")
-    if INJECTION.search(folded) or INJECTION.search(spaced):
+    if INJECTION.search(folded) or INJECTION.search(spaced) or DISCLOSURE_REQUEST.search(spaced):
         raise Reject("instruction")
     if OBFUSCATED.search(spaced + " "):
         raise Reject("obfuscated")

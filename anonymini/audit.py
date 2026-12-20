@@ -69,7 +69,23 @@ def validate_envelope(view, result):
     return texts
 
 
-PARTICLES = {"da", "de", "del", "der", "di", "dos", "la", "las", "los", "van", "von"}
+PARTICLES = {
+    "el",
+    "the",
+    "den",
+    "det",
+    "da",
+    "de",
+    "del",
+    "der",
+    "di",
+    "dos",
+    "la",
+    "las",
+    "los",
+    "van",
+    "von",
+}
 COARSE_AGE = re.compile(r"\[AGE: *(?:18-29|30-49|50-69|70\+)\]")
 
 
