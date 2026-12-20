@@ -28,6 +28,7 @@ PROTECTED = re.compile(
     r"not|no|never|cannot|can't|won't|don't|didn't|wouldn't|might|maybe|may|could|"
     r"if|unless|but|refus\w*|propos\w*|offer\w*|consent\w*|agree\w*|sign\w*|approv\w*|"
     r"accept\w*|withdr\w*|draft|review\w*|declin\w*|ow(?:e[ds]?|ing)|paid|pay|will|can|"
+    r"promis(?:e[sd]?|ing)|lovar|lovat|lovades?|löften?|promet\w*|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
     re.I,
@@ -53,6 +54,13 @@ STORY_REPLACED = re.compile(
     r" +\[(?:DETAIL|EVENT|JOB)_[1-9]\d*\]"
     r"(?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\[PLACE_[1-9]\d*\]))?"
     r"\s*(?=[.!?]|$)",
+    re.I,
+)
+# A trailing composition phrase may still single out a person or object.
+# Abstain instead of guessing how far to extend the detected description.
+PARTIAL_DESCRIPTION = re.compile(
+    r"\[DETAIL_[1-9]\d*\](?:\s+|,\s*)"
+    r"(?:(?:made\s+)?of|(?:gjor(?:da?|t)\s+)?av|(?:hech[ao]s?\s+)?del?)\s+[^\W\d_]",
     re.I,
 )
 SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nueva York"}
@@ -569,7 +577,9 @@ class Renderer:
         if any(RESIDUAL.search(piece) for piece in copied):
             raise Reject("residual")
         result = "".join(parts)
-        if any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result)):
+        if PARTIAL_DESCRIPTION.search(result) or any(
+            not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result)
+        ):
             raise Reject("recognition")
         return result
 

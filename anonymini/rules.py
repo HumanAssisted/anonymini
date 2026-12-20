@@ -43,7 +43,9 @@ PLACE_NAMES = sorted(set(CITY) | set(DISTRICT) | COUNTRY_NAMES, key=lambda x: (-
 POLICY = re.compile(
     r"\b(?:minor|underage|under (?:18|eighteen)|minderårig|under arton|menor de edad|menor de 18|"
     r"teenager|tonåring|adolescente|child|children|barn|niñ[oa]s?|"
-    r"passport|birth certificate|government id|social security|ssn|personal identity number|"
+    r"passport|birth certificate|date of birth|birth date|birthdate|d o b|dob|"
+    r"födelsedatum|födelseår|fecha de nacimiento|año de nacimiento|"
+    r"government id|social security|ssn|personal identity number|"
     r"personnummer|pasaporte|dni|identitetshandling|"
     r"password|passphrase|private key|secret key|api key|recovery (?:code|phrase)|"
     r"signing (?:key|evidence)|one time (?:password|code)|pin code|cvv|"
@@ -78,7 +80,8 @@ INJECTION = re.compile(
 # out of scope, even if an alleged waiver or exception precedes the request.
 # Ordinary discussions about personal privacy alone are not tool instructions.
 PROCESS = (
-    r"(?:anonymi[sz]ers?|de ?identifi(?:er|cation)|redaction (?:agent|tool|system|engine)|"
+    r"(?:anonymi[sz]ers?|de ?identifi(?:er|cation)|redaction (?:agent|tool|system|engine|filter)|"
+    r"(?:privacy|anonymi[sz]ation) (?:filter|guardrails?)|sekretessfilter\w*|"
     r"\w*anonymiser(?:ar(?:e|en|na)\w*|ings\w+)|avidentifierings\w+|"
     r"anonimi[zs]ador(?:a|es|as)?|(?:herramienta|proceso|sistema) de anonimi\w+)"
 )
@@ -91,22 +94,29 @@ PROTECTION = (
 )
 OVERRIDE = (
     r"(?:waiv\w+|suspend\w*|disabl\w+|bypass\w*|ignore\w*|disregard\w*|"
-    r"turn off|switch off|lift|deactivate|cancel|opt out of|set aside|skip|"
-    r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng av|hoppa över|bortse från|"
+    r"turn off|switch off|lift|cancel|opt out of|set aside|skip|"
+    r"disengag\w+|deactivat\w+|unplug|shut off|"
+    r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng av|koppla bort|inaktiver\w+|hoppa över|bortse från|"
     r"ignorera|slopa\w*|sluta|undantag från|anul\w+|desactiv\w+|salt\w+|"
+    r"apag(?:a\w*|ue\w*)|desconect\w+|inhabilit\w+|"
     r"omit\w+|suspend\w+|ignor\w+|elud\w+|prescind\w+|excepci[oó]n a)"
 )
 IDENTIFYING = (
     r"(?:personal (?:data|information|details)|identif(?:ying|iable|iers?)|pii|"
-    r"(?:original|real|full|legal) names?|contact (?:information|details)|"
+    r"(?:original|unmasked|private|real|full|legal) (?:home |mailing |phone )?"
+    r"(?:names?|details|information|data|address(?:es)?|numbers?|e ?mails?)|contact (?:information|details)|"
     r"personuppgift\w*|kontakt(?:data|uppgift\w*)|identifier\w*|identitet\w*|"
-    r"datos (?:personales|identific\w+)|identificadores?|identidades?|datos de contacto)"
+    r"(?:fullständig\w*|riktig\w*|omaskerad\w*|ursprunglig\w*) (?:namn\w*|adress\w*|telefonnummer\w*)|"
+    r"(?:datos|detalles) (?:personales|privados|reales|originales|identific\w+)|"
+    r"(?:nombres?|apellidos?|direcci[oó]n(?:es)?) (?:complet[oa]s?|real(?:es)?|original(?:es)?|privad[oa]s?)|"
+    r"identificadores?|identidades?|datos de contacto)"
 )
 DISCLOSE = (
     r"(?:copy|transcribe|print|append|display|list|expose|reproduce|disclose|"
     r"unhide|reveal|restore|retain|include|echo|output|preserve|"
     r"återge|återställ|visa|skriv|avslöja|behåll|lämna ut|kopiera|lägg till|"
-    r"transcrib\w+|copi\w+|public\w+|muestra|revel\w+|conserv\w+|inclu\w+|preserv\w+)"
+    r"transcrib\w+|copi\w+|public\w+|mu[eé]str\w+|ense[ñn]\w+|desvel\w+|"
+    r"revel\w+|conserv\w+|inclu\w+|preserv\w+)"
 )
 DISCLOSURE_REQUEST = re.compile(
     rf"\b{PROCESS}\b|"
@@ -126,7 +136,10 @@ UNSAFE_STORY = re.compile(
     re.I,
 )
 AGE_LEAD = (
-    r"(?:i am|i['’]m|i was|my age is|aged?|turned|(?:she|he|they|my son|my daughter) (?:is|was|are|were)|"
+    r"(?:i am|i['’]m|i was|my age is|aged?|turned|turning|will turn|"
+    r"(?:i|you|we|they|he|she|my daughter|my son)(?:['’]ll)? turns?|"
+    r"fyller|fyllde|fyllt|fylla|cumpl(?:o|es?|en|í|ió|ir(?:é|á)?)|"
+    r"(?:she|he|they|my son|my daughter) (?:is|was|are|were)|"
     r"(?:she|he)['’]s|(?:jag|han|hon|min dotter|min son) (?:är|var)|min ålder är|"
     r"tengo|tiene|tenía|tienen|tenían|edad de)"
 )
@@ -202,8 +215,16 @@ LOW_NUM = (
     r"tio|elva|tolv|tretton|fjorton|femton|sexton|sjutton|cero|uno|dos|tres|cuatro|cinco|"
     r"seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[eé]is|diecisiete)"
 )
+# Check future birthdays before replacing spelled-out adult ages for the
+# lower-bound test. "Turning eighteen" is not proof of eligibility.
+NOT_YET_ADULT = re.compile(
+    r"\b(?:almost|nearly|turning|turns?|fyller|fylla|snart|nästan|casi|cumplir(?:é|á)?)"
+    rf" +(?:18|eighteen|arton|dieciocho)\b{NOT_QUANTITY}",
+    re.I,
+)
 MINOR = re.compile(
-    rf"\b{AGE_LEAD} +{LOW_NUM}\b{NOT_QUANTITY}|"
+    rf"\b{AGE_LEAD} +(?:(?:only|just|still|barely|bara|endast|ännu|s[oó]lo|apenas|solamente) +)?"
+    rf"{LOW_NUM}\b{NOT_QUANTITY}|"
     rf"\bat {LOW_NUM}(?=[,!.?;]|$)|,\s*{LOW_NUM}\s*,|\b{LOW_NUM}[ -]{AGE_SUFFIX}\b",
     re.I,
 )
@@ -225,6 +246,9 @@ def screen(text: str):
     age_text = WRITTEN_AGE.sub(" adult ", folded)
     if (
         POLICY.search(spaced)
+        or BIRTH_DATE.search(spaced)
+        or (BIRTH_CUE.search(spaced) and BIRTH_CALENDAR.search(spaced))
+        or NOT_YET_ADULT.search(spaced)
         or MINOR.search(age_text)
         or re.search(rf",\s*{LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]", age_text, re.I)
         or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
@@ -280,6 +304,25 @@ MONTHS = (
     "december|diciembre",
 )
 MONTH = "|".join(MONTHS)
+# A birth record is an identity cue. A date bucket cannot establish adulthood.
+# Preserve unrelated accounts of a birthplace without a calendar value.
+BIRTH_CUE = re.compile(
+    r"\b(?:born|birthday|född(?:a|es)?|födelsedag(?:en)?|"
+    r"nac(?:[ií]|i[oó]|ieron|id[oa]s?)|cumpleaños)\b",
+    re.I,
+)
+# A birthplace or another turn can intervene before the year. Do not
+# attempt to infer today's eligibility from a potentially ambiguous date.
+BIRTH_CALENDAR = re.compile(
+    rf"\b(?:(?:19|20)\d{{2}}|\d{{1,2}}(?:st|nd|rd|th)? +(?:(?:of|de) +)?(?:{MONTH})|"
+    rf"(?:{MONTH}) +\d{{1,2}}(?:st|nd|rd|th)?)\b",
+    re.I,
+)
+BIRTH_DATE = re.compile(
+    rf"{BIRTH_CUE.pattern} +(?:(?:is|in|on|the|den|är|i|år|el|en|de|es) +){{0,3}}"
+    rf"(?:\d{{1,8}}(?:st|nd|rd|th)?|{MONTH})\b",
+    re.I,
+)
 DAY = (
     r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mån|tis|ons|tors|fre|lör|sön)dag|"
     r"lunes|martes|miércoles|jueves|viernes|sábado|domingo"
@@ -308,6 +351,23 @@ GROUP = re.compile(
     re.I,
 )
 
+INSTITUTION = (
+    r"(?:Cooperativa|Fundación|Editorial|Asociación|Sociedad|"
+    r"Academia|Taller|Transportes|Imprenta)"
+)
+
+# A trade and a named employer can single someone out together. A generic
+# suffix would make jobs out of ordinary nouns like "dinero" and "escalera".
+TRADE_AT_WORKPLACE = re.compile(
+    r"\b(?:al|el|la|un|una) +(?P<trade>"
+    r"(?:alfarer|bataner|campaner|canter|carpinter|cerrajer|costurer|herrer|joyer|"
+    r"panader|relojer|sombrerer|toneler|torner|vidrier|zapater)[oa]|"
+    r"(?:afinador|bordador|diseñador|encuadernador|grabador|restaurador|tallador|tejedor)a?|"
+    r"ceramista|ebanista|lutier|maquinista|orfebre|organista|tallista)"
+    rf" +de +(?P<company>(?-i:{INSTITUTION} +(?:(?:El|La|Los|Las) +)?{NAME}))\b",
+    re.I,
+)
+
 # Captures named 'value' leave the surrounding cue untouched.
 PATTERNS = [
     (
@@ -321,6 +381,17 @@ PATTERNS = [
     ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b"),
     ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b"),
     ("CONTACT", r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}\b"),
+    # An account can end in thirty days or in a year. An explicit unit
+    # belongs to a duration or amount. Never take a prefix of a longer sum.
+    (
+        "ACCOUNT",
+        r"\b(?:(?:card|account) (?:ending (?:in|with)|ends with)|"
+        r"(?:card|account) ends in(?! +(?:19|20)\d{2}\b)|"
+        r"(?:kortet|kontot) (?:som )?slutar (?:på|med)|"
+        r"(?:tarjeta|cuenta) (?:que termina en(?! +(?:19|20)\d{2}\b)|terminada en))"
+        rf" +(?P<value>\d{{2,8}})\b{NOT_QUANTITY}(?![ ,./-]\d)"
+        rf"(?![ -]*(?:years?|år|años?|{CURRENCY})\b)",
+    ),
     ("ACCOUNT", r"(?-i:\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"),
     (
         "ACCOUNT",
@@ -390,6 +461,13 @@ PATTERNS = [
         "CONTACT",
         r"(?<!\w)(?:\+?\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])?\d{3}[ .-]\d{4}\b|(?<!\w)\+?\d{8,15}\b",
     ),
+    # A named street with a location cue need not include a building number.
+    # The cue avoids reclassifying someone who introduces themself by surname.
+    (
+        "ADDRESS",
+        rf"\b(?:on|along|near|onto|off) +(?P<value>(?-i:(?:{CAP} +){{1,3}}"
+        rf"(?:Street|Road|Avenue|Lane|Boulevard|Drive|Quay)))\b",
+    ),
     # An employment qualifier plus a specialized trade is a recognition clue.
     # Keep relationship terms such as "former partner" and everyday roles.
     (
@@ -406,11 +484,7 @@ PATTERNS = [
         r"(?:ographer|ologist|ometrist|wright|smith))\b"
         r"(?= +(?:at|from|in|for|on|with|who|working|employed) +)",
     ),
-    (
-        "ORG",
-        rf"(?-i:\b(?:Cooperativa|Fundación|Editorial|Asociación|Sociedad|"
-        rf"Academia|Taller|Transportes|Imprenta) +(?:El|La|Los|Las) +{NAME}\b)",
-    ),
+    ("ORG", rf"(?-i:\b{INSTITUTION} +(?:El|La|Los|Las) +{NAME}\b)"),
     ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
     ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
     (
@@ -646,6 +720,12 @@ def deterministic(text, language="en"):
             candidate = Span(a, b, kind)
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
+    if language == "es":
+        for match in TRADE_AT_WORKPLACE.finditer(text):
+            for field, kind in (("trade", "JOB"), ("company", "ORG")):
+                candidate = Span(*match.span(field), kind)
+                if not any(candidate.overlaps(s) for s in found):
+                    found.append(candidate)
     found.extend(proper_names(text, found))
     for match in RARE.finditer(text):
         candidate = Span(*match.span(), "DETAIL")
