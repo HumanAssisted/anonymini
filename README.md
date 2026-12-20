@@ -144,6 +144,23 @@ The [first report](https://github.com/HumanAssisted/anonymini/blob/a2138acacd399
 
 To inspect the exact reference input offline, run `python -m evaluation.score --suite replication --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
 
+## Independent replication results
+
+The second training run used the [frozen code and cases](https://github.com/HumanAssisted/anonymini/tree/39159512242bb6f9df5911c673f66c667352e257). The selected adapter was epoch 2 of 7. Training took 1,235 seconds for seven epochs at one low-priority CPU thread with a reported peak of 2,211 MiB. The adapter contains 421,791 trainable parameters and occupies 1.61 MiB. The base is separate.
+
+Of the 30 conversations, 24 were eligible and six required refusal. “Clues left” counts returned cases with at least one surviving listed probe, divided by returns where a probe exists. “Wording lost” counts a failed anchor in a returned draft. “Pass” requires a return, no listed leak, all anchors in order and exact preservation of clean inputs. Refusing an eligible conversation cannot improve that count.
+
+| Method | Eligible returned | Clues left | Wording lost | Required refusals | Pass |
+|---|---:|---:|---:|---:|---:|
+| Simple mask | 24/24 | 18/18 | 0 | 0/6 | 6/24 |
+| Rules | 21/24 | 8/15 | 2 | 6/6 | 11/24 |
+| Rules + Gemma | 20/24 | 0/14 | 7 | 6/6 | 13/24 |
+| Neon XHigh reference | 24/24 | 1/18 | 2 | 6/6 | 21/24 |
+
+Gemma passed 6/8 eligible English, 4/8 Swedish and 3/8 Spanish cases. It changed two of six generic cases. Many scenarios have parallel versions in other languages, so thirty cases do not represent thirty independent dispute types. Some literal anchors include duration words which the policy intentionally generalizes. Even a passing result can hide an error. Case 83 replaced *meter* with a job label. Case 91 misclassified Swedish *bad* (“asked”) as contact information. All 20 returned drafts had rare profiles in this small cohort. A reviewer could still recognize a story.
+
+On model-selection data the tagger exactly recovered 179 of 189 labeled spans with 17 extra predictions. The combined pipeline matched 129/135 reviewed rewrites compared with 99/135 for rules. One returned validation draft preserved a distinctive reopening. On the older blind suite, cases 58 and 59 retained rare occupations. **This checkpoint is unsuitable for live use.**
+
 ## Stage Hugging Face drafts
 
 ```sh
