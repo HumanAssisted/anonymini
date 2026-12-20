@@ -7,12 +7,28 @@ from pathlib import Path
 
 from anonymini.model import LABELS, checksum, decode_labels, load_with_manifest
 from anonymini.schema import KINDS
-from research.corpus import annotations
+from research.corpus import annotations, digest
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
 
 from .score import PINS, evaluate, fixtures
 from .validation import overlap, transformations
+
+
+def code_provenance():
+    """Pin the code around the weights, including the replacement and rejection policy."""
+    root = Path(__file__).resolve().parents[1]
+    files = {
+        "anonymini": "__init__ __main__ schema audit rules pipeline hai model",
+        "research": "context contrast corpus frames lexicon mixed ordinary review train pack",
+        "evaluation": "report score validation",
+    }
+    values = {
+        f"{package}/{module}.py": checksum(root / package / f"{module}.py")
+        for package, modules in files.items()
+        for module in modules.split()
+    }
+    return {"sha256": digest(values), "files": values}
 
 
 def span_breakdown(model, rows):
@@ -68,6 +84,7 @@ def replay(model, meta):
         raise ValueError("category totals changed")
     suites = ("dev", "blind", "replication", "confirmation")
     return {
+        "implementation": code_provenance(),
         "training_overlap": overlap(
             training, validation, {name: [case for case, _ in fixtures(name)] for name in suites}
         ),

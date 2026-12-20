@@ -4,7 +4,8 @@ import re
 from collections import Counter
 
 from anonymini.schema import Span, parse
-from research.corpus import annotations
+from research.contrast import CHECKS
+from research.corpus import annotations, digest
 from research.review import ticket
 
 from .score import run, score
@@ -40,6 +41,11 @@ def transformations(rows, detector=None):
         methods["gemma"] = detector
     results = {name: {} for name in methods}
     baseline = Counter(tp=0, fp=0, fn=0)
+    contexts = {
+        digest([lang, text])[:16]
+        for lang, block in CHECKS.items()
+        for text in block.strip().splitlines()
+    }
     for row in rows:
         item = ticket(row)
         seeds = {Span(**s) for s in item["seed"]}
@@ -57,7 +63,8 @@ def transformations(rows, detector=None):
             output, _ = run(view, model)
             counts = score(case, output)
             counts.update(exact_target=int(output == [item["target"]]))
-            for key in ("all", row["language"]):
+            group = "contrast" if row["family"] in contexts else "template"
+            for key in ("all", row["language"], group):
                 results[name].setdefault(key, Counter()).update(counts)
     return {"seed_spans": baseline, **results}
 

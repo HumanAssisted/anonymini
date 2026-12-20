@@ -314,6 +314,25 @@ PATTERNS = [
     ),
     ("MONEY", rf"(?<!\w){CURRENCY}\s*{NUMBER}(?!\d)|(?<!\w){NUMBER}\s*(?:{CURRENCY}(?!\w)|%)"),
     ("DATE", r"\b(?:in|since|during|from|by|under|sedan|år|desde|en) +(?P<value>(?:19|20)\d{2})\b"),
+    # A currency symbol is often omitted when the payment is already clear.
+    # Do not erase a duration, a conjunction or the next condition.
+    (
+        "MONEY",
+        r"\b(?:(?:salary|wages?|income|rent|balance|debt|fee|price|budget|"
+        r"monthly payment|deposit|mortgage) (?:is|was|of|comes to|totals?)|"
+        r"(?:hyran|inkomsten|lönen|priset|avgiften|skulden) (?:är|var|ligger på)|"
+        r"(?:salario|sueldo|alquiler|renta|saldo|deuda|precio|cuota) (?:es|era|fue|asciende a)(?: de)?) +"
+        rf"(?P<value>{NUMBER}[km]?|(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS})"
+        r"(?<! and)(?<! och)(?<! y)"
+        r"(?=$|[.,;:!?](?!\d)| +(?:and|or|if|but|per|monthly|annually|a month|a year|"
+        r"och|eller|men|om|i månaden|om året|y|o|pero|si|al mes|al año|mensuales)\b)",
+    ),
+    (
+        "MONEY",
+        rf"\b(?:pay|paid|owe|owes|earned|earn|betala|betalade|betalar|pago|pagar|pagué|debo)"
+        rf" +(?P<value>{NUMBER})"
+        r"(?=$|[.,;!?](?!\d)| +(?:if|but|and|or|for|to|per|om|och|för|men|till|si|pero|por|y|a)\b)",
+    ),
     ("DURATION", rf"\b{DURATION}\b"),
     (
         "ADDRESS",
@@ -385,6 +404,59 @@ RARE = re.compile(
     re.I,
 )
 
+# Multiword trades in English and Spanish and compound role nouns in
+# Swedish can describe identifiable people even with no proper name.
+TRADES = {
+    "en": re.compile(
+        r"\b(?:the|our|a|an) +(?P<value>"
+        r"(?:(?!(?:only|sole|first|last|and|but|of|to|in|is|from|not|who|has|had|was|are|with|will|can|our|the|a|an)\b)"
+        r"[a-z]{3,}(?:-[a-z]{2,})? +){1,2}"
+        r"(?:maker|builder|conservator|restorer|carver|engraver|tuner|smith|"
+        r"weaver|designer|craftsman|sculptor|repairer|artificer|fabricator|"
+        r"jewell?er|appraiser|historian|fitter|wright|taxidermist))\b"
+        r"(?= +(?:who|from|next to|next door|upstairs|downstairs|at work|"
+        r"said|says|quoted|watched|saw|told|proposed|asked|wanted|"
+        r"refus\w*|witness\w*|agreed|heard|sent|wrote|accused|confirmed)\b)",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:arbetar som|jobbar som|anställd som|till yrket|pensionerade?|utbildad|"
+        r"som(?= +[a-zåäö]+ +(?:arbetar|jobbar|är|har|kan|får|måste|behöver) (?:jag|han|hon|vi)\b)) +"
+        r"(?P<value>"
+        r"[a-zåäö]{4,}(?:aren?|erskan?|ör(?:en)?|ist(?:en)?|"
+        r"smed(?:en)?|olog(?:en)?|ikern?|arkitekt(?:en)?))\b",
+        re.I,
+    ),
+    "es": re.compile(
+        r"\b(?:como|soy|el|la|un|una) +(?P<value>"
+        r"(?:restauradora?|afinadora?|fabricante|tallista|artesan[oa]|"
+        r"conservadora?|reparadora?|orfebre|tejedora?|"
+        r"grabadora?|perit[oa]|diseñadora?|constructora?)"
+        r" de [a-záéíóúñü]{3,})\b",
+        re.I,
+    ),
+}
+# A capitalized compound following a temporal cue often names an event.
+OCCASIONS = {
+    lang: re.compile(
+        rf"\b{cue}(?P<value>(?-i:[{UPPER}])[^\W\d_]{{3,}}(?:{ending}))\b",
+        re.I,
+    )
+    for lang, cue, ending in (
+        ("en", r"(?:after|during|before|since|at) (?:the )?", r"fest|athon|expo|festival"),
+        (
+            "es",
+            r"(?:tras|durante|desde|después de|antes de) (?:la |el )?",
+            r"fest|feria|fiesta|expo|maratón",
+        ),
+        (
+            "sv",
+            r"(?:efter|under|före|sedan|vid) ",
+            r"festen|festivalen|mässan|karnevalen|tåget|paraden|loppet|veckan|galan|spelen|marknaden|branden|premiären|firandet|invigningen",
+        ),
+    )
+}
+
 # Bare proper names with strong context. Avoid treating ordinary clause openers
 # and ambiguous auxiliary verbs as names. Unknowns remain a review risk.
 NON_NAMES = set(
@@ -402,6 +474,10 @@ Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring 
 Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted
+Keep Remind Then Later Next Finally Otherwise Inform Notify Thank Forward Consult
+Felet Kostnaden Skadan Bristen Problemet Förseningen Priset Åtgärden
+Be Meddela Kontakta Tacka Hälsa Därefter Sedan Annars Slutligen
+Durante Entonces Luego Finalmente Avise Avisa Consulta Pregunte Dígale Comunica
 Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
 """.split()
 )
@@ -464,6 +540,8 @@ def deterministic(text, language="en"):
                     if clean(prefix.group().strip()) not in NON_NAME_KEYS:
                         break
                     a = match.start() + prefix.end()
+            if kind == "PERSON" and text[a:b] in {"the", "a", "an", "el", "la", "ett", "en"}:
+                continue
             if kind == "PERSON" and clean(text[a:b]).endswith("'s"):
                 b -= 2
             if kind == "JOB" and clean(text[a:b]) == "manager":
@@ -484,7 +562,10 @@ def deterministic(text, language="en"):
                     r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b",
                     clean(text[b:]),
                 )
-                if not descriptor and not re.search(
+                second_self_description = language == "sv" and re.search(
+                    r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$", clean(text[:a])
+                )
+                if not (descriptor or second_self_description) and not re.search(
                     r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$",
                     clean(text[:a]),
                 ):
@@ -499,4 +580,9 @@ def deterministic(text, language="en"):
         candidate = Span(*match.span(), "DETAIL")
         if not any(candidate.overlaps(s) for s in found):
             found.append(candidate)
+    for kind, matcher in (("JOB", TRADES[language]), ("EVENT", OCCASIONS[language])):
+        for match in matcher.finditer(text):
+            candidate = Span(*match.span("value"), kind)
+            if not any(candidate.overlaps(s) for s in found):
+                found.append(candidate)
     return checked(text, sorted(found))

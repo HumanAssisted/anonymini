@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,8 +15,8 @@ from research.review import render, reviewed, ticket
 class CorpusTests(unittest.TestCase):
     def test_repeatable_disjoint_inputs_and_value_pools(self):
         train, validation = list(paragraphs("train")), list(paragraphs("validation"))
-        self.assertEqual(len(train), 4458)
-        self.assertEqual(len(validation), 135)
+        self.assertEqual(len(train), 5034)
+        self.assertEqual(len(validation), 207)
         for name, rows in (("train", train), ("validation", validation)):
             self.assertEqual(digest(rows), digest(list(paragraphs(name))))
             self.assertEqual(len({r["id"] for r in rows}), len(rows))
@@ -42,9 +43,86 @@ class CorpusTests(unittest.TestCase):
                 if not r["spans"]:
                     self.assertEqual(r["text"], result)
                 for s in annotations(r):
-                    if s.kind not in {"AGE", "PLACE"}:
-                        self.assertNotIn(s.source(r["text"]), result)
+                    value = s.source(r["text"])
+                    if s.kind == "PERSON" and r["text"].count(value) > 1:
+                        # 'Sol' can also start 'Solo'. Every standalone name
+                        # disappears, including case changes. Ordinary words remain.
+                        self.assertNotRegex(
+                            result.casefold(), rf"(?<!\w){re.escape(value.casefold())}(?!\w)"
+                        )
+                    elif s.kind not in {"AGE", "PLACE"}:
+                        self.assertNotIn(value, result)
         self.assertTrue(any(ticket(r)["disagreement"] for r in paragraphs("train")))
+
+    def test_every_reviewed_annotation_can_survive_the_rule_merger(self):
+        from anonymini.pipeline import draft
+        from anonymini.schema import parse
+
+        class Gold:
+            def __init__(self, row):
+                self.row = row
+
+            def detect(self, text):
+                if text != self.row["text"]:
+                    raise AssertionError("source changed")
+                return annotations(self.row)
+
+        for split in ("train", "validation"):
+            for row in paragraphs(split):
+                view = parse(
+                    {
+                        "language": row["language"],
+                        "view": "private",
+                        "turns": [{"speaker": "A", "text": row["text"]}],
+                    }
+                )
+                actual = draft(view, Gold(row))
+                self.assertEqual(actual["turns"][0]["text"], render(row), row["id"])
+
+    def test_each_language_has_short_and_unusual_context_without_a_fixed_case_rule(self):
+        rows = list(paragraphs("train"))
+        for language in LANGUAGES:
+            subset = [r for r in rows if r["language"] == language]
+            short = {
+                (s.kind, s.source(r["text"]))
+                for r in subset
+                for s in annotations(r)
+                if " " not in s.source(r["text"])
+            }
+            for kind in ("JOB", "EVENT", "DETAIL", "ORG"):
+                self.assertGreaterEqual(len({text for k, text in short if k == kind}), 6)
+            self.assertGreaterEqual(
+                len({text for k, text in short if k == "PERSON" and text.islower()}), 6
+            )
+            self.assertTrue(any(not r["spans"] and len(r["text"]) >= 100 for r in subset))
+            names = {text.casefold() for k, text in short if k == "PERSON"}
+            words = {
+                word.casefold() for r in subset if not r["spans"] for word in r["text"].split()
+            }
+            self.assertGreaterEqual(len(names & words), 2)
+
+    def test_an_ordinary_word_containing_a_name_survives_but_a_name_does_not(self):
+        for text, name, target in (
+            (
+                "Pídele a adela el pago por adelantado.",
+                "adela",
+                "Pídele a [PERSON_1] el pago por adelantado.",
+            ),
+            (
+                "Habla con Sol. Solo quiero aclararlo.",
+                "Sol",
+                "Habla con [PERSON_1]. Solo quiero aclararlo.",
+            ),
+        ):
+            start = text.index(name)
+            row = {
+                "language": "es",
+                "text": text,
+                "spans": [{"start": start, "end": start + len(name), "kind": "PERSON"}],
+            }
+            self.assertEqual(render(row), target)
+            self.assertEqual(probe_hits([target], [name]), 0)
+            self.assertEqual(probe_hits([target + " " + name.upper()], [name]), 1)
 
     def test_content_bound_review(self):
         first = next(paragraphs("train"))
@@ -182,12 +260,17 @@ class RenderedEvidenceTests(unittest.TestCase):
 
         rows = list(paragraphs("validation"))
         data = transformations(rows)
-        self.assertEqual(data["seed_spans"]["tp"] + data["seed_spans"]["fn"], 189)
+        self.assertEqual(data["seed_spans"]["tp"] + data["seed_spans"]["fn"], 231)
         totals = data["rules"]["all"]
         self.assertEqual(totals["total"], len(rows))
-        self.assertEqual(totals["unchanged"], 30)
-        self.assertEqual(totals["probe_cases"], 105)
+        self.assertEqual(totals["unchanged"], 66)
+        self.assertEqual(totals["probe_cases"], 141)
         self.assertGreater(totals["exposed_cases"], 0)
+        self.assertEqual(data["rules"]["template"]["total"], 135)
+        self.assertEqual(data["rules"]["contrast"]["total"], 72)
+        self.assertEqual(data["rules"]["contrast"]["unchanged"], 36)
+        for k in ("exact_target", "exposed_cases", "returned_eligible"):
+            self.assertEqual(totals[k], data["rules"]["template"][k] + data["rules"]["contrast"][k])
         self.assertEqual(
             totals["exact_target"], sum(data["rules"][lang]["exact_target"] for lang in LANGUAGES)
         )
@@ -240,6 +323,36 @@ class RenderedEvidenceTests(unittest.TestCase):
         with patch.dict(scorer.PINS, {"blind.jsonl": "0" * 64}):
             with self.assertRaisesRegex(ValueError, "unrecognized"):
                 list(scorer.fixtures("blind"))
+
+    def test_repeated_actors_stay_in_the_right_turn_and_abstentions_stay_in_denominators(self):
+        from evaluation.score import proportion, rates
+
+        case = {
+            "id": 2001,
+            "expect": "rewrite",
+            "probes": ["Anton", "Iris"],
+            "people": ["ab", "a"],
+            "anchors": [["spoke to"], ["denied"]],
+        }
+        reply = ["[PERSON_3] spoke to [PERSON_4].", "[PERSON_3] denied it."]
+        ok = score(case, reply)
+        self.assertEqual(ok["consistent_aliases"], 1)
+        for wrong in (
+            ["[PERSON_3] spoke to", "[PERSON_4] denied it to [PERSON_3]."],
+            [reply[0], "[PERSON_4] denied it."],
+            [reply[0], "[ORG_1] denied it."],
+        ):
+            self.assertEqual(score(case, wrong)["alias_error"], 1)
+            self.assertEqual(score(case, wrong)["passed_probes_and_anchors"], 0)
+        combined = rates(ok + score(case, None))
+        self.assertEqual(combined["eligible_pass"]["rate"], 0.5)
+        self.assertEqual(combined["consistent_actor_returns"]["rate"], 0.5)
+        self.assertEqual(combined["returned_without_listed_clues"]["rate"], 0.5)
+        self.assertEqual(combined["exposure_among_probed_returns"]["denominator"], 1)
+        self.assertEqual(proportion(5, 10)["wilson_95"], [0.23659, 0.76341])
+        self.assertNotIn("exposure_among_probed_returns", rates(score(case, None)))
+        with self.assertRaises(ValueError):
+            proportion(1, 0)
 
     def test_frontier_review_format_contains_one_fictional_record_per_task(self):
         from research.review import queue

@@ -9,6 +9,7 @@ from string import Formatter
 from anonymini.schema import LANGUAGES, Span, checked
 
 from .context import EXTRA, NARRATIVES
+from .contrast import AMBIGUOUS, CHECKS, SCENES, SLOTS
 from .frames import TRAIN, VALIDATION
 from .lexicon import COMMON, DISTINCTIVE, EXTRA_VALUES, LOCAL
 from .mixed import MIXED, MIXED_VALUES
@@ -16,7 +17,7 @@ from .ordinary import CONTRASTS, FOLLOWUPS, ORDINARY
 
 # Keep IDs and corresponding approvals stable for unchanged fictional rows.
 ID_NAMESPACE = "fiction-v4"
-EDITION = "fiction-v6"
+EDITION = "fiction-v7"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -41,9 +42,11 @@ def paragraphs(split: str):
             else VALIDATION[language]
         )
         pool = COMMON | LOCAL[language] | DISTINCTIVE[language]
+        extra = (MIXED_VALUES[language] | SLOTS[language]) if split == "train" else {}
         standard = [(f, 16 if split == "train" else 4) for f in templates.strip().splitlines()]
         if split == "train":
-            standard.extend((f, 6) for f in MIXED[language].strip().splitlines())
+            for batch in (MIXED, SCENES):
+                standard.extend((f, 6) for f in batch[language].strip().splitlines())
         for frame, samples in standard:
             family = digest([language, frame])[:16]
             for sample in range(samples if "{" in frame else 1):
@@ -53,8 +56,8 @@ def paragraphs(split: str):
                     text += literal
                     if slot is None:
                         continue
-                    special = slot in MIXED_VALUES[language] and split == "train"
-                    kind, raw = MIXED_VALUES[language][slot] if special else pool[slot]
+                    special = slot in extra
+                    kind, raw = extra[slot] if special else pool[slot]
                     choices = raw.split("|")
                     if len(choices) < 4 or len(set(choices)) != len(choices):
                         raise ValueError("a slot needs four or more distinct values")
@@ -70,7 +73,8 @@ def paragraphs(split: str):
                     rng = random.Random(digest([SEED, split, family, slot, cycle]))
                     rng.shuffle(values)
                     value = values[position]
-                    spans.append(Span(len(text), len(text) + len(value), kind))
+                    if kind is not None:
+                        spans.append(Span(len(text), len(text) + len(value), kind))
                     text += value
                 if text in seen:
                     continue
@@ -83,8 +87,8 @@ def paragraphs(split: str):
                     "spans": [asdict(s) for s in checked(text, spans)],
                 }
 
-    if split == "train":
-        for language in LANGUAGES:
+    for language in LANGUAGES:
+        if split == "train":
             for premise in ORDINARY[language].strip().splitlines():
                 for ending in FOLLOWUPS[language]:
                     text = premise + ending
@@ -98,26 +102,29 @@ def paragraphs(split: str):
                         "text": text,
                         "spans": [],
                     }
-            for frame in (
-                NARRATIVES[language].strip() + "\n" + CONTRASTS[language].strip()
-            ).splitlines():
-                text = ""
-                spans = []
-                for literal, kind, original, _ in Formatter().parse(frame):
-                    text += literal
-                    if kind:
-                        spans.append(Span(len(text), len(text) + len(original), kind))
-                        text += original
-                if text in seen:
-                    raise ValueError("duplicate narrative")
-                seen.add(text)
-                yield {
-                    "id": digest([ID_NAMESPACE, language, text])[:24],
-                    "family": digest([language, frame])[:16],
-                    "language": language,
-                    "text": text,
-                    "spans": [asdict(s) for s in checked(text, spans)],
-                }
+        manual = (
+            "\n".join(source[language].strip() for source in (NARRATIVES, CONTRASTS, AMBIGUOUS))
+            if split == "train"
+            else CHECKS[language].strip()
+        )
+        for frame in manual.splitlines():
+            text = ""
+            spans = []
+            for literal, kind, original, _ in Formatter().parse(frame):
+                text += literal
+                if kind:
+                    spans.append(Span(len(text), len(text) + len(original), kind))
+                    text += original
+            if text in seen:
+                raise ValueError("duplicate narrative")
+            seen.add(text)
+            yield {
+                "id": digest([ID_NAMESPACE, language, text])[:24],
+                "family": digest([language, frame])[:16],
+                "language": language,
+                "text": text,
+                "spans": [asdict(s) for s in checked(text, spans)],
+            }
 
 
 def annotations(row):

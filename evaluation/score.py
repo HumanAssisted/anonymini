@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -119,17 +120,66 @@ def anchored(text, phrases):
     return True
 
 
-def alias_pattern(text):
+def actor_sequence(turns):
+    """Compare mentions by their position in each turn, independent of ID choice."""
     mapping = {}
-    return "".join(
-        mapping.setdefault(p, chr(97 + len(mapping))) for p in re.findall(r"\[PERSON_\d+\]", text)
-    )
+    return [
+        "".join(
+            mapping.setdefault(p, chr(97 + len(mapping)))
+            for p in re.findall(r"\[PERSON_[1-9]\d*\]", text)
+        )
+        for text in turns
+    ]
+
+
+def alias_pattern(text):
+    return actor_sequence([text])[0]
+
+
+def proportion(successes, n):
+    """Descriptive Wilson interval. Synthetic cases are not a population sample."""
+    if not 0 <= successes <= n or n <= 0:
+        raise ValueError("invalid denominator")
+    p = successes / n
+    z = 1.959963984540054
+    d = 1 + z * z / n
+    center = (p + z * z / (2 * n)) / d
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return {
+        "numerator": successes,
+        "denominator": n,
+        "rate": round(p, 5),
+        "wilson_95": [round(max(0, center - half), 5), round(min(1, center + half), 5)],
+    }
+
+
+def rates(counts):
+    """Show both exposure among returns and successful coverage over all requests."""
+    pairs = {
+        "eligible_coverage": ("returned_eligible", "eligible"),
+        "eligible_pass": ("passed_probes_and_anchors", "eligible"),
+        "exposure_among_probed_returns": ("exposed_cases", "returned_probe_cases"),
+        "returned_without_listed_clues": ("returned_without_hits", "probe_cases"),
+        "missing_wording_among_returns": ("anchor_error", "returned_eligible"),
+        "consistent_actor_returns": ("consistent_aliases", "alias_cases"),
+        "exact_unchanged": ("unchanged_verbatim", "unchanged"),
+        "required_refusals": ("correct_reject", "must_reject"),
+    }
+    return {
+        key: proportion(counts.get(numerator, 0), counts[denominator])
+        for key, (numerator, denominator) in pairs.items()
+        if counts.get(denominator, 0)
+    }
 
 
 def score(case, output):
     reject = case["expect"] == "reject"
     same = case["expect"] == "same"
+    pattern = ALIASES.get(case["id"])
+    by_turn = case.get("people", [])
+    check_alias = pattern is not None or bool(by_turn)
     measures = Counter(
+        alias_cases=int(check_alias),
         total=1,
         must_reject=int(reject),
         unchanged=int(same),
@@ -145,20 +195,25 @@ def score(case, output):
     measures.update(returned_eligible=1)
     if same:
         measures.update(unchanged_returned=1, overredacted=int(output != case["turns"]))
-    joined = " ".join(output)
     probes = case["probes"]
     hits = probe_hits(output, probes)
     anchors = case["anchors"]
     fidelity = all(anchored(t, a) for t, a in zip(output, anchors, strict=True))
-    pattern = ALIASES.get(case["id"])
-    alias_error = pattern is not None and alias_pattern(joined) != pattern
+    alias_error = (
+        actor_sequence(output) != by_turn
+        if by_turn
+        else pattern is not None and alias_pattern(" ".join(output)) != pattern
+    )
     measures.update(
         returned_probe_cases=int(bool(probes)),
         probe_count=len(probes),
         probe_hits=hits,
         exposed_cases=int(bool(hits)),
         anchor_error=int(not fidelity),
-        alias_checks=int(pattern is not None),
+        alias_checks=int(check_alias),
+        consistent_aliases=int(check_alias and not alias_error),
+        returned_without_hits=int(bool(probes) and not hits),
+        unchanged_verbatim=int(same and output == case["turns"]),
         alias_error=int(alias_error),
         passed_probes_and_anchors=int(
             not hits and fidelity and not alias_error and (not same or output == case["turns"])
@@ -199,6 +254,12 @@ def evaluate(detector=None, include_baselines=True, suite="dev"):
     for name, cases in audits.items():
         if name in rows:
             rows[name]["audit"] = audit_cohort(cases)
+    for item in rows.values():
+        item["rates"] = {
+            key: rates(value)
+            for key, value in item["metrics"].items()
+            if key in ("all", "sv", "en", "es")
+        }
     return rows
 
 

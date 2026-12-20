@@ -407,6 +407,11 @@ class ReviewRegressions(unittest.TestCase):
             ["My ethnicity is [ETHNICITY_1]. I disagree."],
         )
         self.assertEqual(render("My ethnicity is not relevant."), ["My ethnicity is not relevant."])
+        self.assertEqual(
+            render("Jag är 51 år och är same.", language="sv"),
+            ["Jag är [ADULT] år och är [ETHNICITY_1]."],
+        )
+        self.assertEqual(render("Det är rom i kakan.", language="sv"), ["Det är rom i kakan."])
 
     def test_swedish_genitive_and_verb_when_neural_roles_are_ambiguous(self):
         class WrongRole:
@@ -581,3 +586,77 @@ class ReviewRegressions(unittest.TestCase):
         for parts in ([Span(5, 9, "ORG")], [Span(0, 4, "PERSON"), Span(5, 9, "PERSON")]):
             with self.assertRaisesRegex(Reject, "ambiguous"):
                 aliases(view, [[full], parts])
+
+    def test_unconfirmed_neural_role_cannot_change_between_turns(self):
+        class ChangedRole:
+            def detect(self, text):
+                return [Span(0, 6, "PERSON" if "moved" in text else "ORG")]
+
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render("Torsen moved the box.", "Torsen inspected it.", detector=ChangedRole())
+        self.assertEqual(
+            combine("Hello Ardell", [Span(6, 12, "PERSON")], [Span(6, 12, "ORG")]),
+            [Span(6, 12, "PERSON")],
+        )
+        self.assertEqual(combine("May we talk?", [], [Span(0, 3, "DATE")]), [])
+
+    def test_occupational_and_event_context_preserves_the_reason_for_dispute(self):
+        for lang, source, expected in (
+            ("en", "The church bell tuner heard the noise.", "The [JOB_1] heard the noise."),
+            ("en", "The coffee maker stopped working.", "The coffee maker stopped working."),
+            (
+                "en",
+                "After Lanternfest the room was still locked.",
+                "After [EVENT_1] the room was still locked.",
+            ),
+            ("sv", "Som silversmed arbetar jag sent.", "Som [JOB_1] arbetar jag sent."),
+            ("sv", "Jag är lika trött som tidigare.", "Jag är lika trött som tidigare."),
+            ("sv", "Efter Hamnfesten var golvet blött.", "Efter [EVENT_1] var golvet blött."),
+            ("es", "El tallista de marfil pasó por aquí.", "El [JOB_1] pasó por aquí."),
+            ("es", "Entonces Nora pagó el envío.", "Entonces [PERSON_1] pagó el envío."),
+        ):
+            with self.subTest(lang=lang, source=source):
+                actual = render(source, language=lang)
+                self.assertEqual(actual, [expected])
+
+    def test_currency_free_finances_keep_conditions_quantities_and_conjunctions(self):
+        for lang, source, expected in (
+            (
+                "en",
+                "My rent is twelve hundred and I can wait.",
+                "My rent is [MONEY_1] and I can wait.",
+            ),
+            ("en", "My income is 60,000 a year.", "My income is [MONEY_1] a year."),
+            (
+                "en",
+                "I could pay 850 if you fix the door.",
+                "I could pay [MONEY_1] if you fix the door.",
+            ),
+            ("en", "I owe two days of work.", "I owe [DURATION_DAYS_1] of work."),
+            ("sv", "Hyran är tolv tusen i månaden.", "Hyran är [MONEY_1] i månaden."),
+            ("sv", "Jag betalar 725 om vi är överens.", "Jag betalar [MONEY_1] om vi är överens."),
+            ("es", "El alquiler es de novecientos al mes.", "El alquiler es de [MONEY_1] al mes."),
+            ("es", "Puedo pagar 890 si lo revisan.", "Puedo pagar [MONEY_1] si lo revisan."),
+            ("en", "The fee is one of my concerns.", "The fee is one of my concerns."),
+        ):
+            with self.subTest(lang=lang, source=source):
+                self.assertEqual(render(source, language=lang), [expected])
+
+    def test_inferred_place_or_sender_can_be_specialized_but_an_explicit_name_stays(self):
+        for text, name, before, proposed, accepted in (
+            ("Our quote came from Mirella.", "Mirella", "PERSON", "ORG", "ORG"),
+            ("I travelled to Wexford.", "Wexford", "PERSON", "PLACE", "PLACE"),
+            ("Trabajo en Velaviva.", "Velaviva", "PLACE", "ORG", "ORG"),
+            ("We met in Stockholm.", "Stockholm", "PLACE", "ORG", "PLACE"),
+            ("He lives in Sweden.", "Sweden", "PLACE", "ORG", "PLACE"),
+            ("Dear Ernest Pike,", "Ernest Pike", "PERSON", "ORG", "PERSON"),
+            ("Me llamo Teresa.", "Teresa", "PERSON", "EVENT", "PERSON"),
+            ("Él trabaja para Havel Inc.", "Havel Inc", "ORG", "PERSON", "ORG"),
+        ):
+            with self.subTest(text=text):
+                a = text.index(name)
+                b = a + len(name)
+                self.assertEqual(
+                    combine(text, [Span(a, b, before)], [Span(a, b, proposed)]),
+                    [Span(a, b, accepted)],
+                )

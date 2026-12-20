@@ -37,6 +37,32 @@ class LocalGemmaTests(unittest.TestCase):
         self.assertEqual(sum(p.numel() for p in self.model.adapter().values()), 421791)
         self.assertFalse(self.model.training)
 
+    def test_replay_binds_the_runtime_and_the_rule_files(self):
+        from evaluation.report import code_provenance
+        from research.corpus import digest
+
+        root = Path(__file__).resolve().parents[1]
+        evidence = code_provenance()
+        self.assertEqual(evidence["sha256"], digest(evidence["files"]))
+        self.assertTrue(
+            {
+                "anonymini/rules.py",
+                "anonymini/pipeline.py",
+                "anonymini/model.py",
+                "research/train.py",
+                "evaluation/score.py",
+            }
+            <= set(evidence["files"])
+        )
+        self.assertTrue(
+            all(not Path(p).is_absolute() and (root / p).is_file() for p in evidence["files"])
+        )
+        report = Path(ADAPTER) / "evaluation.json"
+        if report.exists():
+            staged = json.loads(report.read_text())
+            self.assertEqual(evidence, staged["implementation"])
+            self.assertEqual(staged["adapter_sha256"], self.meta["sha256"])
+
     def test_token_alignment_and_bad_offsets(self):
         from anonymini.model import decode_labels, encode_labels
         from research.corpus import annotations, paragraphs

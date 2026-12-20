@@ -9,6 +9,7 @@ from .audit import residual, validate_envelope
 from .rules import (
     CITY,
     COUNTRIES,
+    COUNTRY_NAMES,
     DISTRICT,
     GROUP,
     MONTHS,
@@ -103,6 +104,9 @@ def refine(text, s):
         return None
     if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
         return None
+    # A calendar guess must not consume a request for permission.
+    if clean(value) == "may" and re.match(r" +(?:i|we|you|they|he|she)\b", clean(text[b:])):
+        return None
     if s.kind == "PERSON" and clean(value) == "tal" and re.match(r" +vez\b", clean(text[b:])):
         return None
     if s.kind in {"JOB", "DETAIL", "EVENT", "ETHNICITY"} and clean(value) in {
@@ -170,6 +174,39 @@ def protected(value, kind):
     )
 
 
+# A proper noun after "from" or "to" may name a person, firm, event
+# or place. A positive role cue or a mapped location is stronger evidence.
+NAME_INTRO = re.compile(
+    r"\b(?:my name is|jag heter|me llamo|dear|hello|hi|hej|hola|sincerely|"
+    r"mr|mrs|ms|dr|herr|fru|señor|señora)[.,]? +$"
+)
+AMBIGUOUS_PREPOSITION = re.compile(
+    r"\b(?:to|from|for|in|by|från|hos|till|för|vid|en|de|a|con|desde) +$"
+)
+
+
+def can_relabel(text, seed, proposal):
+    """Only resolve identical offsets, never merge actors or narrow protection."""
+    value = seed.source(text)
+    if seed.kind == "DETAIL":
+        return proposal.kind in DESCRIPTIONS and not GROUP.fullmatch(value)
+    if seed.kind == "PLACE":
+        return (
+            proposal.kind == "ORG"
+            and clean(value) not in CITY
+            and clean(value) not in DISTRICT
+            and clean(value) not in COUNTRY_NAMES
+        )
+    if seed.kind != "PERSON" or proposal.kind not in {"ORG", "PLACE", "EVENT", "JOB"}:
+        return False
+    before = clean(text[: seed.start])
+    if NAME_INTRO.search(before):
+        return False
+    return bool(
+        AMBIGUOUS_PREPOSITION.search(before) or (" " in value and proposal.kind in {"ORG", "JOB"})
+    )
+
+
 def combine(text, seeds, predictions):
     """A neural guess can add coverage, never cancel an existing detector."""
     merged = list(checked(text, seeds))
@@ -190,13 +227,7 @@ def combine(text, seeds, predictions):
             continue
         if len(overlaps) == 1 and overlaps[0].start == pred.start and overlaps[0].end == pred.end:
             seed = overlaps[0]
-            if (
-                seed.kind == "PERSON"
-                and pred.kind in {"ORG", "JOB"}
-                or seed.kind == "DETAIL"
-                and pred.kind in DESCRIPTIONS
-                and not GROUP.fullmatch(seed.source(text))
-            ):
+            if can_relabel(text, seed, pred):
                 merged[merged.index(seed)] = pred
             continue
         if any(s.start <= pred.start and pred.end <= s.end for s in overlaps):
@@ -346,14 +377,15 @@ def aliases(view, groups):
                 # A partial match could leave one part of the known alias visible.
                 raise Reject("ambiguous")
             elif (
-                overlap.kind in {"ORG", "PLACE"}
+                overlap.kind not in DIRECT | {"PERSON"}
                 and (candidate.start, candidate.end) == (overlap.start, overlap.end)
-                and key in people
+                and key in known
             ):
                 # A surname can also be a place or a company. Only override a
                 # guess with positive evidence of a person. Otherwise withhold.
                 if (
                     view.language == "sv"
+                    and overlap.kind in {"ORG", "PLACE"}
                     and key + "s" in people
                     and key not in CITY
                     and key not in DISTRICT
