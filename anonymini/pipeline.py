@@ -918,6 +918,11 @@ def detect(view, detector):
 
 def draft(view: View, detector=None):
     """Process the whole view or return nothing. No map survives the call."""
+    return _trace_draft(view, detector)[0]
+
+
+def _trace_draft(view, detector):
+    """Expose the final edited intervals to local evaluation only, after every check."""
     groups = detect(view, detector)
     renderer = Renderer(view, groups)
     speakers = {}
@@ -931,4 +936,4 @@ def draft(view: View, detector=None):
     result = {"status": "review", "turns": turns}
     if residual(validate_envelope(view, result)):
         raise Reject("residual")
-    return result
+    return result, groups

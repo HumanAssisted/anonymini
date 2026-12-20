@@ -85,6 +85,11 @@ def validate(model, rows):
 
 
 def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False, threads=1):
+    _fit(output, epochs, decisions, require_all, threads, Tagger, SEED, budget)
+
+
+def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
+    """Run the same optimizer, data checks and selection for each fixed backbone."""
     if output.exists() or not 1 <= epochs <= 12:
         raise SystemExit("Choose a new directory and 1 to 12 epochs.")
     if type(threads) is not int or threads not in (1, 2):
@@ -92,8 +97,8 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
     volume = next(p for p in output.parents if p.exists())
     torch.set_num_threads(threads)
     torch.set_num_interop_threads(1)
-    random.seed(SEED)
-    torch.manual_seed(SEED)
+    random.seed(seed)
+    torch.manual_seed(seed)
     print(
         json.dumps({"device": "cpu", "threads": torch.get_num_threads(), **budget(volume)}),
         flush=True,
@@ -113,9 +118,10 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
         for key in ("family", "text")
     ):
         raise ValueError("split overlap")
-    model = Tagger()
+    model = tagger()
     if any(p.device.type != "cpu" for p in model.parameters()):
         raise SystemExit("Only CPU training is supported.")
+    budget(volume)
     params = model.adapter()
     adapter = [v for k, v in params.items() if k.startswith("encoder.")]
     head = [v for k, v in params.items() if not k.startswith("encoder.")]
@@ -176,7 +182,7 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
     model.save(
         output,
         {
-            "seed": SEED,
+            "seed": seed,
             "threads": threads,
             "validation_review_sha256": val_review_sha,
             "batch_size": BATCH,

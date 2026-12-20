@@ -45,20 +45,20 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def base_path() -> Path:
+def verified_base(name, revision, files, variable) -> Path:
     from huggingface_hub.constants import HF_HUB_CACHE
 
-    path = Path(
-        os.environ.get(
-            "ANONYMINI_BASE",
-            Path(HF_HUB_CACHE) / "models--google--gemma-3-270m" / "snapshots" / REVISION,
-        )
-    )
-    if any(not (path / k).is_file() or checksum(path / k) != v for k, v in FILES.items()) or any(
+    cached = Path(HF_HUB_CACHE) / ("models--" + name.replace("/", "--")) / "snapshots" / revision
+    path = Path(os.environ.get(variable, cached))
+    if any(not (path / k).is_file() or checksum(path / k) != v for k, v in files.items()) or any(
         (path / x).exists() for x in ("adapter_config.json", "model.safetensors.index.json")
     ):
         raise Reject("base_checkpoint")
     return path
+
+
+def base_path() -> Path:
+    return verified_base(BASE, REVISION, FILES, "ANONYMINI_BASE")
 
 
 def runtime():
@@ -108,10 +108,18 @@ def decode_labels(text, labels):
 class Tagger(nn.Module):
     """Adapt the top Q/V projections, then combine mid and late states in both directions."""
 
+    base = BASE
+    revision = REVISION
+    parameter_count = 268098176
+    width = 640
+    tap = 10
+    targets = r"layers\.(15|16|17)\.self_attn\.[qv]_proj"
+    resolve = staticmethod(base_path)
+
     def __init__(self):
         super().__init__()
         torch.set_num_threads(min(2, torch.get_num_threads()))
-        path = base_path()
+        path = self.resolve()
         options = {"local_files_only": True, "trust_remote_code": False}
         self.tokenizer = AutoTokenizer.from_pretrained(path, **options)
         # The text checkpoint carries the "model." prefix. Never silently train
@@ -119,19 +127,24 @@ class Tagger(nn.Module):
         causal, info = AutoModelForCausalLM.from_pretrained(
             path, use_safetensors=True, dtype=torch.float32, output_loading_info=True, **options
         )
-        if any(info.values()) or sum(p.numel() for p in causal.model.parameters()) != 268098176:
+        if (
+            any(info.values())
+            or sum(p.numel() for p in causal.model.parameters()) != self.parameter_count
+        ):
             raise Reject("base_checkpoint")
         config = LoraConfig(
             r=RANK,
             lora_alpha=16,
-            target_modules=r"layers\.(15|16|17)\.self_attn\.[qv]_proj",
+            target_modules=self.targets,
             lora_dropout=0.05,
             bias="none",
         )
         self.encoder = get_peft_model(causal.model, config)
         if sum(p.requires_grad for p in self.encoder.parameters()) != 12:
             raise Reject("adapter_layers")
-        self.project = nn.Sequential(nn.Dropout(0.12), nn.Linear(1280 + 5, 160), nn.GELU())
+        self.project = nn.Sequential(
+            nn.Dropout(0.12), nn.Linear(2 * self.width + 5, 160), nn.GELU()
+        )
         self.context = nn.GRU(160, 96, batch_first=True, bidirectional=True)
         self.head = nn.Sequential(nn.Dropout(0.12), nn.Linear(192, len(LABELS)))
 
@@ -167,9 +180,9 @@ class Tagger(nn.Module):
                 )
         output = self.encoder(**inputs, use_cache=False, output_hidden_states=True)
         parts = []
-        for layer in (output.hidden_states[10], output.last_hidden_state):
+        for layer in (output.hidden_states[self.tap], output.last_hidden_state):
             features = layer[torch.arange(len(texts)).unsqueeze(1), columns]
-            parts.append(nn.functional.layer_norm(features, (640,)))
+            parts.append(nn.functional.layer_norm(features, (self.width,)))
         values = self.project(torch.cat([*parts, shape], dim=-1))
         packed = pack_padded_sequence(values, lengths, batch_first=True, enforce_sorted=False)
         hidden, _ = self.context(packed)
@@ -198,8 +211,8 @@ class Tagger(nn.Module):
         save_file(state, path)
         manifest = {
             "format": FORMAT,
-            "base": BASE,
-            "revision": REVISION,
+            "base": self.base,
+            "revision": self.revision,
             "labels": LABELS,
             "sha256": checksum(path),
             "runtime": runtime(),
@@ -218,11 +231,16 @@ def load(directory, *, expected_sha256=None):
 
 def load_with_manifest(directory, *, expected_sha256=None):
     """Return the same bounded manifest used to verify the actual weights."""
+    return _load_checked(directory, expected_sha256, Tagger)
+
+
+def _load_checked(directory, expected_sha256, tagger):
+    # Caller selects a fixed implementation. Untrusted metadata cannot select a base.
     root = Path(directory)
     from safetensors import SafetensorError
 
     try:
-        return _load(root, expected_sha256)
+        return _load(root, expected_sha256, tagger)
     except Reject:
         raise
     except (KeyError, ValueError, TypeError, OSError, SafetensorError):
@@ -239,7 +257,7 @@ def _read(path: Path, limit: int):
     return data
 
 
-def _load(root, expected_sha256):
+def _load(root, expected_sha256, tagger):
     path = root / "adapter.safetensors"
     manifest = root / "adapter.json"
     try:
@@ -254,15 +272,15 @@ def _load(root, expected_sha256):
         not isinstance(meta, dict)
         or meta["format"] != FORMAT
         or meta["labels"] != LABELS
-        or meta["base"] != BASE
-        or meta["revision"] != REVISION
+        or meta["base"] != tagger.base
+        or meta["revision"] != tagger.revision
         or meta["sha256"] != actual
         or (expected_sha256 is not None and expected_sha256 != actual)
         or meta["runtime"] != runtime()
     ):
         raise Reject("incompatible_adapter")
     tensors = read_tensors(data)
-    model = Tagger()
+    model = tagger()
     params = model.adapter()
     if tensors.keys() != params.keys() or meta["parameters"] != sum(
         p.numel() for p in params.values()

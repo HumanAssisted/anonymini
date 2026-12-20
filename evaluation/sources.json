@@ -1,0 +1,87 @@
+{
+  "finance": {
+    "repo": "gretelai/synthetic_pii_finance_multilingual",
+    "revision": "7b844d16738527a04264f50214cb426a4cea0897",
+    "path": "data/test-00000-of-00001.parquet",
+    "bytes": 5422540,
+    "sha256": "014e1057978f030fce4f4cad7c93b9e3377fd0ded713d2bf4c7de00e3e3c8c72",
+    "file": "finance.parquet",
+    "rows": 5594,
+    "license": "Apache-2.0"
+  },
+  "gretel": {
+    "repo": "gretelai/gretel-pii-masking-en-v1",
+    "revision": "e06eb1499ca8d54470f085021cd8e54f9efac7fd",
+    "path": "data/test-00000-of-00001.parquet",
+    "bytes": 2029143,
+    "sha256": "c89a6bffa838edb0f2fc6686bf35da4930944519ac97308b0b6e32298594b5b1",
+    "file": "gretel.parquet",
+    "rows": 5000,
+    "license": "Apache-2.0"
+  },
+  "mozilla": {
+    "repo": "Mozilla/smart-pii-redactor-data",
+    "revision": "13c869fa4e7cdfdb97fb89953d58952240472096",
+    "path": "data/test.parquet",
+    "bytes": 1476952,
+    "sha256": "822d034f891695a76fec02666c6b0bce93a93e36c59550838e27a2c29da4e343",
+    "file": "mozilla.parquet",
+    "rows": 10476,
+    "license": "CC-BY-4.0"
+  },
+  "openpii": {
+    "repo": "ai4privacy/openpii-masking-micro-100k",
+    "revision": "f95b4e1539657c3d0047d9ad3f20f26675f22c7d",
+    "path": "data/validation.jsonl",
+    "bytes": 32576568,
+    "sha256": "c2175f3146a8afd658f3540f3db3c8ea0fb73ab6fe206bfff1579361b1627e5b",
+    "file": "openpii.jsonl",
+    "rows": 10000,
+    "license": "CC-BY-4.0"
+  },
+  "nemotron": {
+    "repo": "nvidia/Nemotron-PII",
+    "revision": "b70ffaf5ff39e079776134c5bf4381f00a9fd1ed",
+    "path": "data/test-00000-of-00001.parquet",
+    "bytes": 150968398,
+    "sha256": "1a4b0512ecb5370f0992d29d0f9c07351e6de13f0d7ea33bb18cecb984780247",
+    "file": "nemotron.parquet",
+    "rows": 100000,
+    "license": "CC-BY-4.0"
+  },
+  "presidio": {
+    "repo": "data-privacy-stack/presidio-research",
+    "revision": "6056700e15ec12c8b366e415bb61e958f01ed167",
+    "path": "data/synth_dataset_v2.json",
+    "bytes": 1023794,
+    "sha256": "ec08a771ba8135314cafb60752b2295212222ba3a4cd75d73811839c699e0012",
+    "file": "presidio.json",
+    "rows": 1500,
+    "license": "MIT, fake identities CC-BY-SA-3.0-US"
+  },
+  "maskera": {
+    "repo": "joelhagvall/maskera",
+    "revision": "4354e58386ddde08c752860851ad079e4466adab",
+    "path": "packages/ner/eval/domain-regression/corpus",
+    "bytes": 114060,
+    "sha256": "fd03dfebee5484e2e8a78f2cebea576237fe5d4191bb8627066375e3db126224",
+    "file": "maskera.txt",
+    "rows": 258,
+    "license": "MIT",
+    "files": [
+      "bank-forsakring.mjs",
+      "base.mjs",
+      "blandat-webb.mjs",
+      "edge2.mjs",
+      "hyra-fastighet.mjs",
+      "intern-chatt.mjs",
+      "juridik.mjs",
+      "kansliga.mjs",
+      "myndighet.mjs",
+      "skola.mjs",
+      "telefon-transkript.mjs",
+      "vard-psyk.mjs",
+      "vard-remiss.mjs"
+    ]
+  }
+}
