@@ -18,9 +18,9 @@ _GENERAL = {
 # Short references must be ordinary nouns, never the rare word that motivated
 # redaction. Keep ownership cues visible when part of a predicted span.
 _ALIASES = {
-    "en": "suitcase|luggage|bag|backpack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
-    "sv": "resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn",
-    "es": "maleta|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|ordenador",
+    "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
+    "sv": "fiolfodral(?:et)?|gitarrfodral(?:et)?|cellofodral(?:et)?|instrumentfodral(?:et)?|resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn",
+    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|ordenador",
 }
 _COLORS = {
     "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold",
@@ -50,7 +50,7 @@ _INDEFINITE = {"a", "an", "another", "other", "en", "ett", "un", "una", "otra", 
 _QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
 # A compound modifier does not establish an object mention ("the bag maker").
 _FOLLOWS = re.compile(
-    r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|went|came|belongs?|broke|"
+    r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
     r"before|after|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
@@ -61,12 +61,12 @@ _FOLLOWS = re.compile(
 _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
-        r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|stod|kvar|måste|har|hade|behöver|"
+        r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|försvann|saknas|måste|har|hade|behöver|"
         r"din|min|här|där|i|på|till|för|vid|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker)\b)",
         re.I,
     ),
     "es": re.compile(
-        r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|fue|tiene|necesita|tengo|puede|puedes|"
+        r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
         r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|en|a|al)\b)",
         re.I,
     ),
@@ -136,6 +136,7 @@ class _Object:
     descriptions: set[str] = field(default_factory=set)
     features: set[str] = field(default_factory=set)
     mark: str = ""
+    quoted: bool = False
 
     @property
     def label(self):
@@ -167,9 +168,9 @@ _FEATURE_CUE = {
     "es": re.compile(r"\b(?:el|la) (?:de|con|que (?:tiene|lleva)) +", re.I),
 }
 _CLAUSE = re.compile(
-    r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
-    r"är|var|kom|har|behöver|tillhör|snälla|själv|först|här|där|nu|om|men|och|eller|"
-    r"es|era|está|fue|llegó|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
+    r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
+    r"är|var|kom|har|behöver|tillhör|ligger|låg|stod|stannade|försvann|saknas|snälla|själv|först|här|där|nu|om|men|och|eller|"
+    r"es|era|está|fue|llegó|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
     re.I,
 )
 _ARTICLES = set("a an the en ett den det un una el la".split())
@@ -201,7 +202,7 @@ def _link_features(i, turn, spans, objects, links, lang):
         if not possible:
             continue
         matches = [item for item in possible if terms <= item.features]
-        if len(matches) != 1 or _QUOTED.search(turn.text):
+        if len(matches) != 1 or matches[0].quoted or _QUOTED.search(turn.text):
             raise Reject("ambiguous")
         if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}", tail):
             raise Reject("recognition")
@@ -332,7 +333,10 @@ def object_links(view, groups):
                 if item.kind in types
                 and (not brand or brand == item.mark)
                 and owner is not None
-                and item.owner is not None
+                and not item.quoted
+                # A neutral "the bag" may refer to the one item described
+                # as hers. Never bind that possession to a speaker.
+                and (item.owner is not None or (short and owner == ""))
                 and (not owner or not item.owner or item.owner == owner)
                 and (not color or color == item.color)
             ]
@@ -367,7 +371,7 @@ def object_links(view, groups):
                 raise Reject("ambiguous")
             else:
                 counts[kind] += 1
-                item = _Object(kind, counts[kind], owner, color, (i, s.start))
+                item = _Object(kind, counts[kind], owner, color, (i, s.start), quoted=quoted)
                 if branded := BRANDED[lang].match(raw):
                     item.mark = clean(branded["mark"])
                 objects.append(item)

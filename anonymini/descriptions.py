@@ -13,8 +13,9 @@ NOUNS = {
     "BAG": "bag|purse|pouch|handbag|duffel|väska|väskan|skinnpåsen|bolsa|bolso",
     "BACKPACK": "backpack|rucksack|ryggsäck|ryggsäcken|mochila",
     "INSTRUMENT_CASE": (
-        "violin case|cello case|guitar case|instrument case|fiolfodralet|"
-        "gitarrfodralet|estuche de violín|estuche de guitarra|estuche de violonchelo"
+        "violin case|cello case|guitar case|instrument case|fiolfodral|fiolfodralet|"
+        "gitarrfodral|gitarrfodralet|cellofodral|cellofodralet|instrumentfodral|instrumentfodralet|"
+        "estuche de violín|estuche de guitarra|estuche de violonchelo"
     ),
     "TOOLBOX": "toolbox|tool box|verktygslåda|verktygslådan|caja de herramientas",
     "BOX": "box|crate|låda|lådan|reseskrinet|caja",
@@ -22,7 +23,7 @@ NOUNS = {
     "BICYCLE": "bicycle|bike|cykel|cykeln|kristallcykeln|bicicleta|bici",
     "BOAT": "boat|canoe|sailboat|båt|båten|lampbåten|barco|bote|velero",
     "CAR": "car|automobile|bil|bilen|coche|automóvil|auto",
-    "VEHICLE": "vehicle|van|truck|fordon|fordonet|vehículo|camión|furgoneta",
+    "VEHICLE": "vehicle|van|truck|bus|fordon|fordonet|buss|bussen|vehículo|camión|furgoneta|autobús|triciclo",
     "TRAILER": "trailer|släp|släpet|remolque",
     "MOBILITY_AID": "wheelchair|walker|rullstol|rullstolen|silla de ruedas",
     "COAT": "coat|jacket|jacka|jackan|abrigo|chaqueta",
@@ -107,6 +108,8 @@ def detail_kind(source, language):
             head = head[1:]
         return BY_NOUN.get(head[0], "DETAIL") if head else "DETAIL"
     if language == "sv" and head:
+        if re.fullmatch(r"[^\W\d_]{3,}buss(?:en)?", head[-1]):
+            return "VEHICLE"
         head[-1] = re.sub(
             r"^(?:last|låd|transport|tävlings|tandem)(?=cykeln?$)|^(?:trä|plåt)(?=lådan?$)|^(?:ek|trä)(?=(?:bord|skåp)(?:et)?$)",
             "",
@@ -126,22 +129,31 @@ LUGGAGE = {
     "en": re.compile(
         r"\b(?:my|your|his|her|our|their|the|this|that|a|an) +"
         r"(?:(?!(?:and|or|of|to|in|the|my|your|his|her|our|their|with|from|for|on|a|an)\b)[^\W\d_][\w-]* +){0,3}"
-        r"(?:suitcase|backpack|bag|luggage|carry-on) +(?:with|bearing|embroidered with) +",
+        r"(?:suitcase|backpack|bag|luggage|carry-on|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with) +",
         re.I,
     ),
     "sv": re.compile(
         r"\b(?:(?:den|det|min|mitt|din|ditt|en|ett) +(?:(?!(?:min|din|den|det|ett|en)\b)[^\W\d_]+ +){0,2})?"
-        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagaget?) +med +",
+        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)) +med +",
         re.I,
     ),
     "es": re.compile(
-        r"\b(?:el|la|mi|tu|su|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje)"
+        r"\b(?:el|la|mi|tu|su|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo)))"
         r"(?: +[^\W\d_]+){0,2}? +(?:con|que lleva) +",
         re.I,
     ),
 }
+# A normal case has a lining and a handle. Require a description of a
+# marking on an exterior surface before seeding a whole instrument case.
+_SURFACE = re.compile(
+    r"\b(?:"
+    r"(?:on|along) (?:its|the) (?:side|outside|front|back|cover|top)|"
+    r"på (?:sidan|utsidan|framsidan|baksidan|ovansidan)|"
+    r"en (?:un |el |la )?(?:lateral|frente|costado|exterior))\b",
+    re.I,
+)
 _FEATURE = re.compile(
-    r"\b(?:clasp|handle|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
+    r"\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
     r"handtaget|locket|spännet|broder\w*|måla\w*|graver\w*|"
     r"asa|cierre|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
@@ -149,10 +161,11 @@ _FEATURE = re.compile(
 _END = re.compile(
     r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
     r"yesterday|today|tomorrow|again|later|now|last|igår|idag|ayer|mañana|"
+    r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
     r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
-    r"disappeared|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
-    r"försvann|blev|kom|föll|saknas|stod|står|ligger|hittades|hamnade|"
-    r"llegó|salió|desapareció|estaba|cayó|quedó|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
+    r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
+    r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"
+    r"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
     r"was|were|is|are|has|had|went|came|broke|needs?|belongs?|costs?|for|"
     r"om|men|och|eller|är|var|har|innan|eftersom|för|till|"
     r"si|pero|y|o|es|era|está|porque|antes|para|por|cuesta|tiene)\b",
@@ -219,7 +232,7 @@ def distinctive_objects(text, language):
         detail = text[opener.end() : end].rstrip()
         if (
             2 <= len(detail.split()) <= 14
-            and _FEATURE.search(detail)
+            and (_SURFACE.search(detail) or (not opener["case"] and _FEATURE.search(detail)))
             and not _DAMAGE.search(detail)
         ):
             yield opener.start(), opener.end() + len(detail)

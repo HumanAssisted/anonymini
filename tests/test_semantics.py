@@ -142,6 +142,165 @@ class MoneyTests(unittest.TestCase):
 
 
 class ObjectTests(unittest.TestCase):
+    def test_references_with_location_verbs_and_compound_nouns(self):
+        for lang, first, later, expected in (
+            (
+                "en",
+                "I left my Virvona backpack.",
+                "Your bag remained in storage.",
+                "Your [BACKPACK_1] remained in storage.",
+            ),
+            (
+                "sv",
+                "Jag tog min Virvona-resväska.",
+                "Din väska låg där.",
+                "Din [SUITCASE_1] låg där.",
+            ),
+            (
+                "es",
+                "Dejé mi maleta Virvona.",
+                "Tu maleta se quedó aquí.",
+                "Tu [SUITCASE_1] se quedó aquí.",
+            ),
+        ):
+            with self.subTest(language=lang):
+                self.assertEqual(render(first, later, language=lang)[1], expected)
+        self.assertEqual(
+            render("I lost my Zhalla backpack.", "Your bag maker called.")[1],
+            "Your bag maker called.",
+        )
+
+    def test_ownerless_followup_can_refer_to_third_party_property(self):
+        first = "I found her blue suitcase with a sun in the lining."
+        self.assertEqual(render(first, "I moved the bag.")[1], "I moved [SUITCASE_1].")
+        self.assertEqual(render(first, "I moved my bag.")[1], "I moved my bag.")
+        self.assertEqual(
+            render(first, "I have my silver suitcase with an engraved handle.", "I moved the bag.")[
+                2
+            ],
+            "I moved the bag.",
+        )
+        self.assertEqual(
+            render(
+                'She wrote "my silver suitcase with an engraved handle".', "Please bring the bag."
+            )[1],
+            "Please bring the bag.",
+        )
+
+    def test_preserve_return_request_and_relation_to_masked_year(self):
+        class Modifier:
+            def detect(self, text):
+                return [
+                    Span(
+                        text.index("the "),
+                        text.index(" 1998") if "1998" in text else len(text) - 1,
+                        "DETAIL",
+                    )
+                ]
+
+        self.assertEqual(
+            render("I found the mint van from 1998.", detector=Modifier()),
+            ["I found [VEHICLE_1] from [DATE_YEAR_1]."],
+        )
+        self.assertEqual(
+            render(
+                "I want the crimson backpack with a pearl on the grip back.", detector=Modifier()
+            ),
+            ["I want [BACKPACK_1] back."],
+        )
+        self.assertEqual(
+            render("I want the crimson backpack with a pearl on the back.", detector=Modifier()),
+            ["I want [BACKPACK_1]."],
+        )
+
+    def test_neural_year_is_also_a_protected_complement(self):
+        class Linked:
+            def detect(self, text):
+                return [
+                    Span(text.index("den röda"), text.index(" 1981"), "DETAIL"),
+                    Span(text.index("1981"), text.index("1981") + 4, "DATE"),
+                ]
+
+        self.assertEqual(
+            render(
+                "Jag vill sälja den röda minibussen från 1981.", language="sv", detector=Linked()
+            ),
+            ["Jag vill sälja [VEHICLE_1] från [DATE_YEAR_1]."],
+        )
+
+    def test_repeated_places_do_not_collapse_when_they_share_a_description(self):
+        self.assertEqual(
+            render("I left London for Stockholm.", "Londres or Oslo?", "London."),
+            ["I left [CITY_1] for [CITY_2].", "[CITY_1] or [CITY_3]?", "[CITY_1]."],
+        )
+        self.assertEqual(
+            render("Vasastan eller Södermalm?", "Jag bor i Vasastan.", language="sv"),
+            ["[DISTRICT_1] eller [DISTRICT_2]?", "Jag bor i [DISTRICT_1]."],
+        )
+        self.assertEqual(
+            render("En Estocolmo.", "En Stockholm.", language="es"),
+            ["En una ciudad grande de Suecia."] * 2,
+        )
+
+    def test_marked_instrument_cases_still_preserve_the_complaint(self):
+        for lang, first, reply, expected in (
+            (
+                "en",
+                "I moved my cello case with a bronze leaf on the front.",
+                "Your cello case stayed here.",
+                ["I moved my [INSTRUMENT_CASE_1].", "Your [INSTRUMENT_CASE_1] stayed here."],
+            ),
+            (
+                "sv",
+                "Jag fick gitarrfodralet med en stjärna på utsidan, men låset är trasigt.",
+                "Gitarrfodralet låg där.",
+                [
+                    "Jag fick [INSTRUMENT_CASE_1], men låset är trasigt.",
+                    "[INSTRUMENT_CASE_1] låg där.",
+                ],
+            ),
+            (
+                "es",
+                "Dejé el estuche de guitarra con una flor en el costado.",
+                "El estuche de guitarra sigue allí.",
+                ["Dejé [INSTRUMENT_CASE_1].", "[INSTRUMENT_CASE_1] sigue allí."],
+            ),
+        ):
+            with self.subTest(language=lang):
+                self.assertEqual(render(first, reply, language=lang), expected)
+        self.assertEqual(
+            render("I need a cello case with a handle."), ["I need a cello case with a handle."]
+        )
+
+    def test_truncated_modifier_does_not_release_an_unrecognized_mark(self):
+        class Split:
+            def detect(self, text):
+                return [Span(0, text.index(" initials"), "DETAIL")]
+
+        with self.assertRaisesRegex(Reject, "^recognition$"):
+            render("The blue cabinet with the outline of initials carved in oak.", detector=Split())
+
+    def test_ordinary_commands_are_distinct_from_appositive_names(self):
+        class First:
+            def detect(self, text):
+                return [Span(0, text.index(" "), "PERSON")]
+
+        for lang, source in (
+            ("en", "Park our rental truck here."),
+            ("en", "Look through those documents first."),
+            ("sv", "Lova mig att du ringer."),
+        ):
+            with self.subTest(language=lang):
+                self.assertEqual(render(source, detector=First(), language=lang), [source])
+        for source in (
+            "Mark the plumber arrived.",
+            "Park the mechanic refused.",
+            "Wade asked for help.",
+        ):
+            self.assertEqual(
+                render(source, detector=First()), ["[PERSON_1]" + source[source.index(" ") :]]
+            )
+
     def test_elliptical_reference_cannot_repeat_a_distinctive_feature(self):
         for lang, first, followup, expected in (
             (

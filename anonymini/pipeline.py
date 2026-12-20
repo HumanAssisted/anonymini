@@ -77,6 +77,14 @@ ATTACHED_DETAIL = re.compile(
 )
 
 
+# A split inside a modifier can leave a decoration, mark or exact location
+# immediately after the replacement. A longer rule match takes precedence.
+_DANGLING = re.compile(
+    r"\b(?:with|bearing|on|in|along|under|from|of|med|på|vid|av|från|i|con|de|del|en|bajo)$",
+    re.I,
+)
+
+
 def unfinished_object(text):
     for match in ATTACHED_DETAIL.finditer(text):
         phrase = re.split(r"[.,!?;:]", text[match.start("tail") :], maxsplit=1)[0]
@@ -86,6 +94,22 @@ def unfinished_object(text):
 
 
 SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nueva York"}
+# A different spelling of the same city must not create another referent.
+_CITY_ALIASES = {
+    "estocolmo": "stockholm",
+    "gothenburg": "göteborg",
+    "londres": "london",
+    "parís": "paris",
+    "köpenhamn": "copenhagen",
+    "nueva york": "new york",
+}
+
+
+def place_key(source):
+    name = " ".join(clean(source).split())
+    return _CITY_ALIASES.get(name, name)
+
+
 DESCRIPTIONS = {"JOB", "DETAIL", "EVENT"}
 DIRECT = {"CONTACT", "ACCOUNT", "ID", "ADDRESS"}
 MULTI = {"PERSON", "ORG", "PLACE", "DETAIL", "JOB", "EVENT", "ETHNICITY", "ADDRESS"}
@@ -131,6 +155,15 @@ def refine(text, s):
             b -= 1
     if s.kind == "DETAIL" and (damage := DAMAGE_TAIL.search(text[a:b])):
         b = a + damage.start()
+    if (
+        s.kind == "DETAIL"
+        and text[a:b].endswith(" back")
+        and not re.search(r"\b(?:the|its|a|my|your|her|his|their|on) back$", text[a:b], re.I)
+        and re.search(
+            r"\b(?:want|need|bring|take|send|give|get|return)\w*\b[^.!?]{0,48}$", text[:a], re.I
+        )
+    ):
+        b -= len(" back")
     value = text[a:b]
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
@@ -293,7 +326,24 @@ def combine(text, seeds, predictions):
                 remainder[i - pred.start] = " "
         if any(ch.isalnum() for ch in remainder):
             raise Reject("conflict")
-    return checked(text, sorted(merged))
+    # Restore only a linking preposition immediately before a separately
+    # covered date or location, even if both spans came from the tagger.
+    ordered = sorted(merged)
+    for i, (left, right) in enumerate(zip(ordered, ordered[1:], strict=False)):
+        if (
+            left.kind != "DETAIL"
+            or right.kind not in {"PLACE", "DATE"}
+            or not text[left.end : right.start].isspace()
+        ):
+            continue
+        link = re.search(r" +(?:from|in|on|från|i|på|vid|de|del|en)$", left.source(text), re.I)
+        if (
+            link
+            and link.start()
+            and not any(s.start < left.end and left.start + link.start() < s.end for s in seeds)
+        ):
+            ordered[i] = Span(left.start, left.start + link.start(), left.kind)
+    return checked(text, ordered)
 
 
 def corroborate(view, groups):
@@ -534,9 +584,11 @@ class Renderer:
                 if span.kind == "DATE" and (day := calendar_day(value)):
                     self.days[value] = day
                 if span.kind == "PLACE":
-                    self.places.add(value)
+                    self.places.add(place_key(value))
                 if span.kind in DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"}:
                     self.risks.add(span.kind)
+        self.distinguish_cities = len(self.places.intersection(CITY)) > 1
+        self.distinguish_districts = len(self.places.intersection(DISTRICT)) > 1
         self.links.update(offers(view, groups))
         self.ranks = {v: i for i, v in enumerate(sorted(set(self.days.values())), 1)}
         if len(self.risks & DESCRIPTIONS) >= 2 and len(self.risks) >= 4:
@@ -564,15 +616,20 @@ class Renderer:
             def lookup(key):
                 return FIXED_PHRASES[key][self.index]
 
+            value = place_key(original)
             broaden = bool(self.risks) or len(self.places) > 1
-            if value in DISTRICT:
+            if value in DISTRICT and self.distinguish_districts:
+                kind = "DISTRICT"
+            elif value in CITY and self.distinguish_cities:
+                kind = "CITY"
+            elif value in DISTRICT:
                 parent = DISTRICT[value]
                 if broaden or clean(parent) in self.source:
                     return lookup("area")
                 if LANGUAGES[self.index] == "es":
                     parent = SPANISH_CITY.get(parent, parent)
                 return lookup("district").format(parent)
-            if value in CITY:
+            elif value in CITY:
                 country = COUNTRIES[CITY[value]][self.index]
                 if broaden:
                     return lookup("broad")
@@ -606,6 +663,8 @@ class Renderer:
         copied = []
         offset = 0
         for s in checked(text, spans):
+            if s.kind == "DETAIL" and _DANGLING.search(s.source(text)):
+                raise Reject("recognition")
             copied.append(text[offset : s.start])
             replacement = self.links.get((turn_index, s))
             if replacement is None:
@@ -657,6 +716,47 @@ def check_actor_changes(view, groups, displaced):
                 raise Reject("ambiguous")
 
 
+# Some common requests start with a verb which is also a name. Only ignore
+# the neural *single-word* hypothesis in an explicit imperative construction.
+# A separate actor mention can still protect it via the view's alias pass.
+_IMPERATIVE = {
+    "en": re.compile(
+        r"^(?:Park +(?:the|your|my|our) +(?:(?:delivery|rental|moving|company|work|family) +)?"
+        r"(?:car|truck|van|trailer|vehicle|bike|bicycle|motorcycle|scooter)\b|"
+        r"(?:Wade|Look|Sort|Read|Work) +through +(?:the|these|those|your|my|our) +[a-z])"
+    ),
+    "sv": re.compile(r"^Lova +(?:mig +)?att +(?:du|ni|vi) +[a-zåäö]"),
+}
+
+
+def grammatical_use(text, span, language):
+    if (
+        span.kind == "PERSON"
+        and span.start == 0
+        and span.end == text.find(" ")
+        and language in _IMPERATIVE
+        and _IMPERATIVE[language].match(text)
+    ):
+        return True
+    if language == "es" and span.kind in {"ETHNICITY", "DETAIL", "JOB"}:
+        # Keep the predicate in an indirect statement. No title-case names.
+        return span.source(text) in {
+            "estorban",
+            "faltan",
+            "sobran",
+            "molestan",
+            "funcionan",
+            "necesitan",
+            "cuestan",
+            "sirven",
+            "llegan",
+            "quedan",
+            "pagan",
+            "cobran",
+        } and bool(re.search(r"\bque +$", text[: span.start]))
+    return False
+
+
 def detect(view, detector):
     screen_view(view)
     groups = []
@@ -668,7 +768,8 @@ def detect(view, detector):
         extra = [
             s
             for s in extra
-            if not ordinary_reference(text, s, view.language)
+            if not grammatical_use(text, s, view.language)
+            and not ordinary_reference(text, s, view.language)
             and not spans_joined_by_relation(text, seeds, s, view.language)
         ]
         if view.language == "sv":
