@@ -66,6 +66,28 @@ class ContrastTests(unittest.TestCase):
         wrong_type = link_scores(gold, [*gold[:2], (1, 3, 7, "[PLACE_2]")])
         self.assertEqual(wrong_type["same_aligned"], 0)
 
+    def test_every_link_needs_two_exact_and_numbered_edits(self):
+        gold = [(0, 2, 6, "[MONEY_TENS_1]"), (1, 3, 7, "[MONEY_TENS_1]")]
+        for guess in (
+            [(0, 0, 16, "[MONEY_TENS_1]"), gold[1]],
+            [(0, 2, 4, "[MONEY_TENS_1]"), gold[1]],
+            [(0, 2, 6, "[MONEY_TENS]"), (1, 3, 7, "[MONEY_TENS]")],
+            [gold[0], (0, 4, 6, "[MONEY_TENS_1]"), gold[1]],
+        ):
+            result = link_scores(gold, guess)
+            self.assertEqual(
+                (result["same"], result["same_aligned"], result["same_right"]), (1, 0, 0)
+            )
+        unnumbered = [(0, 2, 6, "[MONEY_TENS]"), (1, 3, 7, "[MONEY_TENS]")]
+        self.assertFalse(link_scores(unnumbered, unnumbered))
+        self.assertFalse(link_scores([gold[0], (0, 8, 12, "[MONEY_TENS_1]")], gold))
+
+    def test_a_merged_edit_gets_no_credit_when_a_second_edit_also_overlaps(self):
+        gold = [(0, 0, 4, "[PERSON_1]"), (0, 8, 12, "[PERSON_2]"), (1, 0, 4, "[PERSON_1]")]
+        guess = [(0, 0, 10, "[PERSON_1]"), (0, 10, 12, "[PERSON_2]"), gold[2]]
+        result = link_scores(gold, guess)
+        self.assertEqual((result["same_aligned"], result["distinct_aligned"]), (0, 0))
+
     def test_tag_order_does_not_forgive_wrong_source_mention(self):
         row = next(cases())
         groups = [[Span(0, 4, "PERSON"), Span(20, 22, "PERSON")], [Span(0, 3, "PERSON")], []]

@@ -34,33 +34,37 @@ def cases():
 
 
 def kind(label):
-    return re.sub(r"_\d+\]$", "]", label)
+    """Only numbered referents can supply evidence of a link."""
+    match = re.fullmatch(r"\[([A-Z_]+)_[1-9]\d*\]", label)
+    return match[1] if match and LABEL.fullmatch(label) else None
 
 
 def link_scores(mentions, predicted):
-    """Credit a link only if each mention overlaps exactly one distinct typed edit.
+    """Score within-category relations across turns using exact mention positions.
 
-    A missed mention, a merged span or an abstention loses the opportunity.
-    Two amounts in different bands are distinguishable without resolving a link.
+    A missing label, a broad edit, a merge, a split or a refusal loses the
+    opportunity. A repeated dollar band alone supplies no link. The dialogue
+    metric counts each case once, even if several pairs test the same identity.
     """
     scores = Counter()
     linked = []
     for i, a, b, _ in mentions:
-        matches = [(j, v) for j, (t, x, y, v) in enumerate(predicted) if i == t and x < b and a < y]
-        linked.append(matches[0] if len(matches) == 1 else None)
-    hits = Counter(item[0] for item in linked if item)
+        matches = [(x, y, v) for t, x, y, v in predicted if t == i and x < b and a < y]
+        if len(matches) == 1 and matches[0][:2] == (a, b):
+            linked.append(matches[0][2])
+        else:
+            linked.append(None)
     for x, y in itertools.combinations(range(len(mentions)), 2):
         left, right = mentions[x], mentions[y]
-        expected = left[3], right[3]
-        category = kind(expected[0])
-        if left[0] == right[0] or category != kind(expected[1]) or not category.startswith("["):
+        category = kind(left[3])
+        if left[0] == right[0] or category is None or kind(right[3]) != category:
             continue
-        relation = "same" if expected[0] == expected[1] else "distinct"
+        relation = "same" if left[3] == right[3] else "distinct"
         scores[relation] += 1
         p, q = linked[x], linked[y]
-        if p and q and hits[p[0]] == hits[q[0]] == 1 and kind(p[1]) == kind(q[1]) == category:
+        if p and q and kind(p) == kind(q) == category:
             scores[relation + "_aligned"] += 1
-            if (p[1] == q[1]) == (relation == "same"):
+            if (p == q) == (relation == "same"):
                 scores[relation + "_right"] += 1
     return scores
 

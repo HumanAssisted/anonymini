@@ -13,7 +13,7 @@ from anonymini.schema import LANGUAGES
 from research.corpus import digest
 from research.scale import SEEDS
 
-from . import pairs
+from . import pairs, stress
 from .experiment import BLOCK, provenance, read
 from .field import REASONS
 from .sources import CROSSWALK, SOURCES
@@ -95,6 +95,7 @@ class Run:
         self.header = read(self.path / "run.json")
         self.checks = read(self.path / "complete.json")
         self.pair = read(root / "pairs" / (key + ".json"))
+        self.stress = read(root / "stress" / (key + ".json"))
         meta = self.header["model"]
         if (
             self.header["implementation"] != implementation
@@ -103,6 +104,11 @@ class Run:
             or self.pair["implementation"] != implementation["sha256"]
             or self.pair["dialogues"] != pairs.PIN
             or self.pair["pair_scorer"] != checksum(Path(pairs.__file__))
+            or self.stress["pair_scorer"] != self.pair["pair_scorer"]
+            or self.stress["stress_scorer"] != checksum(Path(stress.__file__))
+            or self.stress["implementation"] != implementation["sha256"]
+            or self.stress["model"] != meta
+            or self.stress["inputs"] != digest(list(stress.cases()))
             or key != ("rules" if meta["size"] == "rules" else f"{meta['size']}-{meta['seed']}")
         ):
             raise ValueError("mismatched provenance")
@@ -171,6 +177,7 @@ class Run:
                 "raw_complete": timing(self.scored),
             },
             "dialogues": self.pair["pairs"]["metrics"],
+            "stress": self.stress["metrics"],
             "previous_suites": self.pair["earlier"],
         }
 
@@ -202,6 +209,11 @@ def compare_row(left, right):
     if left["raw_complete"] and right["raw_complete"]:
         c.update(
             both_raw=1,
+            raw_boundaries=left["raw_boundaries"],
+            left_predictions=left["raw_predictions"],
+            right_predictions=right["raw_predictions"],
+            left_boundary_matches=left["raw_matches"],
+            right_boundary_matches=right["raw_matches"],
             raw_typed=left["raw_typed"],
             left_matches=left["raw_typed_matches"],
             right_matches=right["raw_typed_matches"],
@@ -330,6 +342,8 @@ def comparisons(root):
         "comparison_sha256": checksum(Path(__file__)),
         "pair_scorer": checksum(Path(pairs.__file__)),
         "dialogues": pairs.PIN,
+        "diagnostic_inputs": rules.stress["inputs"],
+        "stress_scorer": rules.stress["stress_scorer"],
         "environment": {
             "python": rules.header["python"],
             "pyarrow": rules.header["pyarrow"],
