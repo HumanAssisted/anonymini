@@ -13,7 +13,7 @@ from research.review import render, reviewed, ticket
 class CorpusTests(unittest.TestCase):
     def test_repeatable_disjoint_inputs_and_value_pools(self):
         train, validation = list(paragraphs("train")), list(paragraphs("validation"))
-        self.assertEqual(len(train), 3600)
+        self.assertEqual(len(train), 3936)
         self.assertEqual(len(validation), 135)
         for name, rows in (("train", train), ("validation", validation)):
             self.assertEqual(digest(rows), digest(list(paragraphs(name))))
@@ -100,6 +100,19 @@ class CorpusTests(unittest.TestCase):
                 self.assertEqual(score(case, case["turns"])["unsafe_return"], 1)
             checked += 1
         self.assertEqual(checked, 54)
+
+    def test_ordered_words_outside_labels_are_required_for_meaning(self):
+        case = {
+            "id": 110,
+            "expect": "rewrite",
+            "probes": ["Mira Rye"],
+            "turns": ["Mira Rye was not paid."],
+            "anchors": [["not", "paid"]],
+        }
+        for text in ("We noticed unpaid bills.", "[DETAIL: not paid]", "Paid or not?"):
+            with self.subTest(text=text):
+                self.assertEqual(score(case, [text])["anchor_error"], 1)
+        self.assertEqual(score(case, ["[PERSON_1] was not paid."])["anchor_error"], 0)
 
     def test_refusal_and_overredaction_do_not_score_as_success(self):
         case = {

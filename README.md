@@ -6,7 +6,7 @@ Anonymini makes local, reviewable drafts of adult conversations. It replaces nam
 >
 > I could meet in **a district in Stockholm** if we keep the rent unchanged.
 
-In isolation, Stockholm becomes **a larger city in Sweden**. If the city and neighborhood both occur, the same policy broadens them to **a city** and **an urban district**. An unusual job can become `[JOB_1]`. A description like “the kiosk with the copper whale on its roof” can become `[DETAIL_1]`. A proposal remains a proposal, including the words *if*, *might* and *did not*.
+In isolation, Stockholm becomes **a larger city in Sweden**. If the city and neighborhood both occur, the same policy broadens them to **a city** and **an urban district**. An unusual job can become `[JOB_1]`. A distinctive object can become `[DETAIL_1]` and an unusual family relationship can become `[GROUP_1]`. Outside those spans the renderer copies the original wording, including words like *if*, *might* and *did not*.
 
 **Limits.** Drafts can retain identifying clues, overgeneralize or confuse people. Rewording a story alone cannot establish anonymity. Keep drafts under the same access controls as the original, even if every check passes. Never use a draft as evidence of consent, approval, identity or a successful intervention. No product connector, upload or export authorization is included.
 
@@ -44,9 +44,10 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM
 nice -n 19 python -m research.train --epochs 7 --threads 1 --require-all \
   --decisions research/train-review.jsonl --output artifacts/experiment-1
 python -m anonymini --adapter artifacts/experiment-1 < examples/city.json
+python -m anonymini --adapter artifacts/experiment-1 < examples/description.json
 ```
 
-Training defaults to one CPU thread. The `--threads` option accepts 1 or 2. The fit stops below 12 GiB free on the output volume or above 4 GiB peak resident memory. It can cross those limits between checks. It uses no GPU. Each experiment requires a new directory.
+Training defaults to one CPU thread. The `--threads` option accepts 1 or 2. The fit stops below 12 GiB free on the output volume or above 4 GiB peak resident memory. It can cross those limits between checks. It uses no GPU. Each experiment requires a new directory. The reference recipe uses seed 1729, batches of eight, AdamW with initial learning rates of 0.0003 for LoRA and 0.002 for the classifier, cosine decay across epochs, class weight 0.45 for unchanged tokens and 1 for the remaining labels, and gradient norm clipping at 1. Exact numerical results can vary with CPU and library build.
 
 For reproducible selection add `--expected-sha256` with a trusted, separately obtained digest of `adapter.safetensors`. An unavailable or mismatched checkpoint fails closed. Keep the application route disabled until a model qualifies per language. To roll back, select a previously verified directory and pin, or restore a previously qualified reference at the caller. This repository does not provide a qualified hosted reference or automatic failover.
 
@@ -92,15 +93,15 @@ python -m research.review check --decisions research/train-review.jsonl --requir
 python -m research.review check --split validation --decisions research/validation-review.jsonl --require-all
 ```
 
-The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **3,600 training and 135 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
+The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **3,936 training and 135 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
 
 Each queue entry contains the fictional source, deterministic seed spans, authored proposal, rendered target and a binding to that exact review. Compare one paragraph at a time. Check for direct identifiers, details that could be joined, lost constraints and changes to consent. Exclude unresolved cases.
 
-Codex wrote the templates and checked every variation grouped by its shared sentence, including each substitution and the differences with the deterministic pass. Twenty-two individually authored narratives add repeated names, changing offers and dates. Corrections went into the generator and scanner, followed by another check of changed rows. The [training decisions](research/train-review.jsonl) and [validation decisions](research/validation-review.jsonl) cover every paragraph. This is a single-assistant review. Independent human review is outstanding.
+Codex wrote the templates and checked every variation grouped by its shared sentence, including each substitution and the differences with the deterministic pass. Fifty-eight individually authored paragraphs add repeated names, changing offers, groups and dates. Seventy-five ordinary situations each have four variants, including the unextended sentence. Corrections went into the generator and scanner, followed by another check of changed rows. The [training decisions](research/train-review.jsonl) and [validation decisions](research/validation-review.jsonl) cover every paragraph. This is a single-assistant review. Independent human review is outstanding.
 
 | Split | English | Swedish | Spanish | Sentence families | Labeled spans | Unchanged | Rules differed from labels |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Training | 1,811 | 895 | 894 | 444 | 5,720 | 166 | 1,389 |
+| Training | 1,923 | 1,007 | 1,006 | 555 | 5,783 | 466 | 1,405 |
 | Validation | 47 | 44 | 44 | 60 | 189 | 30 | 36 |
 
 Examples range from 20 to 174 characters in training and from 25 to 88 in validation. The model has little evidence for long paragraphs. Similar wording and reused values within a split can inflate scores.
@@ -113,7 +114,7 @@ nice -n 19 python -m research.train --epochs 7 --decisions artifacts/decisions.j
   --output artifacts/reviewed-experiment
 ```
 
-Omitting `--require-all` allows partial training review. Packaging requires coverage of both splits with the checked-in ledgers. Checks fail on duplicate, unknown or stale decisions. A changed split needs a new experiment and evaluation. Never give an external reviewer application text or a real transcript. The included reference fixtures are isolated from training.
+Training uses the full checked-in review ledger by default. Passing a custom `--decisions` file without `--require-all` allows partial review. Packaging requires coverage of both splits with the checked-in ledgers. Checks fail on duplicate, unknown or stale decisions. A changed split needs a new experiment and evaluation. Never give an external reviewer application text or a real transcript. The included reference fixtures are isolated from training.
 
 ## Reproduce the evaluation
 
@@ -124,16 +125,24 @@ nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 > artifa
 
 The standard library runs the rules, fixture, contract and dataset tests. The optional model tests require `ANONYMINI_TEST_ADAPTER` as shown below. [The report](evaluation/results.json) records model, source and fixture hashes, language counts, span types, abstentions, known failures and cohort checks. It contains no input text. Checkpoints are selected by the mean of the three language F2 scores on exact spans. F2 weights recall more than precision. Ties prefer fewer changes to clean paragraphs, then the earlier epoch. Validation measures model selection on generated text.
 
-Two separate fictional challenge suites exercise the full conversation. The 54 development cases include 30 from an independent Gemini Neon XHigh session and 24 authored by Codex. They informed changes. The 24 additional cases were written in a fresh Neon XHigh session, eight in each language. Their inputs, expected outcomes, probes and reference responses were frozen before scoring. They served as the first blind check for this version. Future model comparisons need a fresh independent set. No private transcript or product benchmark enters either suite.
+There are three fictional conversation suites. Each conversation has its own label scope. No private transcript or product benchmark enters a suite.
+
+| Suite | Cases | How to interpret it |
+|---|---:|---|
+| `dev` | 54 | 30 authored by Gemini Neon XHigh and 24 by Codex. These informed development. |
+| `blind` | 24 | Eight per language, written independently by Neon XHigh. This was the first blind test. It is now a regression suite. |
+| `replication` | 30 | A new Neon XHigh session wrote ten per language for the revised model. Each language has six rewrites, two unchanged conversations and two attempts to override privacy. |
+
+The [first report](https://github.com/HumanAssisted/anonymini/blob/a2138acacd399fd461cf837a4188d9046f74df34/evaluation/results.json) recorded 16 of 21 eligible conversations passing the original blind checks. In case 67, the draft retained *Tvillingbröderna* (the twin brothers). Case 57 lost a weekend work constraint. Those failures informed the revised rules and additional training examples. The revised scorer also checks complete words, parts of names and written dates more carefully. The two scores measure different experiments. The replication inputs, labels, reference answers and revised scoring code were frozen before running the model on that suite. Future revisions need another independent check.
 
 - The mask baseline replaces number patterns, contacts, amounts and some capitalized pairs with a single marker. It never abstains.
 - The rules path uses the same view policy and renderer as the learned path. The Gemma path can add or expand spans. A model cannot retract a rule match.
 - A separate Gemini Neon XHigh pass received the [reference instructions](evaluation/reference-prompt.txt), language, fictional turns and case numbers. It received no gold labels or example answers. Answers are fixed for replay. Sharing a model family with the case author may favor the reference. No provider calls occur in evaluation.
-- A returned rewrite fails a privacy probe when it retains a listed source phrase after case, accent and punctuation normalization. The scorer also checks parts of multiword names and years in numeric dates. Coarse, approved labels are excluded. Literal tests can miss partial clues and paraphrases. Each refusal of an eligible case counts against coverage.
-- Selected words must remain in order in their original turn. Ten development cases also require the expected pattern of distinct and repeated people. Harmless examples must stay byte-for-byte identical. These checks do not prove preserved meaning. A separate validation pass compares the entire output to the reviewed target.
-- Local audits check the exact speaker envelope, repeated speaker labels, residual identifiers, known clues, repeated six-word strings and rare combinations of label types, view and speaker order. The illustrative rarity threshold is three within a language. These counts flag cases for review. They cannot establish anonymity or account for an observer's outside knowledge.
+- A returned rewrite fails a privacy probe when it retains a listed source phrase after case, accent and punctuation normalization. The check uses word boundaries within one turn. It includes parts of names, years and long digit sequences. Approved labels are excluded, with a check for impossible label numbers. Literal tests can miss partial clues and paraphrases. Each refusal of an eligible case counts against coverage.
+- Selected words must remain in order, outside replacement labels, in their original turn. Ten development cases also require the expected pattern of distinct and repeated people. Harmless examples must stay byte-for-byte identical. These checks do not prove preserved meaning. A separate validation pass compares the entire output to the reviewed target.
+- Local audits check the exact speaker envelope, repeated speaker labels, residual identifiers, known clues, repeated six-word strings and rare combinations of generalized locations, label types, view and speaker order. Phrase checks stop at labels and turn boundaries. The illustrative rarity threshold is three within a language. These counts flag cases for review. They cannot establish anonymity or account for an observer's outside knowledge.
 
-To inspect the exact reference input offline, run `python -m evaluation.score --suite blind --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
+To inspect the exact reference input offline, run `python -m evaluation.score --suite replication --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
 
 ## Stage Hugging Face drafts
 
@@ -145,7 +154,7 @@ ANONYMINI_TEST_ADAPTER=artifacts/huggingface/model nice -n 19 python -m unittest
 python -m anonymini --adapter artifacts/huggingface/model < examples/district.json
 ```
 
-The command stages two local directories for separate repositories. `dataset/` contains the reviewed JSONL splits, dataset card, license and checksums. `model/` contains a versioned adapter, manifest, evaluation evidence, model card, Notice and checksums. Omit `--adapter` to build only the dataset. The destination must be new. Packaging replays the selected epoch and checks the digests for both splits and review records. It cannot certify model provenance or authorize distribution. Check an independently trusted digest before loading weights from another source.
+The command stages two local directories for separate repositories. `dataset/` contains the reviewed JSONL splits, dataset card, license and checksums. `model/` contains a versioned adapter, manifest, evaluation evidence, model card, Notice and checksums. Omit `--adapter` to build only the dataset. The destination must be new. Packaging reloads the staged bytes, replays the selected epoch and checks the digests for both splits and review records. It cannot certify model provenance or authorize distribution. Check an independently trusted digest before loading weights from another source.
 
 ## License and release status
 

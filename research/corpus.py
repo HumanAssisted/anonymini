@@ -11,8 +11,11 @@ from anonymini.schema import LANGUAGES, Span, checked
 from .context import EXTRA, NARRATIVES
 from .frames import TRAIN, VALIDATION
 from .lexicon import COMMON, DISTINCTIVE, EXTRA_VALUES, LOCAL
+from .ordinary import CONTRASTS, FOLLOWUPS, ORDINARY
 
-EDITION = "fiction-v4"
+# Keep IDs and corresponding approvals stable for unchanged fictional rows.
+ID_NAMESPACE = "fiction-v4"
+EDITION = "fiction-v5"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -66,7 +69,7 @@ def paragraphs(split: str):
                     continue
                 seen.add(text)
                 yield {
-                    "id": digest([EDITION, language, text])[:24],
+                    "id": digest([ID_NAMESPACE, language, text])[:24],
                     "family": family,
                     "language": language,
                     "text": text,
@@ -75,7 +78,22 @@ def paragraphs(split: str):
 
     if split == "train":
         for language in LANGUAGES:
-            for frame in NARRATIVES[language].strip().splitlines():
+            for premise in ORDINARY[language].strip().splitlines():
+                for ending in FOLLOWUPS[language]:
+                    text = premise + ending
+                    if text in seen:
+                        raise ValueError("duplicate ordinary text")
+                    seen.add(text)
+                    yield {
+                        "id": digest([ID_NAMESPACE, language, text])[:24],
+                        "family": digest([language, premise])[:16],
+                        "language": language,
+                        "text": text,
+                        "spans": [],
+                    }
+            for frame in (
+                NARRATIVES[language].strip() + "\n" + CONTRASTS[language].strip()
+            ).splitlines():
                 text = ""
                 spans = []
                 for literal, kind, original, _ in Formatter().parse(frame):
@@ -87,7 +105,7 @@ def paragraphs(split: str):
                     raise ValueError("duplicate narrative")
                 seen.add(text)
                 yield {
-                    "id": digest([EDITION, language, text])[:24],
+                    "id": digest([ID_NAMESPACE, language, text])[:24],
                     "family": digest([language, frame])[:16],
                     "language": language,
                     "text": text,

@@ -17,7 +17,7 @@ from anonymini.model import LABELS, Tagger, checksum, decode_labels, encode_labe
 from anonymini.schema import clean
 
 from .corpus import SEED, annotations, digest
-from .review import VALIDATION_REVIEW, reviewed
+from .review import TRAIN_REVIEW, VALIDATION_REVIEW, reviewed
 
 BATCH = 8
 EPOCHS = 7
@@ -98,7 +98,9 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
         json.dumps({"device": "cpu", "threads": torch.get_num_threads(), **budget(volume)}),
         flush=True,
     )
-    review_sha = checksum(decisions) if decisions is not None else None
+    if decisions is None:
+        decisions, require_all = TRAIN_REVIEW, True
+    review_sha = checksum(decisions)
     val_review_sha = checksum(VALIDATION_REVIEW)
     train_rows, train_id = prepare("train", decisions, require_all)
     val_rows, val_id = prepare("validation")
@@ -118,8 +120,10 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
     adapter = [v for k, v in params.items() if k.startswith("encoder.")]
     head = [v for k, v in params.items() if not k.startswith("encoder.")]
     opt = torch.optim.AdamW([{"params": adapter, "lr": 0.0003}, {"params": head, "lr": 0.002}])
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
     weights = torch.ones(len(LABELS))
-    weights[0] = 0.32
+    # More weight on ordinary text keeps proposals and conditions readable.
+    weights[0] = 0.45
     criterion = nn.CrossEntropyLoss(weight=weights)
     best_score = (-1, -1)
     history = []
@@ -141,6 +145,7 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
             nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
             opt.step()
             loss_sum += loss.item()
+        schedule.step()
         result = validate(model, val_rows)
         history.append(dict(epoch=epoch, loss=round(loss_sum / len(chunks), 5), **result))
         print(
@@ -166,9 +171,7 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
     if validate(model, val_rows)["macro_f2"] != best_score[0]:
         raise ValueError("validation replay failed")
     budget(volume)
-    if checksum(VALIDATION_REVIEW) != val_review_sha or (
-        decisions is not None and checksum(decisions) != review_sha
-    ):
+    if checksum(VALIDATION_REVIEW) != val_review_sha or checksum(decisions) != review_sha:
         raise ValueError("review changed during fit")
     model.save(
         output,

@@ -5,8 +5,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from anonymini.model import LABELS, checksum, decode_labels, load
-from anonymini.schema import KINDS, strict_json
+from anonymini.model import LABELS, checksum, decode_labels, load_with_manifest
+from anonymini.schema import KINDS
 from research.corpus import annotations
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
@@ -36,8 +36,8 @@ def span_breakdown(model, rows):
 
 
 def report(directory):
-    meta = strict_json((directory / "adapter.json").read_bytes())
-    return replay(load(directory), meta)
+    instance, meta = load_with_manifest(directory)
+    return replay(instance, meta)
 
 
 def replay(model, meta):
@@ -85,6 +85,7 @@ def replay(model, meta):
         "validation_drafts": transformations(validation, model),
         "dev": evaluate(model, suite="dev"),
         "blind": evaluate(model, suite="blind"),
+        "replication": evaluate(model, suite="replication"),
     }
 
 

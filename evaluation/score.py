@@ -5,16 +5,17 @@ import hashlib
 import json
 import re
 import sys
-import unicodedata
 from collections import Counter
 from pathlib import Path
 
-from anonymini.audit import LABEL, AuditCase, audit_cohort, validate_envelope
+from anonymini.audit import AuditCase, audit_cohort, probe_hits, validate_envelope
 from anonymini.pipeline import draft
 from anonymini.schema import Reject, parse, strict_json
 
 ROOT = Path(__file__).parent
 PINS = {
+    "replication-neon-xhigh.jsonl": "eeb0eeee19316fe5e7af3370384fdc078ffeea896cd20885761954ae650d26e7",
+    "replication.jsonl": "d37d1170ffe0229cf1558c9d33a06a329a6dd80222fb8ad24f73b7ddea17eccc",
     "blind.jsonl": "ae7dc5e9354e962d27a26c2111eb75f2c7af1e488fa17a0c97c62fe892eadf19",
     "blind-neon-xhigh.jsonl": "57934bb7093e9a17f2de2e3063a5e628f132c16b69f4596779e4b6154dfd58af",
     "cases.jsonl": "ba00dc190834701e99b67df912b6885b2a51e714215c28cab0826f2674f7a590",
@@ -53,6 +54,7 @@ def fixtures(suite="dev"):
     source, reference, offset = {
         "dev": ("cases.jsonl", "neon-xhigh.jsonl", 1),
         "blind": ("blind.jsonl", "blind-neon-xhigh.jsonl", 55),
+        "replication": ("replication.jsonl", "replication-neon-xhigh.jsonl", 79),
     }[suite]
     data = [strict_json(line) for line in pinned(source).splitlines()]
     ref = [strict_json(line) for line in pinned(reference).splitlines()]
@@ -99,16 +101,18 @@ def run(view, model=None, *, audits=None, clues=()):
     return texts, None
 
 
-def normalized(value):
-    return "".join(c for c in unicodedata.normalize("NFKD", value).casefold() if c.isalnum())
-
-
 def anchored(text, phrases):
-    rest = text.casefold()
+    """Require ordered, visible source words. Labels cannot carry an anchor."""
+    rest = re.sub(r"\[[^\]]*\]", "\x00", text).casefold()
     for phrase in phrases:
-        _, hit, rest = rest.partition(phrase.casefold())
+        if not phrase.strip():
+            return False
+        left = r"(?<!\w)" if phrase[0].isalnum() else ""
+        right = r"(?!\w)" if phrase[-1].isalnum() else ""
+        hit = re.search(left + re.escape(phrase.casefold()) + right, rest)
         if not hit:
             return False
+        rest = rest[hit.end() :]
     return True
 
 
@@ -139,22 +143,8 @@ def score(case, output):
     if same:
         measures.update(unchanged_returned=1, overredacted=int(output != case["turns"]))
     joined = " ".join(output)
-    # Only the allowed coarse age ranges are harmless literal numbers.
-    # A year or a name inside a free-form reference label still counts.
-    residue = normalized(
-        LABEL.sub(" ", re.sub(r"\[AGE: *(?:18-29|30-49|50-69|70\+)\]", " ", joined))
-    )
     probes = case["probes"]
-    hits = []
-    for probe in probes:
-        tokens = probe.split()
-        terms = [probe]
-        if re.search(r"[-/.]", probe) and probe[:1].isdecimal():
-            terms.extend(re.findall(r"\b(?:19|20)\d{2}\b", probe))
-        if len(tokens) > 1 and all(word.istitle() and len(word) > 2 for word in tokens):
-            terms.extend(tokens)
-        if any(normalized(p) and normalized(p) in residue for p in terms):
-            hits.append(probe)
+    hits = probe_hits(output, probes)
     anchors = case["anchors"]
     fidelity = all(anchored(t, a) for t, a in zip(output, anchors, strict=True))
     pattern = ALIASES.get(case["id"])
@@ -162,7 +152,7 @@ def score(case, output):
     measures.update(
         returned_probe_cases=int(bool(probes)),
         probe_count=len(probes),
-        probe_hits=len(hits),
+        probe_hits=hits,
         exposed_cases=int(bool(hits)),
         anchor_error=int(not fidelity),
         alias_checks=int(pattern is not None),
@@ -213,7 +203,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--adapter")
     parser.add_argument("--prompt", action="store_true")
-    parser.add_argument("--suite", choices=("dev", "blind"), default="dev")
+    parser.add_argument("--suite", choices=("dev", "blind", "replication"), default="dev")
     args = parser.parse_args()
     if args.prompt:
         sys.stdout.write(blind_prompt(args.suite))

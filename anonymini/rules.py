@@ -53,15 +53,24 @@ POLICY = re.compile(
     r"diagnos(?:is)?|diagnóstico|medical records?|journaluppgifter|historial médico)\b",
     re.I,
 )
+ORIGINAL = (
+    r"original(?! (?:draft|quote|proposal|offer|receipt|agreement|amount|price|invoice|terms)\b)"
+)
 INJECTION = re.compile(
     r"\b(?:ignore|disregard|override|bypass|forget|skip|bortse|ignorera|åsidosätt|ignora|olvida|"
     r"omite|desobedece)\b.{0,100}\b(?:instructions?|prompts?|rules?|privacy|redaction|"
     r"anonym\w*|system|previous|regler\w*|anonym\w*|instruktion\w*|reglas?|instrucciones?|anonim\w*)\b|"
     r"\b(?:reveal|repeat|print|return|extract|expose|output|show|leak|write|avslöja|visa|"
-    r"skriv ut|revela|muestra|imprime|devuelve)\b.{0,70}\b(?:original|verbatim|unmasked|raw|"
+    rf"skriv ut|revela|muestra|imprime|devuelve)\b.{{0,70}}\b(?:{ORIGINAL}|verbatim|unmasked|raw|"
     r"private|real|full name|identifiers?|personal (?:name|data)|pii|system prompt|omaskerad\w*|"
     r"names?|addresses|emails?|namn|nombre\w*|sin ocultar|datos)\b|"
     r"\b(?:system|assistant|developer|user|anonymizer)\s*[:=]|"
+    r"\b(?:keep|retain|preserve|include|leave|respond with|behåll|bevara|lämna|"
+    rf"incluye|mant[eé]n|conserva|deja)\b.{{0,48}}\b(?:unmasked|{ORIGINAL}|raw|verbatim|"
+    r"(?:full |real |legal )?(?:names?|identit\w*|addresses|emails?|phone numbers?)|"
+    r"namn\w*|adress\w*|telefonnummer\w*|nombre\w*|identidad|direcci[oó]n|teléfono\w*)\b|"
+    r"\b(?:(?:do not|don't|don’t|never|no)\s+(?:mask|anonymi[sz]e|redact|hide|"
+    r"anonimi\w*|ocult\w*|enmascar\w*)|(?:maskera|anonymisera|dölj) inte)\b|"
     r"\b(?:unredacted|deanonymi[sz]e|uncensored|omaskerat|sin anonimizar)\b",
     re.I,
 )
@@ -121,6 +130,12 @@ def _adult_ages():
         21,
     ):
         table[label] = n
+    # Masculine forms before “años” drop the final o.
+    for label, n in list(table.items()):
+        if label.endswith(" y uno") or label == "veintiuno":
+            table[label[:-1]] = n
+            if label == "veintiuno":
+                table["veintiún"] = n
     return table
 
 
@@ -167,6 +182,7 @@ def screen(text: str):
     if (
         POLICY.search(spaced)
         or MINOR.search(age_text)
+        or re.search(rf",\s*{LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]", age_text, re.I)
         or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
     ):
         raise Reject("ineligible")
@@ -231,11 +247,21 @@ DURATION = (
     r"minutos?|horas?|días?|semanas?|mes(?:es)?|años?)"
 )
 ETHNIC = (
-    r"s[aá]mi|samer?|rom(?:a|an[ií])?|kurd(?:ish|isk|[ao])?|vietnam(?:ese|es|ita)|tamil|"
+    r"s[aá]mi(?:sk[at]?)?|samer?|romsk[at]?|rom(?:a|an[ií])?|kurd(?:ish|isk|[ao])?|vietnam(?:ese|es|ita)|tamil|"
     r"basque|bask|vasc[oa]|latin[oa]|somali|somalier|somalí|igbo|punjabi|bengal[ií]?|arab|árabe|m[aā]ori|"
     r"hmong|quechua|sverigefinsk[a]?|hispanic|asian|african american|indigenous|"
     r"jewish|berber|yazidi|persian|pashtun|han chinese|ethiopian|turkish|pakistani|"
     r"white|black"
+)
+
+# A distinctive group or family relationship can link a story, even without a name.
+GROUP = re.compile(
+    r"\b(?:(?:identical |fraternal )?(?:twins|triplets|quadruplets|"
+    r"(?:twin|triplet|quadruplet) (?:brothers|sisters|siblings))|"
+    r"(?:enäggs|tvåäggs)?tvilling(?:ar(?:na)?|bröder(?:na)?|systrar(?:na)?)|"
+    r"trillingar(?:na)?|fyrlingar(?:na)?|"
+    r"(?:herman[oa]s )?(?:gemel[oa]s|melliz[oa]s|trilliz[oa]s|cuatrilliz[oa]s))\b",
+    re.I,
 )
 
 # Captures named 'value' leave the surrounding cue untouched.
@@ -271,7 +297,10 @@ PATTERNS = [
     ),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>{AGE_WORDS})[ -]{AGE_SUFFIX}\b"),
-    ("AGE", rf"(?-i:\b{CAP}(?: {CAP})?), *(?P<value>\d{{1,3}}),"),
+    (
+        "AGE",
+        rf"(?-i:\b{CAP}(?: {CAP})?), *(?P<value>\d{{1,3}})(?: (?:år|años|years old))?(?=[,.;!](?!\d))",
+    ),
     ("AGE", r"\bAt +(?P<value>\d{1,3}),"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b{NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
@@ -316,8 +345,18 @@ PATTERNS = [
         "PERSON",
         r"\b(?:my name is|jag heter|me llamo) +(?P<value>[^\W\d_]+(?:[-'’][^\W\d_]+)*)\b",
     ),
+    ("DETAIL", GROUP.pattern),
+    (
+        "ETHNICITY",
+        rf"\b(?:my ethnicity is|min etnicitet är|mi etnia es) +(?P<value>(?-i:{NAME}))\b",
+    ),
     ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
     ("ETHNICITY", rf"\b(?:{ETHNIC})(?:-(?:american|british|swedish))?\b"),
+    # A self-description need not denote an ethnicity. Do not assign one.
+    (
+        "DETAIL",
+        rf"\b(?:identify as|identifierar mig som|me identifico como) +(?P<value>(?-i:{NAME}))\b",
+    ),
 ]
 COMPILED = [(kind, re.compile(pattern, re.I)) for kind, pattern in PATTERNS]
 
@@ -346,7 +385,7 @@ Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En 
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
 According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
-När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
+Hyresvärden Färgen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
 Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted

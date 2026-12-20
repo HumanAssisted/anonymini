@@ -27,6 +27,10 @@ def main() -> int:
         if args.adapter is not None:
             if not args.adapter.strip():
                 raise Reject("incompatible_adapter")
+            # Avoid even loading the base for an already ineligible request.
+            from .rules import screen_view
+
+            screen_view(view)
             from .model import load
 
             detector = load(args.adapter, expected_sha256=args.expected_sha256)

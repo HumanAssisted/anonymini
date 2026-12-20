@@ -78,3 +78,45 @@ class LocalGemmaTests(unittest.TestCase):
         for pin in ("", "a" * 64, "garbage"):
             with self.subTest(pin=pin), self.assertRaisesRegex(Reject, "incompatible_adapter"):
                 load(ADAPTER, expected_sha256=pin)
+
+    def test_pack_checks_bytes_after_reencoding_before_replay(self):
+        from unittest.mock import patch
+
+        from anonymini.model import load_with_manifest
+        from research.pack import model
+
+        adapter = Path(ADAPTER)
+        ids = {k: self.meta["experiment"][k + "_sha256"] for k in ("train", "validation")}
+        original = self.model.save
+
+        def simulate_corruption(root, data):
+            original(root, data)
+            (root / "adapter.safetensors").write_bytes(b"truncated")
+
+        def use_loaded_original(root, **kwargs):
+            return (
+                (self.model, self.meta) if root == adapter else load_with_manifest(root, **kwargs)
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(self.model, "save", side_effect=simulate_corruption),
+            patch("anonymini.model.load_with_manifest", side_effect=use_loaded_original),
+            patch("evaluation.report.replay") as replay,
+        ):
+            with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                model(Path(tmp) / "model", adapter, ids)
+            replay.assert_not_called()
+
+    def test_cpu_wheel_suffix_keeps_release_pins(self):
+        from unittest.mock import patch
+
+        from anonymini.model import runtime
+
+        def versions(name):
+            return "2.15.0+cpu" if name == "torch" else self.meta["runtime"][name]
+
+        with patch("importlib.metadata.version", side_effect=versions):
+            self.assertEqual(runtime(), self.meta["runtime"])
+        with patch("importlib.metadata.version", return_value="2.16.0+cpu"):
+            self.assertNotEqual(runtime(), self.meta["runtime"])

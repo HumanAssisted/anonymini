@@ -9,7 +9,7 @@ from .schema import LANGUAGES, Reject, View
 
 LABEL = re.compile(
     r"\[(?:ADULT|AGE_(?:18-29|30-49|50-69|70\+)|"
-    r"(?:PERSON|CONTACT|MONEY|ACCOUNT|ETHNICITY|ORG|ADDRESS|ID|PLACE|JOB|EVENT|DETAIL|"
+    r"(?:PERSON|GROUP|CONTACT|MONEY|ACCOUNT|ETHNICITY|ORG|ADDRESS|ID|PLACE|JOB|EVENT|DETAIL|"
     r"DATE_(?:JAN_APR|MAY_AUG|SEP_DEC|TIME|DAY|YEAR|ORDER)|"
     r"DURATION_(?:MINUTES|HOURS|DAYS|WEEKS|MONTHS|YEARS|INTERVAL))_[1-9]\d*)\]"
 )
@@ -17,6 +17,28 @@ IDENTIFIER = re.compile(
     r"\d|@|://|www\.|[$€£¥₹]|(?:\b(?:at|arroba|snabel-a)\b.{0,40}\b(?:dot|punto|punkt)\b)",
     re.IGNORECASE,
 )
+
+
+# Broad locations remain visible even without a bracketed tag. Keep them in
+# the rarity profile and omit their stock wording from the phrase comparison.
+GEOGRAPHY = re.compile(
+    r"\b(?:(?:a larger city in|a district in|en större stad i|en stadsdel i|"
+    r"una ciudad grande de(?:l)?|un barrio de) (?:the (?:US|UK)|USA|Estados Unidos|"
+    r"New York|Nueva York|Reino Unido|[A-ZÀ-Þ][a-zà-ÿ]+)|a city|an urban district|"
+    r"en stad|en stadsdel|una ciudad|un barrio urbano)\b"
+)
+
+
+def shared_features(texts):
+    """Never splice words across speakers, replacements, or distinct turns."""
+    phrases = set()
+    locations = set()
+    for text in texts:
+        locations.update(m.group().casefold() for m in GEOGRAPHY.finditer(text))
+        for part in LABEL.sub("\x00", GEOGRAPHY.sub("\x00", text)).split("\x00"):
+            words = re.findall(r"[^\W\d_]+", part.casefold())
+            phrases.update(tuple(words[i : i + 6]) for i in range(len(words) - 5))
+    return phrases, tuple(sorted(locations))
 
 
 def validate_envelope(view, result):
@@ -47,8 +69,69 @@ def validate_envelope(view, result):
     return texts
 
 
-def fold(value):
-    return "".join(c for c in unicodedata.normalize("NFKD", value).casefold() if c.isalnum())
+PARTICLES = {"da", "de", "del", "der", "di", "dos", "la", "las", "los", "van", "von"}
+COARSE_AGE = re.compile(r"\[AGE: *(?:18-29|30-49|50-69|70\+)\]")
+
+
+def _tokens(value):
+    # Preserve outer word boundaries. Combining marks do not split an accented name.
+    plain = "".join(
+        c
+        for c in unicodedata.normalize("NFKD", value).casefold()
+        if unicodedata.category(c) != "Mn"
+    )
+    return re.findall(r"[^\W\d_]+|\d+", plain)
+
+
+def _probe_terms(clue):
+    terms = [clue]
+    terms.extend(re.findall(r"\b(?:19|20)\d{2}\b", clue))
+    parts = clue.split()
+    if len(parts) > 1 and all(
+        p.casefold() in PARTICLES or p[0].isupper() and re.fullmatch(r"[^\W\d_][-'.’\w]*", p)
+        for p in parts
+    ):
+        terms.extend(p for p in parts if len(p) > 1 and p.casefold() not in PARTICLES)
+    # Catch an amount that loses its currency, or a surviving numeric account fragment.
+    terms.extend(re.findall(r"(?<!\d)\d{3,}(?!\d)", clue))
+    return {"".join(_tokens(term)) for term in terms} - {""}
+
+
+def probe_hits(texts, clues):
+    """Count literal clues, including selected fragments, at most once each.
+
+    A clue can be respaced or punctuated, but must start and end on token
+    boundaries in one turn. Never join partial strings across placeholders.
+    Do not trust arbitrary bracketed output from a comparison model.
+    """
+    terms = [_probe_terms(clue) for clue in clues]
+    wanted = set().union(*terms)
+    if not wanted:
+        return 0
+    max_length = max(map(len, wanted))
+    hits = set()
+    label_count = sum(len(LABEL.findall(t)) for t in texts)
+
+    def replace_label(m):
+        suffix = re.search(r"_(\d+)\]$", m.group())
+        # An impossible ordinal can itself encode the literal being tested.
+        if suffix and (len(suffix[1]) > 6 or int(suffix[1]) > label_count):
+            return m.group()
+        return "\x00"
+
+    for text in texts:
+        plain = LABEL.sub(replace_label, COARSE_AGE.sub("\x00", text))
+        for part in plain.split("\x00"):
+            tokens = _tokens(part)
+            for start in range(len(tokens)):
+                candidate = ""
+                for end in range(start, len(tokens)):
+                    candidate += tokens[end]
+                    if len(candidate) > max_length:
+                        break
+                    if candidate in wanted:
+                        hits.add(candidate)
+    return sum(bool(hits & group) for group in terms)
 
 
 def residual(texts):
@@ -94,17 +177,12 @@ def audit_cohort(cases, minimum=3):
         speaker_labels.update(labels)
         counts["residual"] += int(residual(texts))
         joined = " ".join(texts)
-        plain = fold(LABEL.sub(" ", joined))
-        counts["recognition"] += int(any(fold(c) and fold(c) in plain for c in case.clues))
-        without_places = re.sub(
-            r"\ba larger city in the (?:uk|us)\b", " ", joined, flags=re.IGNORECASE
-        )
-        words = re.findall(r"[^\W\d_]+", LABEL.sub(" ", without_places).casefold())
-        phrases = {tuple(words[i : i + 6]) for i in range(len(words) - 5)}
+        counts["recognition"] += int(probe_hits(texts, case.clues) > 0)
+        phrases, locations = shared_features(texts)
         features.update(phrases)
         kinds = tuple(sorted({re.sub(r"_\d+\]$", "]", t) for t in LABEL.findall(joined)}))
         sequence = tuple(t.speaker == case.view.turns[0].speaker for t in case.view.turns)
-        profile = (lang, case.view.view, sequence, kinds)
+        profile = (lang, case.view.view, sequence, kinds, locations)
         profiles[profile] += 1
         records.append((lang, phrases, profile, labels))
     for lang, phrases, profile, labels in records:

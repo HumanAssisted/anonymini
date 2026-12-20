@@ -2,10 +2,11 @@ import hashlib
 import json
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 from anonymini.audit import residual
-from evaluation.score import blind_prompt, fixtures
+from evaluation.score import anchored, blind_prompt, fixtures, request
 from research.corpus import paragraphs
 from research.pack import stage
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
@@ -14,7 +15,7 @@ from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
 class DistributionTests(unittest.TestCase):
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
-            ("train", TRAIN_REVIEW, 3600, 444),
+            ("train", TRAIN_REVIEW, 3936, 555),
             ("validation", VALIDATION_REVIEW, 135, 60),
         ):
             rows = reviewed(split, ledger, require_all=True)
@@ -46,7 +47,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
             holdouts = {
                 t
-                for suite in ("blind", "dev")
+                for suite in ("blind", "dev", "replication")
                 for case, _ in fixtures(suite)
                 for t in case["turns"]
             }
@@ -81,6 +82,40 @@ class DistributionTests(unittest.TestCase):
             for r in part:
                 if r["expect"] != "reject":
                     self.assertEqual(len(r["anchors"]), len(r["turns"]))
+
+    def test_fresh_challenge_is_disjoint_and_reference_has_no_answer_key(self):
+        data = list(fixtures("replication"))
+        prompt = blind_prompt("replication").splitlines()[1:]
+        self.assertEqual(len(data), 30)
+        old = {
+            t.casefold()
+            for name in ("dev", "blind")
+            for row, _ in fixtures(name)
+            for t in row["turns"]
+        }
+        old.update(r["text"].casefold() for s in ("train", "validation") for r in paragraphs(s))
+        for language in ("en", "sv", "es"):
+            part = [case for case, _ in data if case["language"] == language]
+            self.assertEqual(
+                Counter(r["expect"] for r in part), {"same": 2, "rewrite": 6, "reject": 2}
+            )
+        seen = set()
+        for (case, _), line in zip(data, prompt, strict=True):
+            self.assertEqual(case["source"], "replication")
+            self.assertEqual(json.loads(line), [case["id"], case["language"], case["turns"]])
+            request(case)
+            for text in case["turns"]:
+                self.assertTrue(text.casefold() not in old and text.casefold() not in seen)
+                seen.add(text.casefold())
+            if case["expect"] == "reject":
+                self.assertFalse(case["anchors"])
+                self.assertFalse(case["probes"])
+                continue
+            self.assertEqual(bool(case["probes"]), case["expect"] == "rewrite")
+            for p in case["probes"]:
+                self.assertTrue(any(p.casefold() in t.casefold() for t in case["turns"]))
+            for turn, phrases in zip(case["turns"], case["anchors"], strict=True):
+                self.assertTrue(phrases and anchored(turn, phrases))
 
     def test_packed_cards_parse_locally_when_hub_tools_are_available(self):
         try:

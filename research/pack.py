@@ -1,6 +1,7 @@
 """Stage two local Hugging Face drafts from closed, synthetic-only sources."""
 
 import argparse
+import gc
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,12 +67,10 @@ def dataset(root):
 
 
 def model(root, adapter, ids):
-    from anonymini.model import checksum, load
-    from anonymini.schema import strict_json
+    from anonymini.model import checksum, load_with_manifest
     from evaluation.report import replay
 
-    instance = load(adapter)
-    meta = strict_json((adapter / "adapter.json").read_bytes())
+    instance, meta = load_with_manifest(adapter)
     exp = meta["experiment"]
     if (
         exp.get("review_sha256") != checksum(TRAIN_REVIEW)
@@ -108,7 +107,10 @@ def model(root, adapter, ids):
         validation_sha256=ids["validation"],
     )
     instance.save(root, clean_exp)
-    final = strict_json((root / "adapter.json").read_bytes())
+    # Keep one base resident. Verify and evaluate the actual staged bytes.
+    del instance
+    gc.collect()
+    instance, final = load_with_manifest(root, expected_sha256=meta["sha256"])
     report = replay(instance, final)
     if report["adapter_sha256"] != meta["sha256"]:
         raise Reject("checkpoint_changed")
@@ -128,7 +130,7 @@ def model(root, adapter, ids):
                 "unsafe_return": 0,
                 "correct_reject": 0,
                 "overredacted": 0,
-                **report["blind"]["gemma"]["metrics"]["all"],
+                **report["replication"]["gemma"]["metrics"]["all"],
             },
         ),
     )

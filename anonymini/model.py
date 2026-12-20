@@ -62,10 +62,13 @@ def base_path() -> Path:
 
 
 def runtime():
-    return {
+    versions = {
         name: importlib.metadata.version(name)
         for name in ("torch", "transformers", "safetensors", "peft", "tokenizers")
     }
+    # CPU wheels may add a local build suffix on Linux.
+    versions["torch"] = versions["torch"].removesuffix("+cpu")
+    return versions
 
 
 def words(text):
@@ -203,11 +206,18 @@ class Tagger(nn.Module):
             "experiment": experiment,
             "parameters": sum(t.numel() for t in state.values()),
         }
-        (directory / "adapter.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (directory / "adapter.json").write_text(
+            json.dumps(manifest, indent=2, allow_nan=False) + "\n"
+        )
 
 
 def load(directory, *, expected_sha256=None):
     """Only a verified, complete set of trainable tensors can become a detector."""
+    return load_with_manifest(directory, expected_sha256=expected_sha256)[0]
+
+
+def load_with_manifest(directory, *, expected_sha256=None):
+    """Return the same bounded manifest used to verify the actual weights."""
     root = Path(directory)
     from safetensors import SafetensorError
 
@@ -264,4 +274,4 @@ def _load(root, expected_sha256):
             if value.shape != p.shape or value.dtype != p.dtype or not torch.isfinite(value).all():
                 raise Reject("incompatible_adapter")
             p.copy_(value)
-    return model.eval()
+    return model.eval(), meta

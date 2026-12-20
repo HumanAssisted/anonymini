@@ -25,7 +25,7 @@ Local draft for training a small model to flag identifying spans in adult disput
 
 ## Source and review
 
-The project authors used OpenAI Codex to write original templates, phrases, span boundaries and hard negatives. A deterministic generator fills the slots and adds individually authored narratives. A separate rule-based scanner supplies the first pass. No application connection, user text, private messages, identity documents, signing material, minors, protected evaluations, scraped text or hosted model output is needed to regenerate the training rows. Real place names and common names can coincide with people or events by chance. Example domains and phone numbers are fictional.
+The project authors used OpenAI Codex to write original templates, phrases, span boundaries and hard negatives. Codex supplied and reviewed the labels. No external teacher completions enter training. A deterministic generator fills the slots and adds individually authored narratives. A separate rule-based scanner supplies the first pass. No application connection, user text, private messages, identity documents, signing material, minors, protected evaluations, scraped text or hosted model output is needed to regenerate the training rows. Real place names and common names can coincide with people or events by chance. Example domains and phone numbers are fictional.
 
 Codex reviewed all {{reviewed}} paragraphs in the two splits, grouped by common wording with each set of substitutions visible. The scanner differed from the final labels on {{disagreements}} paragraphs. Corrections were made in the source templates or the scanner before recording the accepted checksums. The same assistant wrote and reviewed the data. No independent human approval is implied. A separate evaluation used Gemini Neon XHigh. Its conversations and answers are excluded from these splits.
 
@@ -33,7 +33,7 @@ Codex reviewed all {{reviewed}} paragraphs in the two splits, grouped by common 
 
 Each line is a JSON object. `text` is one fictional paragraph. `target` is its controlled rewrite. `spans` are the authored labels used by the trainer and `seed_spans` are the noisier first pass. Offsets are half-open Unicode code point ranges in the original string. `language` is the declared language. `source` names the generator edition. `id` and `family` are reproducible identifiers for synthetic review and split tests only. `review` records the review level. Training consumes just the source text and the authored span labels.
 
-Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety.
+Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety.
 
 ## Reproduce and inspect
 

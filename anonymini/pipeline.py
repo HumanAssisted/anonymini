@@ -10,6 +10,7 @@ from .rules import (
     CITY,
     COUNTRIES,
     DISTRICT,
+    GROUP,
     MONTHS,
     NON_NAMES,
     PROPER,
@@ -35,6 +36,7 @@ RESIDUAL = re.compile(
     r"[@\d$€£¥₹]|https?://|www\.|"
     r"\b(?:routing number|sort code)\b|"
     r"\b(?:only one|sole surviving|one of a kind|känd i|conocid[oa] en|the only(?! (?:way|thing|person|reason|time|day|option|change|offer|one)\b)|"
+    r"one and only|the only person who (?:still|ever)|"
     r"den enda|el único|la única)\b",
     re.I,
 )
@@ -83,7 +85,7 @@ def refine(text, s):
         b -= 2
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
-            if clean(part.group().strip()) not in PREFIXES:
+            if clean(part.group().strip().rstrip(".")) not in PREFIXES:
                 break
             a = s.start + part.end()
     if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT"}:
@@ -96,7 +98,49 @@ def refine(text, s):
         return None
     if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
         return None
-    if s.kind == "DATE" and clean(value) in {
+    if s.kind in {"JOB", "DETAIL", "EVENT"} and clean(value) in {
+        "aged",
+        "age",
+        "edad",
+        "ålder",
+        "years old",
+        "år",
+        "años",
+    }:
+        return None
+    if s.kind in {"DATE", "DURATION", "DETAIL", "EVENT"} and clean(value) in {
+        "another",
+        "more",
+        "additional",
+        "more time",
+        "next week",
+        "next month",
+        "weekday",
+        "weekend",
+        "weekdays",
+        "weekends",
+        "after work",
+        "tomorrow",
+        "yesterday",
+        "today",
+        "tonight",
+        "nästa vecka",
+        "i dag",
+        "idag",
+        "i morgon",
+        "imorgon",
+        "helg",
+        "helgen",
+        "vardagar",
+        "helger",
+        "hoy",
+        "mañana",
+        "ayer",
+        "fin de semana",
+        "fines de semana",
+        "entre semana",
+        "la semana que viene",
+        "la próxima semana",
         "day",
         "dag",
         "día",
@@ -140,11 +184,15 @@ def combine(text, seeds, predictions):
                 and pred.kind in {"ORG", "JOB"}
                 or seed.kind == "DETAIL"
                 and pred.kind in DESCRIPTIONS
+                and not GROUP.fullmatch(seed.source(text))
             ):
                 merged[merged.index(seed)] = pred
             continue
         if any(s.start <= pred.start and pred.end <= s.end for s in overlaps):
             continue
+        # A family label describes an actor. Keep nearby actions separate.
+        if any(s.kind == "DETAIL" and GROUP.fullmatch(s.source(text)) for s in overlaps):
+            raise Reject("conflict")
         if (
             pred.kind in MULTI
             and all(s.kind in MULTI and s.kind not in DIRECT for s in overlaps)
@@ -263,8 +311,26 @@ def aliases(view, groups):
             if view.language == "sv" and match["suffix"]:
                 people[clean(match.group())].update(people.get(key, {key}))
             candidate = Span(*match.span(), "PERSON")
-            if not any(candidate.overlaps(v) for v in spans):
+            overlap = next((v for v in spans if candidate.overlaps(v)), None)
+            if overlap is None:
                 spans.append(candidate)
+            elif (
+                overlap.kind in {"ORG", "PLACE"}
+                and (candidate.start, candidate.end) == (overlap.start, overlap.end)
+                and key in people
+            ):
+                # A surname can also be a place or a company. Only override a
+                # guess with positive evidence of a person. Otherwise withhold.
+                if (
+                    view.language == "sv"
+                    and key + "s" in people
+                    and key not in CITY
+                    and key not in DISTRICT
+                    and len(people[key]) == 1
+                ):
+                    spans[spans.index(overlap)] = candidate
+                else:
+                    raise Reject("ambiguous")
         spans.sort()
         checked(turn.text, spans)
     return people
@@ -347,6 +413,8 @@ class Renderer:
         value = clean(original)
         if kind not in {"CONTACT", "ACCOUNT", "ID"} and protected(value, kind):
             raise Reject("meaning")
+        if kind == "DETAIL" and GROUP.fullmatch(value):
+            kind = "GROUP"
         if kind == "PERSON":
             if value.endswith("'s"):
                 return self.replace("PERSON", original[:-2]) + original[-2:]
@@ -416,6 +484,17 @@ def detect(view, detector):
         text = turn.text
         seeds = deterministic(text, view.language)
         extra = [] if detector is None else detector.detect(text)
+        if view.language == "sv":
+            # A relative clause can turn an apparent job into an action.
+            extra = [
+                s
+                for s in extra
+                if not (
+                    s.kind in DESCRIPTIONS
+                    and clean(s.source(text)) in {"driver", "leder", "äger", "sköter", "arbetar"}
+                    and re.search(r"\b(?:som|vi|de|jag|han|hon) +$", clean(text[: s.start]))
+                )
+            ]
         groups.append(combine(text, seeds, extra))
     corroborate(view, groups)
     return groups
