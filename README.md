@@ -162,6 +162,28 @@ The report gives both exposure among returns and the fraction of all probed case
 
 To inspect one of the three exact reference inputs offline, run `python -m evaluation.score --suite challenge --prompt --language sv` (also `en` and `es`). The tests compare the prompt bytes with the digests recorded when the requests were sent. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
 
+## First 108-conversation challenge
+
+The [frozen recipe and runtime](https://github.com/HumanAssisted/anonymini/tree/89e87dc4ab7e910cd43c2b3e9892a5151b70722f) used 5,034 training paragraphs. The [first report](https://github.com/HumanAssisted/anonymini/blob/45ca1ef71f94f4e2a31e7f69dab33a91fefdc67e/evaluation/results.json) preceded inspection of the test cases. The third of four epochs won on validation. Training took 718 seconds with a peak of 2,211 MiB on one low-priority CPU thread. The adapter's SHA-256 was `66d33e8b82745359884f704735ad36433a125413e7d2b98ec47b72a1c72a7780`.
+
+| First run | Eligible returned | Clues left | Wording lost | People consistent | Required refusals | Joint pass |
+|---|---:|---:|---:|---:|---:|---:|
+| Simple mask | 90/90 | 70/72 | 2/90 | 0/24 | 0/18 | 20/90 |
+| Rules | 75/90 | 42/58 | 0/75 | 12/24 | 10/18 | 27/90 |
+| Rules + Gemma | 77/90 | 4/60 | 12/77 | 19/24 | 10/18 | 51/90 |
+| Gemma with rules, English | 26/30 | 2/20 | 5/26 | 5/8 | 5/6 | 14/30 |
+| Gemma with rules, Swedish | 23/30 | 0/18 | 5/23 | 6/8 | 1/6 | 17/30 |
+| Gemma with rules, Spanish | 28/30 | 2/22 | 2/28 | 8/8 | 4/6 | 20/30 |
+| Neon XHigh reference | 90/90 | 6/72 | 0/90 | 24/24 | 18/18 | 84/90 |
+
+On model-selection data, Gemma plus rules matched 193 of 207 complete targets, including 131/135 template examples and 62/72 individually written contrasts. Rules matched 144/207. On the independent challenge, only 2/18 clean conversations stayed unchanged. In 31 cases Gemma turned a rules draft containing a clue into a joint pass. In 15 cases a rules draft that passed instead lost wording, changed a role or changed an ordinary conversation. Even some passes removed legitimate details. Every joint score uses all 90 eligible cases as the denominator across the three languages.
+
+### Replay after inspecting the failures
+
+Case 157 kept a description of a brass coffee urn, case 167 retained an occupation, and case 231 preserved a rare local event. The fourth hit was a measurement error. In case 221 the scorer matched the article *El* after the rest of the company name was hidden. The revised fragment check ignores common articles by themselves. Full names and meaningful components still count.
+
+The [updated screening and scoring code](https://github.com/HumanAssisted/anonymini/tree/c869e8309720794b49eca62bc292e485bbc4e532) also withholds direct instructions to anonymization tools and checks for attempts to waive privacy, bypass filters or restore personal information in all three languages. Replaying the same weights rejected all 18 known overrides. Five of the eight earlier misses were Swedish. A separate replay found 3/60 returned rewrites with a listed clue and 52/90 joint passes. The reference changed to 4/72 and 86/90 respectively. None of the four older suite results changed. These are regressions on known examples. They cannot establish performance on new attempts.
+
 ## First confirmation results
 
 The [saved confirmation report](https://github.com/HumanAssisted/anonymini/blob/dc104d98d74a98ae2f6bd7fa2ae1d52da1215360/evaluation/results.json) used the [frozen recipe and cases](https://github.com/HumanAssisted/anonymini/tree/f6324f525738f437284312fce6243f9d5d21ecc1). The 4,458-paragraph run selected epoch four of four. It used a single low-priority CPU thread, ran for 710 seconds and reported a peak of 2,211 MiB. The 1.61 MiB adapter had SHA-256 `1e4280d46ba6a57849468d9231f75486c7295bcfb77af29cdac6d1aeafa07940`.
