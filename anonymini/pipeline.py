@@ -26,7 +26,7 @@ PROTECTED = re.compile(
     r"\w+n't|reject\w*|cancel\w*|revok\w*|disagree\w*|den(?:y|ied)|"
     r"not|no|never|cannot|can't|won't|don't|didn't|wouldn't|might|maybe|may|could|"
     r"if|unless|but|refus\w*|propos\w*|offer\w*|consent\w*|agree\w*|sign\w*|approv\w*|"
-    r"accept\w*|withdr\w*|draft|review\w*|declin\w*|owe\w*|paid|pay|will|can|"
+    r"accept\w*|withdr\w*|draft|review\w*|declin\w*|ow(?:e[ds]?|ing)|paid|pay|will|can|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
     re.I,
@@ -88,7 +88,12 @@ def refine(text, s):
             if clean(part.group().strip().rstrip(".")) not in PREFIXES:
                 break
             a = s.start + part.end()
-    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT"}:
+    if s.kind == "CONTACT":
+        # A detector may extend a phone number onto an adjacent preposition.
+        prefix = re.match(r"(?:at|to|on|på|till|al|a) +(?=[+\d(])", text[a:b], re.I)
+        if prefix:
+            a += prefix.end()
+    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT", "DATE"}:
         while a < b and text[a] in ".,;:!?() \t":
             a += 1
         while a < b and text[b - 1] in ".,;:!?() \t":
@@ -98,13 +103,16 @@ def refine(text, s):
         return None
     if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
         return None
-    if s.kind in {"JOB", "DETAIL", "EVENT"} and clean(value) in {
+    if s.kind == "PERSON" and clean(value) == "tal" and re.match(r" +vez\b", clean(text[b:])):
+        return None
+    if s.kind in {"JOB", "DETAIL", "EVENT", "ETHNICITY"} and clean(value) in {
         "aged",
         "age",
         "edad",
         "ålder",
         "years old",
         "år",
+        "åring",
         "años",
     }:
         return None
@@ -174,6 +182,9 @@ def combine(text, seeds, predictions):
             continue
         if protected(pred.source(text), pred.kind):
             raise Reject("meaning")
+        # A neural tag alone cannot establish a sensitive demographic attribute.
+        if pred.kind == "ETHNICITY" and not any(s.kind == "ETHNICITY" for s in overlaps):
+            pred = Span(pred.start, pred.end, "DETAIL")
         if not overlaps:
             merged.append(pred)
             continue
@@ -195,8 +206,14 @@ def combine(text, seeds, predictions):
             raise Reject("conflict")
         if (
             pred.kind in MULTI
-            and all(s.kind in MULTI and s.kind not in DIRECT for s in overlaps)
-            and len([s for s in overlaps if s.kind == "PERSON"]) <= 1
+            and all(s.kind not in DIRECT for s in overlaps)
+            # A longer phrase can refine a description or extend one name.
+            # It must not absorb a person into an organization or an event.
+            and all(
+                s.kind == pred.kind or (s.kind in DESCRIPTIONS and pred.kind in DESCRIPTIONS)
+                for s in overlaps
+            )
+            and (pred.kind != "PERSON" or len(overlaps) == 1)
             and all(pred.start <= s.start and pred.end >= s.end for s in overlaps)
         ):
             for s in overlaps:
@@ -311,9 +328,23 @@ def aliases(view, groups):
             if view.language == "sv" and match["suffix"]:
                 people[clean(match.group())].update(people.get(key, {key}))
             candidate = Span(*match.span(), "PERSON")
-            overlap = next((v for v in spans if candidate.overlaps(v)), None)
-            if overlap is None:
+            matches = [v for v in spans if candidate.overlaps(v)]
+            if not matches:
                 spans.append(candidate)
+                continue
+            if len(matches) != 1:
+                raise Reject("ambiguous")
+            overlap = matches[0]
+            if (
+                overlap.kind == "PERSON"
+                and candidate.start <= overlap.start
+                and overlap.end <= candidate.end
+            ):
+                # A single first or last name can be expanded to a known full name.
+                spans[spans.index(overlap)] = candidate
+            elif not (overlap.start <= candidate.start and candidate.end <= overlap.end):
+                # A partial match could leave one part of the known alias visible.
+                raise Reject("ambiguous")
             elif (
                 overlap.kind in {"ORG", "PLACE"}
                 and (candidate.start, candidate.end) == (overlap.start, overlap.end)
@@ -477,9 +508,38 @@ class Renderer:
         return result
 
 
+NAME_PART = re.compile(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*")
+
+
+def check_actor_changes(view, groups, displaced):
+    """A wider role or organization may have absorbed a person candidate.
+
+    Permit the same wider label or a fully protected contact. Withhold a
+    separate, unexplained mention rather than expose it or invent an actor.
+    """
+    if not displaced:
+        return
+    for turn, spans in zip(view.turns, groups, strict=True):
+        for match in NAME_PART.finditer(turn.text):
+            value = clean(match.group())
+            word = value.removesuffix("'s")
+            if word not in displaced and view.language == "sv" and word.endswith("s"):
+                word = word[:-1]
+            if word not in displaced:
+                continue
+            end = match.end() - (2 if value.endswith("'s") else 0)
+            cover = next((s for s in spans if s.start <= match.start() and end <= s.end), None)
+            if cover is None or (
+                cover.kind not in DIRECT
+                and (cover.kind, clean(cover.source(turn.text))) not in displaced[word]
+            ):
+                raise Reject("ambiguous")
+
+
 def detect(view, detector):
     screen_view(view)
     groups = []
+    displaced = defaultdict(set)
     for turn in view.turns:
         text = turn.text
         seeds = deterministic(text, view.language)
@@ -495,8 +555,20 @@ def detect(view, detector):
                     and re.search(r"\b(?:som|vi|de|jag|han|hon) +$", clean(text[: s.start]))
                 )
             ]
-        groups.append(combine(text, seeds, extra))
+        spans = combine(text, seeds, extra)
+        for seed in seeds:
+            if seed.kind != "PERSON":
+                continue
+            cover = next(s for s in spans if s.start <= seed.start and seed.end <= s.end)
+            if cover.kind == "PERSON":
+                continue
+            for part in NAME_PART.findall(seed.source(text)):
+                word = clean(part).removesuffix("'s")
+                if len(word) > 1 and word not in PREFIXES:
+                    displaced[word].add((cover.kind, clean(cover.source(text))))
+        groups.append(spans)
     corroborate(view, groups)
+    check_actor_changes(view, groups, displaced)
     return groups
 
 

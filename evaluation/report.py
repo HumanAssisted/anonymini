@@ -11,8 +11,8 @@ from research.corpus import annotations
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
 
-from .score import PINS, evaluate
-from .validation import transformations
+from .score import PINS, evaluate, fixtures
+from .validation import overlap, transformations
 
 
 def span_breakdown(model, rows):
@@ -66,7 +66,11 @@ def replay(model, meta):
     by_kind = span_breakdown(model, validation)
     if any(sum(c[k] for c in by_kind.values()) != observed[k] for k in ("tp", "fp", "fn")):
         raise ValueError("category totals changed")
+    suites = ("dev", "blind", "replication", "confirmation")
     return {
+        "training_overlap": overlap(
+            training, validation, {name: [case for case, _ in fixtures(name)] for name in suites}
+        ),
         "adapter_sha256": meta["sha256"],
         "base_revision": meta["revision"],
         "inputs": {
@@ -83,9 +87,7 @@ def replay(model, meta):
         "validation": observed,
         "span_counts": by_kind,
         "validation_drafts": transformations(validation, model),
-        "dev": evaluate(model, suite="dev"),
-        "blind": evaluate(model, suite="blind"),
-        "replication": evaluate(model, suite="replication"),
+        **{name: evaluate(model, suite=name) for name in suites},
     }
 
 

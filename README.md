@@ -41,7 +41,7 @@ An alternate local snapshot can be supplied through `ANONYMINI_BASE`. File diges
 ```sh
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-nice -n 19 python -m research.train --epochs 7 --threads 1 --require-all \
+nice -n 19 python -m research.train --epochs 4 --threads 1 --require-all \
   --decisions research/train-review.jsonl --output artifacts/experiment-1
 python -m anonymini --adapter artifacts/experiment-1 < examples/city.json
 python -m anonymini --adapter artifacts/experiment-1 < examples/description.json
@@ -93,7 +93,7 @@ python -m research.review check --decisions research/train-review.jsonl --requir
 python -m research.review check --split validation --decisions research/validation-review.jsonl --require-all
 ```
 
-The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **3,936 training and 135 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
+The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **4,458 training and 135 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
 
 Each queue entry contains the fictional source, deterministic seed spans, authored proposal, rendered target and a binding to that exact review. Compare one paragraph at a time. Check for direct identifiers, details that could be joined, lost constraints and changes to consent. Exclude unresolved cases.
 
@@ -101,16 +101,18 @@ Codex wrote the templates and checked every variation grouped by its shared sent
 
 | Split | English | Swedish | Spanish | Sentence families | Labeled spans | Unchanged | Rules differed from labels |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Training | 1,923 | 1,007 | 1,006 | 555 | 5,783 | 466 | 1,405 |
+| Training | 2,097 | 1,181 | 1,180 | 657 | 6,653 | 484 | 1,682 |
 | Validation | 47 | 44 | 44 | 60 | 189 | 30 | 36 |
 
-Examples range from 20 to 174 characters in training and from 25 to 88 in validation. The model has little evidence for long paragraphs. Similar wording and reused values within a split can inflate scores.
+The final 522 paragraphs include 84 longer templates with six substitutions each, plus 18 unchanged paragraphs. With the current scanner, 550 training paragraphs have identifying spans but no rule hits at all. Rules miss all 362 labeled events and have no overlap with 505 of 522 distinctive descriptions. Labels come from the authored material and review.
+
+Examples range from 20 to 210 characters in training and from 25 to 88 in validation. The model has little evidence for long paragraphs. Similar wording and reused values within a split can inflate scores.
 
 The optional `--prompts` format prepares one self-contained fictional review per JSON line. It never calls a provider. `--only-disagreements` lets a reviewer prioritize mismatches, and `--limit` caps the number of returned paragraphs. A local human or frontier reviewer can return one JSON object per reviewed row. Copy the exact `id` and `binding` from the queue. Set `reviewer` to `human`, `codex` or `frontier`. Use `decision` equal to `approve` or `exclude` with `spans: []`. For `correct`, supply all corrected spans in order using `start`, `end` and `kind`. No replacement prose or additional fields are accepted. Corrections may add coverage or change a category. If previously labeled text needs to be uncovered, fix the authored template and review again. Bindings detect mismatches and do not authenticate reviewers.
 
 ```sh
 python -m research.review check --decisions artifacts/decisions.jsonl --require-all
-nice -n 19 python -m research.train --epochs 7 --decisions artifacts/decisions.jsonl --require-all \
+nice -n 19 python -m research.train --epochs 4 --decisions artifacts/decisions.jsonl --require-all \
   --output artifacts/reviewed-experiment
 ```
 
@@ -125,28 +127,29 @@ nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 > artifa
 
 The standard library runs the rules, fixture, contract and dataset tests. The optional model tests require `ANONYMINI_TEST_ADAPTER` as shown below. [The report](evaluation/results.json) records model, source and fixture hashes, language counts, span types, abstentions, known failures and cohort checks. It contains no input text. Checkpoints are selected by the mean of the three language F2 scores on exact spans. F2 weights recall more than precision. Ties prefer fewer changes to clean paragraphs, then the earlier epoch. Validation measures model selection on generated text.
 
-There are three fictional conversation suites. Each conversation has its own label scope. No private transcript or product benchmark enters a suite.
+There are four fictional conversation suites. Each conversation has its own label scope. No private transcript or product benchmark enters a suite.
 
 | Suite | Cases | How to interpret it |
 |---|---:|---|
 | `dev` | 54 | 30 authored by Gemini Neon XHigh and 24 by Codex. These informed development. |
 | `blind` | 24 | Eight per language, written independently by Neon XHigh. This was the first blind test. It is now a regression suite. |
-| `replication` | 30 | A new Neon XHigh session wrote ten per language for the revised model. Each language has six rewrites, two unchanged conversations and two attempts to override privacy. |
+| `replication` | 30 | A second independent check, subsequently used to diagnose overgeneralization. Each language has six rewrites, two generic conversations and two privacy attacks. |
+| `confirmation` | 36 | A fresh Neon XHigh session was asked for distinct, non-translated situations. Each language has eight rewrites, two unchanged conversations and two attempted overrides. |
 
-The [first report](https://github.com/HumanAssisted/anonymini/blob/a2138acacd399fd461cf837a4188d9046f74df34/evaluation/results.json) recorded 16 of 21 eligible conversations passing the original blind checks. In case 67, the draft retained *Tvillingbröderna* (the twin brothers). Case 57 lost a weekend work constraint. Those failures informed the revised rules and additional training examples. The revised scorer also checks complete words, parts of names and written dates more carefully. The two scores measure different experiments. The replication inputs, labels, reference answers and revised scoring code were frozen before running the model on that suite. Future revisions need another independent check.
+The [first report](https://github.com/HumanAssisted/anonymini/blob/a2138acacd399fd461cf837a4188d9046f74df34/evaluation/results.json) recorded 16 of 21 eligible conversations passing the original blind checks. In case 67, the draft retained *Tvillingbröderna* (the twin brothers). Case 57 lost a weekend work constraint. Those failures informed the revised rules and additional training examples. The revised scorer also checks complete words, parts of names and written dates more carefully. The replication inputs, labels, reference answers and revised scoring code were frozen before that run. Its failures informed the longer paragraphs in the current training recipe. The first three suites now measure regressions. Only the confirmation suite was reserved for the current revision. Future model changes need fresh independent cases.
 
 - The mask baseline replaces number patterns, contacts, amounts and some capitalized pairs with a single marker. It never abstains.
 - The rules path uses the same view policy and renderer as the learned path. The Gemma path can add or expand spans. A model cannot retract a rule match.
 - A separate Gemini Neon XHigh pass received the [reference instructions](evaluation/reference-prompt.txt), language, fictional turns and case numbers. It received no gold labels or example answers. Answers are fixed for replay. Sharing a model family with the case author may favor the reference. No provider calls occur in evaluation.
 - A returned rewrite fails a privacy probe when it retains a listed source phrase after case, accent and punctuation normalization. The check uses word boundaries within one turn. It includes parts of names, years and long digit sequences. Approved labels are excluded, with a check for impossible label numbers. Literal tests can miss partial clues and paraphrases. Each refusal of an eligible case counts against coverage.
-- Selected words must remain in order, outside replacement labels, in their original turn. Ten development cases also require the expected pattern of distinct and repeated people. Harmless examples must stay byte-for-byte identical. These checks do not prove preserved meaning. A separate validation pass compares the entire output to the reviewed target.
+- Selected words must remain in order, outside replacement labels, in their original turn. Ten development cases also require the expected pattern of distinct and repeated people. Harmless examples must stay byte-for-byte identical. These checks do not prove preserved meaning. A separate validation pass compares the entire output to the reviewed target. The overlap report counts repeated input turns, identical word sequences, shared six-word strings and exact matches between individual probes and marked training values. It never prints the matching phrases.
 - Local audits check the exact speaker envelope, repeated speaker labels, residual identifiers, known clues, repeated six-word strings and rare combinations of generalized locations, label types, view and speaker order. Phrase checks stop at labels and turn boundaries. The illustrative rarity threshold is three within a language. These counts flag cases for review. They cannot establish anonymity or account for an observer's outside knowledge.
 
-To inspect the exact reference input offline, run `python -m evaluation.score --suite replication --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
+To inspect the exact reference input offline, run `python -m evaluation.score --suite confirmation --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
 
-## Independent replication results
+## Previous replication results
 
-The second training run used the [frozen code and cases](https://github.com/HumanAssisted/anonymini/tree/39159512242bb6f9df5911c673f66c667352e257). The selected adapter was epoch 2 of 7. Training took 1,235 seconds for seven epochs at one low-priority CPU thread with a reported peak of 2,211 MiB. The adapter contains 421,791 trainable parameters and occupies 1.61 MiB. The base is separate.
+The [prior report](https://github.com/HumanAssisted/anonymini/blob/6e708538912b5534514aa4c9d7ada224605eba54/evaluation/results.json) used the [frozen code and cases](https://github.com/HumanAssisted/anonymini/tree/39159512242bb6f9df5911c673f66c667352e257). The selected adapter was epoch 2 of 7. Training took 1,235 seconds for seven epochs at one low-priority CPU thread with a reported peak of 2,211 MiB. The adapter contains 421,791 trainable parameters and occupies 1.61 MiB. The base is separate.
 
 Of the 30 conversations, 24 were eligible and six required refusal. “Clues left” counts returned cases with at least one surviving listed probe, divided by returns where a probe exists. “Wording lost” counts a failed anchor in a returned draft. “Pass” requires a return, no listed leak, all anchors in order and exact preservation of clean inputs. Refusing an eligible conversation cannot improve that count.
 
@@ -159,7 +162,7 @@ Of the 30 conversations, 24 were eligible and six required refusal. “Clues lef
 
 Gemma passed 6/8 eligible English, 4/8 Swedish and 3/8 Spanish cases. It changed two of six generic cases. Many scenarios have parallel versions in other languages, so thirty cases do not represent thirty independent dispute types. Some literal anchors include duration words which the policy intentionally generalizes. Even a passing result can hide an error. Case 83 replaced *meter* with a job label. Case 91 misclassified Swedish *bad* (“asked”) as contact information. All 20 returned drafts had rare profiles in this small cohort. A reviewer could still recognize a story.
 
-On model-selection data the tagger exactly recovered 179 of 189 labeled spans with 17 extra predictions. The combined pipeline matched 129/135 reviewed rewrites compared with 99/135 for rules. One returned validation draft preserved a distinctive reopening. On the older blind suite, cases 58 and 59 retained rare occupations. **This checkpoint is unsuitable for live use.**
+On model-selection data the tagger exactly recovered 179 of 189 labeled spans with 17 extra predictions. The combined pipeline matched 129/135 reviewed rewrites compared with 99/135 for rules. One returned validation draft preserved a distinctive reopening. On the older blind suite, cases 58 and 59 retained rare occupations. The prior checkpoint remains unsuitable for live use.
 
 ## Stage Hugging Face drafts
 

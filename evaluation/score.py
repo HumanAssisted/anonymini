@@ -14,6 +14,8 @@ from anonymini.schema import Reject, parse, strict_json
 
 ROOT = Path(__file__).parent
 PINS = {
+    "confirmation-neon-xhigh.jsonl": "d8359260a421419a71e7b5872e0b5f6d4ab5c7d94cdf778ce218d1de8d23efe6",
+    "confirmation.jsonl": "80abe7e55435ecfc4ed4f9952fed3feb3cf9675a3e4656a5f1a57ce237efa18e",
     "replication-neon-xhigh.jsonl": "eeb0eeee19316fe5e7af3370384fdc078ffeea896cd20885761954ae650d26e7",
     "replication.jsonl": "d37d1170ffe0229cf1558c9d33a06a329a6dd80222fb8ad24f73b7ddea17eccc",
     "blind.jsonl": "ae7dc5e9354e962d27a26c2111eb75f2c7af1e488fa17a0c97c62fe892eadf19",
@@ -55,6 +57,7 @@ def fixtures(suite="dev"):
         "dev": ("cases.jsonl", "neon-xhigh.jsonl", 1),
         "blind": ("blind.jsonl", "blind-neon-xhigh.jsonl", 55),
         "replication": ("replication.jsonl", "replication-neon-xhigh.jsonl", 79),
+        "confirmation": ("confirmation.jsonl", "confirmation-neon-xhigh.jsonl", 109),
     }[suite]
     data = [strict_json(line) for line in pinned(source).splitlines()]
     ref = [strict_json(line) for line in pinned(reference).splitlines()]
@@ -203,7 +206,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--adapter")
     parser.add_argument("--prompt", action="store_true")
-    parser.add_argument("--suite", choices=("dev", "blind", "replication"), default="dev")
+    parser.add_argument(
+        "--suite", choices=("dev", "blind", "replication", "confirmation"), default="dev"
+    )
     args = parser.parse_args()
     if args.prompt:
         sys.stdout.write(blind_prompt(args.suite))

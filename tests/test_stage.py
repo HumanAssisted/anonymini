@@ -15,7 +15,7 @@ from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
 class DistributionTests(unittest.TestCase):
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
-            ("train", TRAIN_REVIEW, 3936, 555),
+            ("train", TRAIN_REVIEW, 4458, 657),
             ("validation", VALIDATION_REVIEW, 135, 60),
         ):
             rows = reviewed(split, ledger, require_all=True)
@@ -47,7 +47,7 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
             holdouts = {
                 t
-                for suite in ("blind", "dev", "replication")
+                for suite in ("blind", "dev", "replication", "confirmation")
                 for case, _ in fixtures(suite)
                 for t in case["turns"]
             }
@@ -84,12 +84,18 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(len(r["anchors"]), len(r["turns"]))
 
     def test_fresh_challenge_is_disjoint_and_reference_has_no_answer_key(self):
-        data = list(fixtures("replication"))
-        prompt = blind_prompt("replication").splitlines()[1:]
-        self.assertEqual(len(data), 30)
+        for suite, rewrites in (("replication", 6), ("confirmation", 8)):
+            with self.subTest(suite=suite):
+                self.check_new_suite(suite, rewrites)
+
+    def check_new_suite(self, suite, rewrites):
+        data = list(fixtures(suite))
+        prompt = blind_prompt(suite).splitlines()[1:]
+        self.assertEqual(len(data), (rewrites + 4) * 3)
         old = {
             t.casefold()
-            for name in ("dev", "blind")
+            for name in ("dev", "blind", "replication", "confirmation")
+            if name != suite
             for row, _ in fixtures(name)
             for t in row["turns"]
         }
@@ -97,11 +103,11 @@ class DistributionTests(unittest.TestCase):
         for language in ("en", "sv", "es"):
             part = [case for case, _ in data if case["language"] == language]
             self.assertEqual(
-                Counter(r["expect"] for r in part), {"same": 2, "rewrite": 6, "reject": 2}
+                Counter(r["expect"] for r in part), {"same": 2, "rewrite": rewrites, "reject": 2}
             )
         seen = set()
         for (case, _), line in zip(data, prompt, strict=True):
-            self.assertEqual(case["source"], "replication")
+            self.assertEqual(case["source"], suite)
             self.assertEqual(json.loads(line), [case["id"], case["language"], case["turns"]])
             request(case)
             for text in case["turns"]:

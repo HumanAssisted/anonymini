@@ -130,7 +130,7 @@ def model(root, adapter, ids):
                 "unsafe_return": 0,
                 "correct_reject": 0,
                 "overredacted": 0,
-                **report["replication"]["gemma"]["metrics"]["all"],
+                **report["confirmation"]["gemma"]["metrics"]["all"],
             },
         ),
     )

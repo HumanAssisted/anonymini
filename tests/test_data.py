@@ -13,7 +13,7 @@ from research.review import render, reviewed, ticket
 class CorpusTests(unittest.TestCase):
     def test_repeatable_disjoint_inputs_and_value_pools(self):
         train, validation = list(paragraphs("train")), list(paragraphs("validation"))
-        self.assertEqual(len(train), 3936)
+        self.assertEqual(len(train), 4458)
         self.assertEqual(len(validation), 135)
         for name, rows in (("train", train), ("validation", validation)):
             self.assertEqual(digest(rows), digest(list(paragraphs(name))))
@@ -200,6 +200,33 @@ class RenderedEvidenceTests(unittest.TestCase):
             score(record, ["[PERSON_1] did not accept my offer of [MONEY_1]."])["anchor_error"], 0
         )
         self.assertTrue(all(record["probes"]))
+
+    def test_overlap_distinguishes_exact_reuse_from_shared_clues(self):
+        from evaluation.validation import overlap
+
+        source = {
+            "text": "Canary had a loose tile under the mat.",
+            "spans": [{"kind": "PERSON", "start": 0, "end": 6}],
+        }
+        cases = [
+            {
+                "turns": [
+                    source["text"],
+                    "Canary, had a loose tile under the mat?",
+                    "We found a loose tile under the mat.",
+                    "Canary had a loose",
+                    "tile under the mat.",
+                ],
+                "probes": ["canary", "absent"],
+            }
+        ]
+        result = overlap([source], [], {"check": cases})["check"]
+        self.assertEqual(result["turns"], 5)
+        self.assertEqual(result["duplicate_text"], 1)
+        self.assertEqual(result["duplicate_word_sequence"], 2)
+        self.assertEqual(result["shared_six_words"], 3)
+        self.assertEqual(result["probes_matching_training_values"], 1)
+        self.assertNotIn("canary", str(result).casefold())
 
     def test_report_detects_corrupted_evaluation_fixtures(self):
         from unittest.mock import patch

@@ -1,5 +1,6 @@
 """Measure the rendered text independently of model selection on BIO tags."""
 
+import re
 from collections import Counter
 
 from anonymini.schema import Span, parse
@@ -59,3 +60,42 @@ def transformations(rows, detector=None):
             for key in ("all", row["language"]):
                 results[name].setdefault(key, Counter()).update(counts)
     return {"seed_spans": baseline, **results}
+
+
+def overlap(training, validation, suites):
+    """Report exact matches and shared wording without emitting a single phrase.
+
+    Count each paragraph or turn once, even when several windows match. Treat
+    accents as significant, ignore punctuation and case, and never join turns.
+    Repeated words are a warning about similar writing, not evidence of copying.
+    """
+
+    def words(text):
+        return tuple(re.findall(r"[^\W_]+", text.casefold()))
+
+    def windows(tokens):
+        return (tokens[i : i + 6] for i in range(len(tokens) - 5))
+
+    originals = {r["text"].casefold() for r in training}
+    utterances = {words(r["text"]) for r in training}
+    phrases = {w for utterance in utterances for w in windows(utterance)}
+    marked = {s.source(r["text"]).casefold() for r in training for s in annotations(r)}
+    groups = {"validation": (assessment(row) for row in validation), **suites}
+    evidence = {}
+    for name, rows in groups.items():
+        counts = Counter()
+        for row in rows:
+            for text in row["turns"]:
+                tokens = words(text)
+                counts.update(
+                    turns=1,
+                    duplicate_text=int(text.casefold() in originals),
+                    duplicate_word_sequence=int(tokens in utterances),
+                    shared_six_words=int(any(w in phrases for w in windows(tokens))),
+                )
+            counts.update(
+                probes=len(row["probes"]),
+                probes_matching_training_values=sum(p.casefold() in marked for p in row["probes"]),
+            )
+        evidence[name] = counts
+    return evidence

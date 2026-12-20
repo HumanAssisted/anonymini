@@ -20,7 +20,7 @@ from .corpus import SEED, annotations, digest
 from .review import TRAIN_REVIEW, VALIDATION_REVIEW, reviewed
 
 BATCH = 8
-EPOCHS = 7
+EPOCHS = 4
 MIN_DISK_GIB = 12
 MAX_RSS_MIB = 4096
 

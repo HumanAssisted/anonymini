@@ -11,11 +11,12 @@ from anonymini.schema import LANGUAGES, Span, checked
 from .context import EXTRA, NARRATIVES
 from .frames import TRAIN, VALIDATION
 from .lexicon import COMMON, DISTINCTIVE, EXTRA_VALUES, LOCAL
+from .mixed import MIXED, MIXED_VALUES
 from .ordinary import CONTRASTS, FOLLOWUPS, ORDINARY
 
 # Keep IDs and corresponding approvals stable for unchanged fictional rows.
 ID_NAMESPACE = "fiction-v4"
-EDITION = "fiction-v5"
+EDITION = "fiction-v6"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -40,21 +41,27 @@ def paragraphs(split: str):
             else VALIDATION[language]
         )
         pool = COMMON | LOCAL[language] | DISTINCTIVE[language]
-        for frame in templates.strip().splitlines():
+        standard = [(f, 16 if split == "train" else 4) for f in templates.strip().splitlines()]
+        if split == "train":
+            standard.extend((f, 6) for f in MIXED[language].strip().splitlines())
+        for frame, samples in standard:
             family = digest([language, frame])[:16]
-            for sample in range(16 if split == "train" else 4):
+            for sample in range(samples if "{" in frame else 1):
                 text = ""
                 spans = []
                 for literal, slot, _, _ in Formatter().parse(frame):
                     text += literal
                     if slot is None:
                         continue
-                    kind, raw = pool[slot]
+                    special = slot in MIXED_VALUES[language] and split == "train"
+                    kind, raw = MIXED_VALUES[language][slot] if special else pool[slot]
                     choices = raw.split("|")
                     if len(choices) < 4 or len(set(choices)) != len(choices):
                         raise ValueError("a slot needs four or more distinct values")
                     cut = len(choices) * 3 // 4
-                    values = choices[:cut] if split == "train" else choices[cut:]
+                    values = (
+                        choices if special else choices[:cut] if split == "train" else choices[cut:]
+                    )
                     if split == "train" and slot in EXTRA_VALUES:
                         values.extend(EXTRA_VALUES[slot].split("|"))
                     # Shuffle each slot and cycle independently. Two slots of

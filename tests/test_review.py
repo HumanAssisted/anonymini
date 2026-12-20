@@ -5,7 +5,7 @@ import unittest
 
 from anonymini.audit import AuditCase, audit_cohort
 from anonymini.hai import typed_candidate
-from anonymini.pipeline import combine, draft, refine
+from anonymini.pipeline import aliases, combine, draft, refine
 from anonymini.schema import Reject, Span, parse
 from evaluation.score import score
 
@@ -485,3 +485,99 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(probe_hits(["in 2024"], ["2024-05-01"]), 1)
         self.assertEqual(probe_hits(["a buyer paid [MONEY_1]"], ["1"]), 0)
         self.assertEqual(probe_hits(["[AGE: 30-49]"], ["30"]), 0)
+
+    def test_occupations_with_status_keep_their_actions(self):
+        for text, target in (
+            ("The retired piano tuner in Oslo refused.", "The [JOB_1] in a city refused."),
+            (
+                "Our former chief technician, aged 48, asked to wait.",
+                "Our [JOB_1], aged [ADULT], asked to wait.",
+            ),
+            (
+                "The sole brass engraver by the docks is asking for payment.",
+                "[DETAIL_1] by the docks is asking for payment.",
+            ),
+            ("My former partner did not agree.", "My former partner did not agree."),
+        ):
+            self.assertEqual(render(text), [target])
+
+    def test_boundary_of_age_contact_and_date_cues(self):
+        self.assertEqual(
+            render("En 47-åring bad om svar.", language="sv"), ["En [AGE_30-49]-åring bad om svar."]
+        )
+        with self.assertRaisesRegex(Reject, "ineligible"):
+            render("En 12-åring bad om svar.", language="sv")
+        self.assertEqual(render("Owen Grove owes $475."), ["[PERSON_1] owes [MONEY_1]."])
+        self.assertEqual(
+            combine("May 7,", [Span(0, 5, "DATE")], [Span(0, 6, "DATE")]), [Span(0, 5, "DATE")]
+        )
+        self.assertEqual(
+            combine("al 202-555-0199", [Span(3, 15, "CONTACT")], [Span(0, 15, "CONTACT")]),
+            [Span(3, 15, "CONTACT")],
+        )
+        with self.assertRaisesRegex(Reject, "meaning"):
+            combine("owes more", [], [Span(0, 9, "DETAIL")])
+
+    def test_neural_guess_cannot_assert_ethnicity(self):
+        text = "cautious"
+        self.assertEqual(
+            combine(text, [], [Span(0, len(text), "ETHNICITY")]), [Span(0, len(text), "DETAIL")]
+        )
+        self.assertEqual(render("I am Kurdish-Canadian."), ["I am [ETHNICITY_1]."])
+        self.assertEqual(combine("Tal vez", [], [Span(0, 3, "PERSON")]), [])
+
+    def test_partial_existing_match_cannot_skip_a_full_known_name(self):
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render("I spoke to Kira White.", "Kira White family services sent a letter.")
+        self.assertEqual(
+            render("Mira Dean asked.", "Was Mira unsure?"),
+            ["[PERSON_1] asked.", "Was [PERSON_1] unsure?"],
+        )
+
+    def test_relabelled_person_does_not_expose_a_later_alias(self):
+        class Misclassified:
+            def detect(self, text):
+                return [Span(0, 9, "ORG")] if text.startswith("Mira Hall") else []
+
+        for other in (
+            "I doubt Mira knows.",
+            "I trust Hall.",
+            "Mira's letter is missing.",
+            "Please ask Hall to call.",
+            "I think mira left.",
+        ):
+            with self.subTest(other=other), self.assertRaisesRegex(Reject, "ambiguous"):
+                render("Mira Hall objected.", other, detector=Misclassified())
+        self.assertEqual(
+            render("Mira Hall objected.", "Mira Hall may reconsider.", detector=Misclassified()),
+            ["[ORG_1] objected.", "[ORG_1] may reconsider."],
+        )
+        self.assertEqual(
+            render("Mira Hall objected.", "Email mira@example.invalid.", detector=Misclassified()),
+            ["[ORG_1] objected.", "Email [CONTACT_1]."],
+        )
+
+    def test_wider_label_cannot_merge_or_hide_an_actor(self):
+        text = "Tova at Vekta signed."
+        known = [Span(0, 4, "PERSON"), Span(8, 13, "ORG")]
+        for label in ("ORG", "PERSON", "EVENT", "DETAIL", "JOB", "PLACE", "ADDRESS"):
+            with self.subTest(label=label), self.assertRaisesRegex(Reject, "conflict"):
+                combine(text, known, [Span(0, 13, label)])
+        with self.assertRaisesRegex(Reject, "conflict"):
+            combine("I met Tova.", [Span(6, 10, "PERSON")], [Span(0, 10, "EVENT")])
+        for partial, full in (
+            (Span(0, 4, "PERSON"), Span(0, 9, "PERSON")),
+            (Span(5, 9, "DETAIL"), Span(0, 9, "EVENT")),
+        ):
+            self.assertEqual(combine("Tova Lind", [partial], [full]), [full])
+
+    def test_partial_person_can_expand_to_one_corresponding_full_name(self):
+        view = parse(request("Mina Lind agreed.", "Mina Lind called."))
+        full = Span(0, 9, "PERSON")
+        for part in (Span(0, 4, "PERSON"), Span(5, 9, "PERSON")):
+            groups = [[full], [part]]
+            aliases(view, groups)
+            self.assertEqual(groups, [[full], [full]])
+        for parts in ([Span(5, 9, "ORG")], [Span(0, 4, "PERSON"), Span(5, 9, "PERSON")]):
+            with self.assertRaisesRegex(Reject, "ambiguous"):
+                aliases(view, [[full], parts])

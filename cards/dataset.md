@@ -33,11 +33,11 @@ Codex reviewed all {{reviewed}} paragraphs in the two splits, grouped by common 
 
 Each line is a JSON object. `text` is one fictional paragraph. `target` is its controlled rewrite. `spans` are the authored labels used by the trainer and `seed_spans` are the noisier first pass. Offsets are half-open Unicode code point ranges in the original string. `language` is the declared language. `source` names the generator edition. `id` and `family` are reproducible identifiers for synthetic review and split tests only. `review` records the review level. Training consumes just the source text and the authored span labels.
 
-Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety.
+Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. A family relationship annotated as a distinctive description can be rendered as `[GROUP_1]`. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety. Longer examples contrast ordinary requests and repair details with sensitive spans, so a reviewer can check that the draft preserves who acted and what was disputed.
 
 ## Reproduce and inspect
 
-The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/feat/context-anonymizer/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A simple local example follows.
+The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/feat/context-anonymizer/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A local example using the standard library follows. The Hugging Face Datasets reader can also load this directory with `datasets.load_dataset("/absolute/path/to/dataset")`.
 
 ```python
 from pathlib import Path

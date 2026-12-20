@@ -86,7 +86,7 @@ AGE_LEAD = (
     r"(?:she|he)['’]s|(?:jag|han|hon|min dotter|min son) (?:är|var)|min ålder är|"
     r"tengo|tiene|tenía|tienen|tenían|edad de)"
 )
-AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|años)"
+AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|åring(?:en|ar(?:na)?)?|años)"
 NOT_QUANTITY = (
     r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|"
     r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
@@ -249,7 +249,7 @@ DURATION = (
 ETHNIC = (
     r"s[aá]mi(?:sk[at]?)?|samer?|romsk[at]?|rom(?:a|an[ií])?|kurd(?:ish|isk|[ao])?|vietnam(?:ese|es|ita)|tamil|"
     r"basque|bask|vasc[oa]|latin[oa]|somali|somalier|somalí|igbo|punjabi|bengal[ií]?|arab|árabe|m[aā]ori|"
-    r"hmong|quechua|sverigefinsk[a]?|hispanic|asian|african american|indigenous|"
+    r"hmong|quechua|sverigefinsk[a]?|sverigefinn(?:e|ar)|hispanic|asian|african american|indigenous|"
     r"jewish|berber|yazidi|persian|pashtun|han chinese|ethiopian|turkish|pakistani|"
     r"white|black"
 )
@@ -327,6 +327,16 @@ PATTERNS = [
         "CONTACT",
         r"(?<!\w)(?:\+?\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])?\d{3}[ .-]\d{4}\b|(?<!\w)\+?\d{8,15}\b",
     ),
+    # An employment qualifier plus a specialized trade is a recognition clue.
+    # Keep relationship terms such as "former partner" and everyday roles.
+    (
+        "JOB",
+        r"\b(?:retired|former|licensed|certified|award-winning|veteran) +"
+        r"(?:[^\W\d_]+(?:-[^\W\d_]+)? +){1,3}?"
+        r"(?!partner|owner|worker|member|neighbor|neighbour|manager|customer|employer|tenant)"
+        r"[^\W\d_]{2,}(?:er|ist|ian|or|ant|smith|wright|chef|pilot|guide)\b"
+        r"(?= +(?:in|of|by|at|on|who|for|from|with)\b|[,.;:]|$)",
+    ),
     ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
     ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
     (
@@ -351,7 +361,10 @@ PATTERNS = [
         rf"\b(?:my ethnicity is|min etnicitet är|mi etnia es) +(?P<value>(?-i:{NAME}))\b",
     ),
     ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
-    ("ETHNICITY", rf"\b(?:{ETHNIC})(?:-(?:american|british|swedish))?\b"),
+    (
+        "ETHNICITY",
+        rf"\b(?:{ETHNIC})(?:-(?:american|british|swedish|canadian|australian|french|german))?\b",
+    ),
     # A self-description need not denote an ethnicity. Do not assign one.
     (
         "DETAIL",
@@ -367,7 +380,7 @@ RARE = re.compile(
     r"den enda|stadens enda|öns enda|(?:la única|el único)) +"
     r"(?!(?:way|reason|time|thing|day|option|solution|request|issue|condition|change|"
     r"offer|payment|person|one|chance|förslag|sätt|opción|forma)\b)"
-    r"[^.,;!?:]{3,180}?(?= +(?:and|but|if|so|in|near|is|are|will|said|asked|offered|even though|because|until|"
+    r"[^.,;!?:]{3,180}?(?= +(?:and|but|if|so|in|by|near|is|are|will|said|asked|offered|even though|because|until|"
     r"och|men|om|i|är|har|y|pero|si|en|es|no)\b|[.,;!?:]|$)",
     re.I,
 )
@@ -377,7 +390,7 @@ RARE = re.compile(
 NON_NAMES = set(
     """
 A An And After As At Actually Hi Hej Hola Sorry Gracias Tack Before By But Call Can Could Contact Dear During Email Either Neither Meet Hello Miss Professor Does Did Do For From Had Has
-He Her Here His How If In Is It Just May Me My No Not Now On Our Please Reach Send She Since So Tell
+Are Was Were Should Which Ask He Her Here His How If In Is It Just May Me My No Not Now On Our Please Reach Send She Since So Tell
 That The Their They This To We What When Where Who Why Will Would Yes You Your January February March
 April June July August September October November December Mr Mrs Ms Dr Monday Tuesday Wednesday
 Thursday Friday Saturday Sunday Jag Min Mitt Vi Det Den De En Ett Du Som Om Kan Mitt På Nej Ja
@@ -385,8 +398,8 @@ Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En 
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
 According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
-Hyresvärden Färgen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
-Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
+Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
+Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted
 Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
