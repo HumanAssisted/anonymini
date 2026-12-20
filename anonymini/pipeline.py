@@ -1,0 +1,437 @@
+"""A draft is an in-boundary review aid, never an authorized training copy."""
+
+import re
+import secrets
+from collections import defaultdict
+from datetime import date
+
+from .audit import residual, validate_envelope
+from .rules import (
+    CITY,
+    COUNTRIES,
+    DISTRICT,
+    MONTHS,
+    NON_NAMES,
+    PROPER,
+    age_number,
+    deterministic,
+    screen_view,
+)
+from .schema import LANGUAGES, Reject, Span, View, checked, clean
+
+# A span crossing one of these cues could reverse intent. Abstain as a unit.
+PROTECTED = re.compile(
+    r"\b(?:nobody|nothing|none|no one|neither|nor|without|hardly|never|someone|"
+    r"\w+n't|reject\w*|cancel\w*|revok\w*|disagree\w*|den(?:y|ied)|"
+    r"not|no|never|cannot|can't|won't|don't|didn't|wouldn't|might|maybe|may|could|"
+    r"if|unless|but|refus\w*|propos\w*|offer\w*|consent\w*|agree\w*|sign\w*|approv\w*|"
+    r"accept\w*|withdr\w*|draft|review\w*|declin\w*|owe\w*|paid|pay|will|can|"
+    r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
+    r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
+    re.I,
+)
+# These are residual risks even if no model label fired.
+RESIDUAL = re.compile(
+    r"[@\d$€£¥₹]|https?://|www\.|"
+    r"\b(?:routing number|sort code)\b|"
+    r"\b(?:only one|sole surviving|one of a kind|känd i|conocid[oa] en|the only(?! (?:way|thing|person|reason|time|day|option|change|offer|one)\b)|"
+    r"den enda|el único|la única)\b",
+    re.I,
+)
+# A description after a recognition cue must have no surviving tail. An
+# identified object followed by a precise color or location can still identify.
+STORY_CUE = re.compile(
+    r"\b(?:known for|know me for|recognize me by|recognise me by|famous for|"
+    r"känd för|känner igen mig på|känner folk mig för|conocid[oa] por|"
+    r"(?:me|la|lo|le) (?:re)?conocen por)\b",
+    re.I,
+)
+STORY_REPLACED = re.compile(
+    r" +\[(?:DETAIL|EVENT|JOB)_[1-9]\d*\]"
+    r"(?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\[PLACE_[1-9]\d*\]))?"
+    r"\s*(?=[.!?]|$)",
+    re.I,
+)
+SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nueva York"}
+DESCRIPTIONS = {"JOB", "DETAIL", "EVENT"}
+DIRECT = {"CONTACT", "ACCOUNT", "ID", "ADDRESS"}
+MULTI = {"PERSON", "ORG", "PLACE", "DETAIL", "JOB", "EVENT", "ETHNICITY", "ADDRESS"}
+FIXED_PHRASES = {
+    "city": ("a larger city in {}", "en större stad i {}", "una ciudad grande de {}"),
+    "district": ("a district in {}", "en stadsdel i {}", "un barrio de {}"),
+    "area": ("an urban district", "en stadsdel", "un barrio urbano"),
+    "broad": ("a city", "en stad", "una ciudad"),
+}
+
+
+FUNCTION_WORDS = set(
+    """
+a an the in or and my his her our by of i we you it at on is was with through to for from as
+el la los las un una de en por para a al mi yo es su lo que con del
+en ett jag det den för med som min och mitt vi att du på är hos
+""".split()
+)
+
+
+PREFIXES = {clean(word) for word in NON_NAMES} | FUNCTION_WORDS
+
+
+def refine(text, s):
+    """Advance offsets when trimming. Searching again can hit an earlier letter."""
+    a, b = s.start, s.end
+    if s.kind == "PERSON" and clean(text[a:b]).endswith("'s"):
+        b -= 2
+    if s.kind in {"PERSON", "PLACE", "ORG"}:
+        for part in re.finditer(r"\S+\s+", text[a:b]):
+            if clean(part.group().strip()) not in PREFIXES:
+                break
+            a = s.start + part.end()
+    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT"}:
+        while a < b and text[a] in ".,;:!?() \t":
+            a += 1
+        while a < b and text[b - 1] in ".,;:!?() \t":
+            b -= 1
+    value = text[a:b]
+    if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
+        return None
+    if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
+        return None
+    if s.kind == "DATE" and clean(value) in {
+        "day",
+        "dag",
+        "día",
+        "week",
+        "vecka",
+        "semana",
+        "year",
+        "år",
+        "año",
+    }:
+        return None
+    return Span(a, b, s.kind)
+
+
+def protected(value, kind):
+    # Only an actual calendar expression can exempt the auxiliary "may".
+    return PROTECTED.search(clean(value)) and not (
+        kind == "DATE" and re.fullmatch(r"may +\d{1,4}(?:,? +\d{4})?", clean(value))
+    )
+
+
+def combine(text, seeds, predictions):
+    """A neural guess can add coverage, never cancel an existing detector."""
+    merged = list(checked(text, seeds))
+    for raw in checked(text, predictions):
+        pred = refine(text, raw)
+        if pred is None:
+            continue
+        overlaps = [s for s in merged if s.overlaps(pred)]
+        if any(s.start <= pred.start and pred.end <= s.end and s.kind in DIRECT for s in overlaps):
+            continue
+        if protected(pred.source(text), pred.kind):
+            raise Reject("meaning")
+        if not overlaps:
+            merged.append(pred)
+            continue
+        if len(overlaps) == 1 and overlaps[0].start == pred.start and overlaps[0].end == pred.end:
+            seed = overlaps[0]
+            if (
+                seed.kind == "PERSON"
+                and pred.kind in {"ORG", "JOB"}
+                or seed.kind == "DETAIL"
+                and pred.kind in DESCRIPTIONS
+            ):
+                merged[merged.index(seed)] = pred
+            continue
+        if any(s.start <= pred.start and pred.end <= s.end for s in overlaps):
+            continue
+        if (
+            pred.kind in MULTI
+            and all(s.kind in MULTI and s.kind not in DIRECT for s in overlaps)
+            and len([s for s in overlaps if s.kind == "PERSON"]) <= 1
+            and all(pred.start <= s.start and pred.end >= s.end for s in overlaps)
+        ):
+            for s in overlaps:
+                merged.remove(s)
+            merged.append(pred)
+            continue
+        # A model can absorb adjacent punctuation, e.g. the final period of a URL.
+        remainder = list(pred.source(text))
+        for s in overlaps:
+            for i in range(max(pred.start, s.start), min(pred.end, s.end)):
+                remainder[i - pred.start] = " "
+        if any(ch.isalnum() for ch in remainder):
+            raise Reject("conflict")
+    return checked(text, sorted(merged))
+
+
+def corroborate(view, groups):
+    """Look for names and identifying terms repeated across separate paragraphs.
+
+    Reuse unambiguous known place or organization spans. For an otherwise
+    unexplained proper noun appearing mid-sentence across turns, withhold the
+    term with a local detail label without guessing the person's identity.
+    """
+    if len(view.turns) < 2:
+        return
+    roles = defaultdict(set)
+    occurrences = defaultdict(list)
+    people = set()
+    for i, (turn, spans) in enumerate(zip(view.turns, groups, strict=True)):
+        for s in spans:
+            value = clean(s.source(turn.text))
+            if s.kind == "PERSON":
+                people.update(value.removesuffix("'s").split())
+            elif s.kind in {"PLACE", "ORG"}:
+                roles[value].add(s.kind)
+        for m in PROPER.finditer(turn.text):
+            word = clean(m.group()).removesuffix("'s")
+            if len(word) < 4 or word in PREFIXES or PROTECTED.search(word):
+                continue
+            start = m.start()
+            stop = m.end() - (2 if clean(m.group()).endswith("'s") else 0)
+            if any(start < span.end and span.start < stop for span in spans):
+                continue
+            middle = bool(turn.text[:start].strip()) and not turn.text[:start].rstrip().endswith(
+                (".", "!", "?")
+            )
+            occurrences[word].append((i, start, stop, middle))
+    for word, hits in occurrences.items():
+        if word in people or (view.language == "sv" and word + "s" in people):
+            continue
+        if len(roles[word]) > 1:
+            raise Reject("ambiguous")
+        if roles[word]:
+            kind = next(iter(roles[word]))
+        elif len({i for i, _, _, mid in hits if mid}) >= 2:
+            kind = "DETAIL"
+        else:
+            continue
+        for idx, start, stop, _ in hits:
+            groups[idx].append(Span(start, stop, kind))
+    for spans in groups:
+        spans.sort()
+
+
+def aliases(view, groups):
+    """Only propagate *person* aliases. A job or article must not become an alias."""
+    people = defaultdict(set)
+    values = set()
+    for turn, spans in zip(view.turns, groups, strict=True):
+        for span in spans:
+            if span.kind != "PERSON":
+                continue
+            name = clean(span.source(turn.text)).removesuffix("'s")
+            values.add(name)
+            parts = name.split()
+            if len(parts) > 1:
+                for part in parts:
+                    if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"}:
+                        continue
+                    if len(part) > 1 and part not in PREFIXES and not PROTECTED.fullmatch(part):
+                        people[part].add(name)
+    # In Swedish an unmarked final s is a possessive only with corroboration.
+    if view.language == "sv":
+        mentions = {clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text)}
+        for part in list(people):
+            stem = part[:-1]
+            if (
+                part.endswith("s")
+                and len(stem) >= 3
+                and stem not in PREFIXES
+                and stem in (values | mentions)
+            ):
+                people[stem].update(people[part])
+    known = (values | set(people)) - PREFIXES
+    if not known:
+        return people
+    ordered = sorted(known, key=lambda x: (-len(x), x))
+    optional_s = r"(?P<suffix>s)?" if view.language == "sv" else ""
+    phrase = re.compile(
+        r"(?<!\w)(?P<name>"
+        + "|".join(re.escape(name).replace("'", "['’]") for name in ordered)
+        + ")"
+        + optional_s
+        + r"(?!\w)",
+        re.IGNORECASE,
+    )
+    for turn, spans in zip(view.turns, groups, strict=True):
+        for match in phrase.finditer(turn.text):
+            key = clean(match["name"])
+            if view.language == "sv" and key == "bo" and match["name"].islower():
+                continue
+            if view.language == "sv" and match["suffix"]:
+                people[clean(match.group())].update(people.get(key, {key}))
+            candidate = Span(*match.span(), "PERSON")
+            if not any(candidate.overlaps(v) for v in spans):
+                spans.append(candidate)
+        spans.sort()
+        checked(turn.text, spans)
+    return people
+
+
+def calendar(value):
+    iso = re.fullmatch(r"\d{4}[-/.](\d{1,2})[-/.]\d{1,2}", value)
+    month = (
+        int(iso.group(1))
+        if iso
+        else next(
+            (i for i, names in enumerate(MONTHS, 1) if re.search(r"\b(?:" + names + r")\b", value)),
+            0,
+        )
+    )
+    if 1 <= month <= 12:
+        return ("JAN_APR", "MAY_AUG", "SEP_DEC")[(month - 1) // 4]
+    if re.fullmatch(r"(?:19|20)\d{2}", value):
+        return "YEAR"
+    return "TIME" if ":" in value else "DAY"
+
+
+def calendar_day(value):
+    """Resolve only complete, unambiguous dates. Never guess a numeric locale."""
+    iso = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", value)
+    if iso:
+        year, month, day = map(int, iso.groups())
+    else:
+        month = next(
+            (i for i, names in enumerate(MONTHS, 1) if re.search(r"\b(?:" + names + r")\b", value)),
+            None,
+        )
+        numbers = re.findall(r"\d+", value)
+        if not month or len(numbers) != 2 or len(numbers[1]) != 4:
+            return None
+        day, year = map(int, numbers)
+    try:
+        return date(year, month, day)
+    except ValueError:
+        raise Reject("date") from None
+
+
+def duration(value):
+    for label, cue in (
+        ("MINUTES", r"minut"),
+        ("HOURS", r"hour|timm|hora"),
+        ("DAYS", r"day|dag|día"),
+        ("WEEKS", r"week|veck|semana"),
+        ("MONTHS", r"month|månad|mes"),
+        ("YEARS", r"year|år|año"),
+    ):
+        if re.search(cue, value):
+            return label
+    return "INTERVAL"
+
+
+class Renderer:
+    def __init__(self, view, groups):
+        self.index = LANGUAGES.index(view.language)
+        self.people = aliases(view, groups)
+        self.ids = defaultdict(dict)
+        self.places = set()
+        self.days = {}
+        self.risks = set()
+        self.source = clean(" ".join(t.text for t in view.turns))
+        for turn, spans in zip(view.turns, groups, strict=True):
+            for span in spans:
+                value = clean(span.source(turn.text))
+                if span.kind == "DATE" and (day := calendar_day(value)):
+                    self.days[value] = day
+                if span.kind == "PLACE":
+                    self.places.add(value)
+                if span.kind in DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"}:
+                    self.risks.add(span.kind)
+        self.ranks = {v: i for i, v in enumerate(sorted(set(self.days.values())), 1)}
+        if len(self.risks & DESCRIPTIONS) >= 2 and len(self.risks) >= 4:
+            raise Reject("recognition")
+
+    def replace(self, kind, original):
+        value = clean(original)
+        if kind not in {"CONTACT", "ACCOUNT", "ID"} and protected(value, kind):
+            raise Reject("meaning")
+        if kind == "PERSON":
+            if value.endswith("'s"):
+                return self.replace("PERSON", original[:-2]) + original[-2:]
+            names = self.people.get(value, set())
+            if len(names) > 1:
+                raise Reject("ambiguous")
+            if names:
+                value = next(iter(names))
+        if kind == "PLACE":
+
+            def lookup(key):
+                return FIXED_PHRASES[key][self.index]
+
+            broaden = bool(self.risks) or len(self.places) > 1
+            if value in DISTRICT:
+                parent = DISTRICT[value]
+                if broaden or clean(parent) in self.source:
+                    return lookup("area")
+                if LANGUAGES[self.index] == "es":
+                    parent = SPANISH_CITY.get(parent, parent)
+                return lookup("district").format(parent)
+            if value in CITY:
+                country = COUNTRIES[CITY[value]][self.index]
+                if broaden:
+                    return lookup("broad")
+                return lookup("city").format(country).replace(" de el ", " del ")
+        if kind == "AGE":
+            n = age_number(value)
+            if not 18 <= n <= 120:
+                raise Reject("age")
+            band = "18-29" if n < 30 else "30-49" if n < 50 else "50-69" if n < 70 else "70+"
+            return "[ADULT]" if len(self.risks) > 1 else f"[AGE_{band}]"
+        if kind == "DATE":
+            if value in self.days:
+                if len(self.ranks) > 1:
+                    return f"[DATE_ORDER_{self.ranks[self.days[value]]}]"
+                value = self.days[value].isoformat()
+            kind = "DATE_" + calendar(value)
+        if kind == "DURATION":
+            kind = "DURATION_" + duration(value)
+        table = self.ids[kind]
+        number = table.setdefault(value, len(table) + 1)
+        return f"[{kind}_{number}]"
+
+    def render(self, text, spans):
+        parts = []
+        copied = []
+        offset = 0
+        for s in checked(text, spans):
+            copied.append(text[offset : s.start])
+            parts.extend((copied[-1], self.replace(s.kind, s.source(text))))
+            offset = s.end
+        copied.append(text[offset:])
+        parts.append(copied[-1])
+        if any(RESIDUAL.search(piece) for piece in copied):
+            raise Reject("residual")
+        result = "".join(parts)
+        if any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result)):
+            raise Reject("recognition")
+        return result
+
+
+def detect(view, detector):
+    screen_view(view)
+    groups = []
+    for turn in view.turns:
+        text = turn.text
+        seeds = deterministic(text, view.language)
+        extra = [] if detector is None else detector.detect(text)
+        groups.append(combine(text, seeds, extra))
+    corroborate(view, groups)
+    return groups
+
+
+def draft(view: View, detector=None):
+    """Process the whole view or return nothing. No map survives the call."""
+    groups = detect(view, detector)
+    renderer = Renderer(view, groups)
+    speakers = {}
+    turns = []
+    for turn, spans in zip(view.turns, groups, strict=True):
+        if turn.speaker not in speakers:
+            speakers[turn.speaker] = "Speaker " + secrets.token_hex(12)
+        turns.append({"speaker": speakers[turn.speaker], "text": renderer.render(turn.text, spans)})
+    result = {"status": "review", "turns": turns}
+    if residual(validate_envelope(view, result)):
+        raise Reject("residual")
+    return result

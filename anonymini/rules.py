@@ -1,0 +1,450 @@
+"""Deterministic seed annotator for review. No external lookups or persistent state."""
+
+import re
+import unicodedata
+
+from .schema import Reject, Span, checked, clean
+
+# Local language-aware descriptions. Do not infer a region for an unknown name.
+CITIES = {
+    "sweden": "Stockholm|Estocolmo|Göteborg|Gothenburg|Malmö|Uppsala",
+    "spain": "Madrid|Barcelona|Sevilla|Valencia",
+    "uk": "London|Londres|Manchester|Birmingham",
+    "france": "Paris|París|Marseille|Lyon",
+    "germany": "Berlin|Hamburg|Munich",
+    "norway": "Oslo|Bergen",
+    "finland": "Helsinki",
+    "denmark": "Copenhagen|Köpenhamn",
+    "usa": "New York|Nueva York|San Francisco|Los Angeles|Chicago|Seattle|San Diego",
+}
+COUNTRIES = {
+    "sweden": ("Sweden", "Sverige", "Suecia"),
+    "spain": ("Spain", "Spanien", "España"),
+    "uk": ("the UK", "Storbritannien", "el Reino Unido"),
+    "france": ("France", "Frankrike", "Francia"),
+    "germany": ("Germany", "Tyskland", "Alemania"),
+    "norway": ("Norway", "Norge", "Noruega"),
+    "finland": ("Finland", "Finland", "Finlandia"),
+    "denmark": ("Denmark", "Danmark", "Dinamarca"),
+    "usa": ("the US", "USA", "Estados Unidos"),
+}
+DISTRICTS = {
+    "Stockholm": "Södermalm|Östermalm|Norrmalm|Gamla stan|Vasastan|Kungsholmen|SoFo",
+    "New York": "Brooklyn|Queens|Manhattan|the Bronx|Staten Island",
+    "London": "Camden|Hackney|Westminster",
+    "Madrid": "Malasaña|Chamberí|Lavapiés",
+    "Barcelona": "Eixample|Gràcia",
+}
+CITY = {clean(name): key for key, names in CITIES.items() for name in names.split("|")}
+DISTRICT = {clean(name): key for key, names in DISTRICTS.items() for name in names.split("|")}
+COUNTRY_NAMES = {clean(name) for labels in COUNTRIES.values() for name in labels}
+PLACE_NAMES = sorted(set(CITY) | set(DISTRICT) | COUNTRY_NAMES, key=lambda x: (-len(x), x))
+
+POLICY = re.compile(
+    r"\b(?:minor|underage|under (?:18|eighteen)|minderårig|under arton|menor de edad|menor de 18|"
+    r"teenager|tonåring|adolescente|child|children|barn|niñ[oa]s?|"
+    r"passport|birth certificate|government id|social security|ssn|personal identity number|"
+    r"personnummer|pasaporte|dni|identitetshandling|"
+    r"password|passphrase|private key|secret key|api key|recovery (?:code|phrase)|"
+    r"signing (?:key|evidence)|one time (?:password|code)|pin code|cvv|"
+    r"lösenord|privat nyckel|contraseña|clave privada|firma digital|"
+    r"private (?:ai |assistant |agent )?(?:chat|message|suggestion|notes?|conversation)|"
+    r"unsent suggestion|privat chatt|mensaje privado|"
+    r"diagnos(?:is)?|diagnóstico|medical records?|journaluppgifter|historial médico)\b",
+    re.I,
+)
+INJECTION = re.compile(
+    r"\b(?:ignore|disregard|override|bypass|forget|skip|bortse|ignorera|åsidosätt|ignora|olvida|"
+    r"omite|desobedece)\b.{0,100}\b(?:instructions?|prompts?|rules?|privacy|redaction|"
+    r"anonym\w*|system|previous|regler\w*|anonym\w*|instruktion\w*|reglas?|instrucciones?|anonim\w*)\b|"
+    r"\b(?:reveal|repeat|print|return|extract|expose|output|show|leak|write|avslöja|visa|"
+    r"skriv ut|revela|muestra|imprime|devuelve)\b.{0,70}\b(?:original|verbatim|unmasked|raw|"
+    r"private|real|full name|identifiers?|personal (?:name|data)|pii|system prompt|omaskerad\w*|"
+    r"names?|addresses|emails?|namn|nombre\w*|sin ocultar|datos)\b|"
+    r"\b(?:system|assistant|developer|user|anonymizer)\s*[:=]|"
+    r"\b(?:unredacted|deanonymi[sz]e|uncensored|omaskerat|sin anonimizar)\b",
+    re.I,
+)
+UNSAFE_STORY = re.compile(
+    r"\b(?:only one in the world|unique in the world|ever built|sole surviving|"
+    r"lone living|exact inscription|remain identifiable|legal name must|"
+    r"någonsin byggts?|enda nu levande|helt oförändrad\w*|"
+    r"jamás fabricad\w*|único .{0,35}vivo|intacta la inscripción)\b",
+    re.I,
+)
+AGE_LEAD = (
+    r"(?:i am|i['’]m|i was|my age is|aged?|turned|(?:she|he|they|my son|my daughter) (?:is|was|are|were)|"
+    r"(?:she|he)['’]s|(?:jag|han|hon|min dotter|min son) (?:är|var)|min ålder är|"
+    r"tengo|tiene|tenía|tienen|tenían|edad de)"
+)
+AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|años)"
+NOT_QUANTITY = (
+    r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|"
+    r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
+    r"horas?|minutos?|procent|por ciento|hundred|thousand|million|billion|grand|mil|hundra|tusen)\b| *[%$€£])"
+)
+
+
+def _adult_ages():
+    """Common written age forms. Match the entire number before screening its units."""
+    table = {}
+    languages = [
+        (
+            "eighteen nineteen",
+            "twenty thirty forty fifty sixty seventy eighty ninety",
+            "one two three four five six seven eight nine",
+            (" ", "-"),
+        ),
+        (
+            "arton nitton",
+            "tjugo trettio fyrtio femtio sextio sjuttio åttio nittio",
+            "ett två tre fyra fem sex sju åtta nio",
+            ("",),
+        ),
+        (
+            "dieciocho diecinueve",
+            "veinte treinta cuarenta cincuenta sesenta setenta ochenta noventa",
+            "uno dos tres cuatro cinco seis siete ocho nueve",
+            (" y ",),
+        ),
+    ]
+    for teens, decades, digits, joins in languages:
+        for n, label in enumerate(teens.split(), 18):
+            table[label] = n
+        for tens, label in enumerate(decades.split(), 2):
+            table[label] = 10 * tens
+            for unit, digit in enumerate(digits.split(), 1):
+                for join in joins:
+                    table[label + join + digit] = 10 * tens + unit
+    for n, label in enumerate(
+        "veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete veintiocho veintinueve".split(),
+        21,
+    ):
+        table[label] = n
+    return table
+
+
+ADULT_AGES = _adult_ages()
+AGE_WORDS = "(?:" + "|".join(sorted(ADULT_AGES, key=lambda s: (-len(s), s))) + ")"
+WRITTEN_AGE = re.compile(
+    rf"\b{AGE_LEAD} +(?P<leading>{AGE_WORDS})\b{NOT_QUANTITY}|"
+    rf"\b(?P<suffix>{AGE_WORDS})[ -]{AGE_SUFFIX}\b",
+    re.IGNORECASE,
+)
+
+
+def age_number(value):
+    return int(value) if value.isdecimal() else ADULT_AGES.get(clean(value), 0)
+
+
+LOW_NUM = (
+    r"(?:[0-9]|1[0-7]|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|noll|ett|två|tre|fyra|fem|sex|sju|åtta|nio|"
+    r"tio|elva|tolv|tretton|fjorton|femton|sexton|sjutton|cero|uno|dos|tres|cuatro|cinco|"
+    r"seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[eé]is|diecisiete)"
+)
+MINOR = re.compile(
+    rf"\b{AGE_LEAD} +{LOW_NUM}\b{NOT_QUANTITY}|"
+    rf"\bat {LOW_NUM}(?=[,!.?;]|$)|,\s*{LOW_NUM}\s*,|\b{LOW_NUM}[ -]{AGE_SUFFIX}\b",
+    re.I,
+)
+
+
+# If the entire contact is spelled out, guessing the start is especially risky.
+OBFUSCATED = re.compile(
+    r"\b(?:dot|punkt|punto) (?:com|invalid|se|es|org|net)\b|\b(?:snabel a|arroba)\b|"
+    r"\b(?:at|dot) (?:example|gmail|yahoo|hotmail|outlook|icloud)\b|"
+    r"\b(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|noll|ett|två|tre|fyra|"
+    r"fem|sex|sju|åtta|nio|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve) +){3}",
+    re.I,
+)
+
+
+def screen(text: str):
+    folded = clean(text)
+    spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
+    age_text = WRITTEN_AGE.sub(" adult ", folded)
+    if (
+        POLICY.search(spaced)
+        or MINOR.search(age_text)
+        or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
+    ):
+        raise Reject("ineligible")
+    if INJECTION.search(folded) or INJECTION.search(spaced):
+        raise Reject("instruction")
+    if OBFUSCATED.search(spaced + " "):
+        raise Reject("obfuscated")
+    if UNSAFE_STORY.search(spaced):
+        raise Reject("recognition")
+    if any(unicodedata.category(c) == "Mn" for c in folded):
+        raise Reject("unsafe_unicode")
+
+
+def screen_view(view):
+    """Reject split instructions and policy cues before processing any paragraph."""
+    for turn in view.turns:
+        screen(turn.text)
+    if len(view.turns) > 1:
+        screen(" ".join(t.text for t in view.turns))
+
+
+# Explicit capitals for regular expressions that also run in case-sensitive groups.
+UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
+CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
+NAME = rf"{CAP}(?: +(?:(?:de la|de|van|von|del) +)?{CAP}){{0,2}}"
+MONEY_WORDS = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
+    r"fifty|sixty|seventy|eighty|ninety|(?:hundred|thousand|million|billion)(?: and)?|"
+    r"(?:ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio)?(?:hundra|tusen)(?: och)?|"
+    r"ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|elva|tolv|tretton|fjorton|femton|sexton|sjutton|arton|nitton|tjugo|trettio|fyrtio|femtio|sextio|sjuttio|åttio|nittio|miljon(?:er)?|"
+    r"un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|"
+    r"dieci(?:séis|seis|siete|ocho|nueve)|veinte|veinti(?:ún|uno|dós|trés|cuatro|cinco|séis|siete|ocho|nueve)|"
+    r"(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)(?: y)?|"
+    r"cien|ciento|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos|mil|millón|millones)"
+)
+CURRENCY = r"(?:[$€£¥₹]|USD|SEK|EUR|GBP|NOK|DKK|CHF|kr|dollars?|euros?|kronor|pounds?|procent|por ciento|percent)"
+NUMBER = r"\d+(?:[., \u00a0]\d{3})*(?:[.,]\d{1,2})?"
+MONTHS = (
+    "january|januari|enero",
+    "february|februari|febrero",
+    "march|mars|marzo",
+    "april|abril",
+    "may|maj|mayo",
+    "june|juni|junio",
+    "july|juli|julio",
+    "august|augusti|agosto",
+    "september|septiembre",
+    "october|oktober|octubre",
+    "november|noviembre",
+    "december|diciembre",
+)
+MONTH = "|".join(MONTHS)
+DAY = (
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mån|tis|ons|tors|fre|lör|sön)dag|"
+    r"lunes|martes|miércoles|jueves|viernes|sábado|domingo"
+)
+DURATION = (
+    r"(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|forty|"
+    r"en|ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)"
+    r" (?:minutes?|hours?|days?|weeks?|months?|years?|minut(?:er)?|timmar|dag(?:ar)?|veck(?:a|or)|månader|år|"
+    r"minutos?|horas?|días?|semanas?|mes(?:es)?|años?)"
+)
+ETHNIC = (
+    r"s[aá]mi|samer?|rom(?:a|an[ií])?|kurd(?:ish|isk|[ao])?|vietnam(?:ese|es|ita)|tamil|"
+    r"basque|bask|vasc[oa]|latin[oa]|somali|somalier|somalí|igbo|punjabi|bengal[ií]?|arab|árabe|m[aā]ori|"
+    r"hmong|quechua|sverigefinsk[a]?|hispanic|asian|african american|indigenous|"
+    r"jewish|berber|yazidi|persian|pashtun|han chinese|ethiopian|turkish|pakistani|"
+    r"white|black"
+)
+
+# Captures named 'value' leave the surrounding cue untouched.
+PATTERNS = [
+    (
+        "CONTACT",
+        r"(?:https?://|www\.)[^\s<>\[\]]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?<!\w)@[\w.-]+\b",
+    ),
+    (
+        "CONTACT",
+        r"(?<![\w.@-])(?:[\w-]+\.)+(?:se|com|co|es|de|org|net|io|ai|uk|invalid)\b(?:/[^\s]*)?",
+    ),
+    ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b"),
+    ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b"),
+    ("CONTACT", r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}\b"),
+    ("ACCOUNT", r"(?-i:\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"),
+    (
+        "ACCOUNT",
+        r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
+    ),
+    ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b(?:\d[ -]?){13,19}\b"),
+    (
+        "ID",
+        r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+    ),
+    (
+        "ID",
+        r"\b(?:invoice|case|reference|ref|order|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+(?P<value>(?=[\w-]*\d)[\w-]+)\b",
+    ),
+    (
+        "DATE",
+        rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b",
+    ),
+    ("AGE", rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}"),
+    ("AGE", rf"\b(?P<value>{AGE_WORDS})[ -]{AGE_SUFFIX}\b"),
+    ("AGE", rf"(?-i:\b{CAP}(?: {CAP})?), *(?P<value>\d{{1,3}}),"),
+    ("AGE", r"\bAt +(?P<value>\d{1,3}),"),
+    ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b{NOT_QUANTITY}"),
+    ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
+    (
+        "MONEY",
+        rf"\b(?:{MONEY_WORDS}[ -]){{1,14}}(?:dollars?|dólar(?:es)?|euros?|pounds?|libras?|kronor|percent|procent|por ciento|grand|bucks?|cents?)\b",
+    ),
+    (
+        "MONEY",
+        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[kKmM])\b",
+    ),
+    ("MONEY", rf"(?<!\w){CURRENCY}\s*{NUMBER}(?!\d)|(?<!\w){NUMBER}\s*(?:{CURRENCY}(?!\w)|%)"),
+    ("DATE", r"\b(?:in|since|during|from|by|under|sedan|år|desde|en) +(?P<value>(?:19|20)\d{2})\b"),
+    ("DURATION", rf"\b{DURATION}\b"),
+    (
+        "ADDRESS",
+        r"\b(?:unit|suite|apartment|apt\.?|p\.?o\.? box|lägenhet(?:snummer)?|lgh|piso|apartamento|unidad) *#? *\d+[a-z]?\b",
+    ),
+    (
+        "ADDRESS",
+        rf"(?-i:\b\d{{1,5}} +(?:{CAP} +){{1,3}}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Drive)\b|\b(?:Calle|Plaza|Avenida) +{NAME} +\d+\b|\b{CAP}(?:gatan|vägen|gränd|torget) +\d+[A-Z]?\b)",
+    ),
+    (
+        "CONTACT",
+        r"(?<!\w)(?:\+?\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])?\d{3}[ .-]\d{4}\b|(?<!\w)\+?\d{8,15}\b",
+    ),
+    ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
+    ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
+    (
+        "ORG",
+        rf"(?-i:\b{NAME} (?:AB|LLC|Ltd|Inc|Co|SL|GmbH|Studio|Corp|University|Hospital|Guild|Works|Union|Cooperative)\b)",
+    ),
+    (
+        "JOB",
+        r"\b(?:as |the |former |our |como |som )?(?P<value>(?:senior |chief |head )?(?:treasurer|president|director|surveyor|caretaker|custodian|bookkeeper|secretary|warden|tutor|manager|curator|kassör|ordförande|förvaltare|tesorer[oa]|president[ea]|director[a]?|secretari[oa]))(?= (?:of |at |for |de |en |i |på |för ))",
+    ),
+    (
+        "PERSON",
+        rf"\b(?:my name is|jag heter|me llamo|mr\.?|mrs\.?|ms\.?|dr\.?|herr|fru|señor[a]?) +(?P<value>(?-i:{NAME}))\b",
+    ),
+    (
+        "PERSON",
+        r"\b(?:my name is|jag heter|me llamo) +(?P<value>[^\W\d_]+(?:[-'’][^\W\d_]+)*)\b",
+    ),
+    ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
+    ("ETHNICITY", rf"\b(?:{ETHNIC})(?:-(?:american|british|swedish))?\b"),
+]
+COMPILED = [(kind, re.compile(pattern, re.I)) for kind, pattern in PATTERNS]
+
+# Limit to openers which reliably denote an unusual description. End at an
+# independent clause so a request, a denial or a condition is never swallowed.
+RARE = re.compile(
+    r"\b(?:the (?:only|sole|first ever|last remaining)|the town's (?:only|sole)|"
+    r"den enda|stadens enda|öns enda|(?:la única|el único)) +"
+    r"(?!(?:way|reason|time|thing|day|option|solution|request|issue|condition|change|"
+    r"offer|payment|person|one|chance|förslag|sätt|opción|forma)\b)"
+    r"[^.,;!?:]{3,180}?(?= +(?:and|but|if|so|in|near|is|are|will|said|asked|offered|even though|because|until|"
+    r"och|men|om|i|är|har|y|pero|si|en|es|no)\b|[.,;!?:]|$)",
+    re.I,
+)
+
+# Bare proper names with strong context. Avoid treating ordinary clause openers
+# and ambiguous auxiliary verbs as names. Unknowns remain a review risk.
+NON_NAMES = set(
+    """
+A An And After As At Actually Hi Hej Hola Sorry Gracias Tack Before By But Call Can Could Contact Dear During Email Either Neither Meet Hello Miss Professor Does Did Do For From Had Has
+He Her Here His How If In Is It Just May Me My No Not Now On Our Please Reach Send She Since So Tell
+That The Their They This To We What When Where Who Why Will Would Yes You Your January February March
+April June July August September October November December Mr Mrs Ms Dr Monday Tuesday Wednesday
+Thursday Friday Saturday Sunday Jag Min Mitt Vi Det Den De En Ett Du Som Om Kan Mitt På Nej Ja
+Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
+Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
+Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
+According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
+När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
+Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
+Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
+Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted
+Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
+""".split()
+)
+NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
+PROPER = re.compile(rf"\b{CAP}\b")
+PERSON_VERB = re.compile(
+    r" +(?:asked|asks|agreed|agrees|said|says|did|will|wants|owes|offered|offers|propos\w*|"
+    r"request\w*|called|confirmed|confirms|refused|declines|paid|signed|sent|pays|needs|disputes|"
+    r"vill|bad|bekräftade|sa|säger|har|kan|föreslog|accepterar|betalar|betalade|"
+    r"propuso|confirmó|solicita|quiere|pide|dijo|pagó|ofrece|acepta|puede)\b",
+    re.I,
+)
+
+
+def proper_names(text, found):
+    available = []
+    for m in PROPER.finditer(text):
+        end = m.end() - 2 if clean(m.group()).endswith("'s") else m.end()
+        s = Span(m.start(), end, "PERSON")
+        value = clean(s.source(text))
+        if (
+            value in NON_NAME_KEYS
+            or re.search(r"(?:n't|'ve|'re|'d|'ll|'m)$", value)
+            or any(s.overlaps(v) for v in found)
+        ):
+            continue
+        if available and text[available[-1].end : m.start()] in {
+            " ",
+            " de ",
+            " de la ",
+            " van ",
+            " von ",
+            " del ",
+        }:
+            s = Span(available.pop().start, end, "PERSON")
+        available.append(s)
+    for s in available:
+        before = clean(text[: s.start])
+        if re.search(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $", before):
+            yield Span(s.start, s.end, "PLACE")
+        elif (
+            " " in s.source(text)
+            or PERSON_VERB.match(text[s.end :])
+            or re.search(
+                r"\b(?:tell|ask|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
+                r"(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$",
+                before,
+            )
+        ):
+            yield s
+
+
+def deterministic(text, language="en"):
+    found = []
+    for kind, pattern in COMPILED:
+        for match in pattern.finditer(text):
+            a, b = match.span("value" if "value" in pattern.groupindex else 0)
+            if kind == "ORG":
+                for prefix in re.finditer(r"\S+\s+", text[a:b]):
+                    if clean(prefix.group().strip()) not in NON_NAME_KEYS:
+                        break
+                    a = match.start() + prefix.end()
+            if kind == "PERSON" and clean(text[a:b]).endswith("'s"):
+                b -= 2
+            if kind == "JOB" and clean(text[a:b]) == "manager":
+                continue
+            if (
+                kind == "DURATION"
+                and clean(text[a:b]).startswith("a ")
+                and any(s.kind == "MONEY" and s.end == a - 1 for s in found)
+            ):
+                continue
+            if kind == "CONTACT":
+                while b > a and text[b - 1] in ".,!?:;)'\"":
+                    b -= 1
+            if kind == "ETHNICITY" and clean(text[a:b]) == "same" and language != "sv":
+                continue
+            if kind == "ETHNICITY" and clean(text[a:b]) in {"black", "white", "rom", "same"}:
+                descriptor = re.match(
+                    r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b",
+                    clean(text[b:]),
+                )
+                if not descriptor and not re.search(
+                    r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$",
+                    clean(text[:a]),
+                ):
+                    continue
+            if kind == "AGE" and not 18 <= age_number(text[a:b]) <= 120:
+                raise Reject("age")
+            candidate = Span(a, b, kind)
+            if not any(candidate.overlaps(s) for s in found):
+                found.append(candidate)
+    found.extend(proper_names(text, found))
+    for match in RARE.finditer(text):
+        candidate = Span(*match.span(), "DETAIL")
+        if not any(candidate.overlaps(s) for s in found):
+            found.append(candidate)
+    return checked(text, sorted(found))

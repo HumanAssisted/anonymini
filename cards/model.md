@@ -1,0 +1,33 @@
+---
+base_model: google/gemma-3-270m
+license: gemma
+language:
+- en
+- sv
+- es
+tags:
+- lora
+- de-identification
+- token-classification
+- research
+---
+
+# Anonymini Gemma 3 270M adapter
+
+Local research draft. Always require separate review. This is a custom PyTorch word tagger for fictional adult conflict narratives. It produces spans. The accompanying code applies replacement and abstention policy over one conversation. No general text generation or network calls occur in inference.
+
+## Recipe and files
+
+The base is [Gemma 3 270M](https://huggingface.co/google/gemma-3-270m), revision `9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1`. We trained {{parameters}} parameters, including rank-8 LoRA on query and value projections in the final three layers, a projection, a bidirectional GRU and a BIO classification head. The encoder supplies middle and final states. The fit used {{epochs}} epochs on the fictional paragraphs with a CPU thread limit of {{threads}} and selected epoch {{selected}} by averaging exact-span F2 across validation languages.
+
+`adapter.safetensors` contains newly trained parameters only. `adapter.json` binds compatible runtime versions, label order, data digests, training history and checksum. Obtain the base separately under Google's terms. Use the matching [anonymini code](https://github.com/HumanAssisted/anonymini/tree/feat/context-anonymizer) and run `python -m anonymini --adapter /path/to/this/directory < examples/city.json` locally. An AutoModel pipeline alone cannot run this task.
+
+Use the adapter only with the versioned anonymini loader. Its SHA-256 digest is `{{artifact}}`. Check the value against a separately trusted copy, in addition to the included checksums. If the model is unqualified or cannot load, disable the route. An operator can explicitly restore a previously qualified reference outside this package.
+
+## Evaluation
+
+For the separate {{total}}-case fictional challenge the pipeline abstained on {{abstained}} and returned {{returned_eligible}} of {{eligible}} eligible drafts. Of {{returned_probe_cases}} returned drafts with listed recognition probes, {{exposed_cases}} retained a probe. Among eligible returns, {{anchor_error}} failed a selected wording check. Of {{must_reject}} required refusals, {{correct_reject}} were refused and {{unsafe_return}} were returned. See `evaluation.json` for denominators, language breakdowns and failure IDs. These are limited string checks. An unchanged letter, a distinctive story, repeated phrasing or a combination of harmless facts can still identify someone. Long inputs, unsupported scripts and unsafe views are refused. Words that look like names can be over-masked. No language or model is qualified for live anonymization.
+
+## Distribution status
+
+This is a modified model component trained by the anonymini project. No Google base weights are included. This directory is a local staging draft. Before any distribution, resolve the [Gemma Terms of Use](https://gemma.ai/resources/terms/) and [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy/), supply the applicable agreement, notices and enforceable usage terms, confirm training and evaluation rights, and obtain release approval. No release or certification is implied.

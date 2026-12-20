@@ -1,0 +1,55 @@
+---
+license: mit
+language:
+- en
+- sv
+- es
+task_categories:
+- token-classification
+tags:
+- synthetic
+- de-identification
+- privacy
+configs:
+- config_name: default
+  data_files:
+  - split: train
+    path: data/train.jsonl
+  - split: validation
+    path: data/validation.jsonl
+---
+
+# Anonymini fictional paragraphs
+
+Local draft for training a small model to flag identifying spans in adult disputes. Edition `{{edition}}` contains {{train}} training paragraphs and {{validation}} validation paragraphs in English, Swedish and Spanish. Follow the MIT license in this directory for the original synthetic dataset.
+
+## Source and review
+
+The project authors used OpenAI Codex to write original templates, phrases, span boundaries and hard negatives. A deterministic generator fills the slots and adds individually authored narratives. A separate rule-based scanner supplies the first pass. No application connection, user text, private messages, identity documents, signing material, minors, protected evaluations, scraped text or hosted model output is needed to regenerate the training rows. Real place names and common names can coincide with people or events by chance. Example domains and phone numbers are fictional.
+
+Codex reviewed all {{reviewed}} paragraphs in the two splits, grouped by common wording with each set of substitutions visible. The scanner differed from the final labels on {{disagreements}} paragraphs. Corrections were made in the source templates or the scanner before recording the accepted checksums. The same assistant wrote and reviewed the data. No independent human approval is implied. A separate evaluation used Gemini Neon XHigh. Its conversations and answers are excluded from these splits.
+
+## Fields
+
+Each line is a JSON object. `text` is one fictional paragraph. `target` is its controlled rewrite. `spans` are the authored labels used by the trainer and `seed_spans` are the noisier first pass. Offsets are half-open Unicode code point ranges in the original string. `language` is the declared language. `source` names the generator edition. `id` and `family` are reproducible identifiers for synthetic review and split tests only. `review` records the review level. Training consumes just the source text and the authored span labels.
+
+Person, organization, place, address, contact, account, reference ID, age, ethnicity, amount, date, duration, event, occupation and distinctive description are covered. The target can coarsen a location or age further when other clues appear. Each row starts a new label scope. A training paragraph does not demonstrate conversation-level safety.
+
+## Reproduce and inspect
+
+The [generator and review records](https://github.com/HumanAssisted/anonymini/tree/feat/context-anonymizer/research) pin the exact content of every reviewed example. Verify `SHA256SUMS` before reading. A simple local example follows.
+
+```python
+from pathlib import Path
+import json
+
+with Path("data/train.jsonl").open(encoding="utf-8") as raw:
+    example = json.loads(next(raw))
+for span in example["spans"]:
+    print(span["kind"], example["text"][span["start"]:span["end"]])
+print(example["target"])
+```
+
+## Limits
+
+The generator uses separate templates and case-folded entity values for validation. Repeated wording, limited vocabulary, unnatural combinations and template imbalance make these splits optimistic. Some generated sentences have awkward grammar. The examples cannot establish privacy, cultural coverage, eligibility or suitability for real records. Inspect failures by language, probe recognition and linkability, and keep uncertain cases out of downstream data.

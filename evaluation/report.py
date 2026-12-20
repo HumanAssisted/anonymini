@@ -1,0 +1,95 @@
+"""Replay a local checkpoint and print only aggregate evidence and fictional case IDs."""
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+from anonymini.model import LABELS, checksum, decode_labels, load
+from anonymini.schema import KINDS, strict_json
+from research.corpus import annotations
+from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
+from research.train import batches, prepare, validate
+
+from .score import PINS, evaluate
+from .validation import transformations
+
+
+def span_breakdown(model, rows):
+    import torch
+
+    by_kind = {k: Counter(tp=0, fp=0, fn=0) for k in KINDS}
+    with torch.inference_mode():
+        for part in batches(rows):
+            tags = model([r["text"] for r in part]).argmax(-1).tolist()
+            for row, pred in zip(part, tags, strict=True):
+                guess = set(decode_labels(row["text"], pred[: len(row["labels"])]))
+                truth = set(annotations(row))
+                for label, spans in (
+                    ("tp", guess & truth),
+                    ("fp", guess - truth),
+                    ("fn", truth - guess),
+                ):
+                    for s in spans:
+                        by_kind[s.kind][label] += 1
+    return by_kind
+
+
+def report(directory):
+    meta = strict_json((directory / "adapter.json").read_bytes())
+    return replay(load(directory), meta)
+
+
+def replay(model, meta):
+    fit = meta["experiment"]
+    training, training_id = prepare("train", TRAIN_REVIEW, require_all=True)
+    validation, validation_id = prepare("validation")
+    if (
+        fit["review_sha256"] != checksum(TRAIN_REVIEW)
+        or fit["validation_review_sha256"] != checksum(VALIDATION_REVIEW)
+        or fit["train_sha256"] != training_id
+        or fit["validation_sha256"] != validation_id
+    ):
+        raise ValueError("mismatched corpus")
+    observed = validate(model, validation)
+    history = fit["history"]
+    if (
+        not 1 <= len(history) <= 12
+        or [r["epoch"] for r in history] != list(range(1, len(history) + 1))
+        or max(history, key=lambda r: (r["macro_f2"], -r["overredacted"]))["epoch"]
+        != fit["selected_epoch"]
+    ):
+        raise ValueError("inconsistent model selection")
+    selected = history[fit["selected_epoch"] - 1]
+    if any(selected[k] != value for k, value in observed.items()):
+        raise ValueError("validation replay changed")
+    by_kind = span_breakdown(model, validation)
+    if any(sum(c[k] for c in by_kind.values()) != observed[k] for k in ("tp", "fp", "fn")):
+        raise ValueError("category totals changed")
+    return {
+        "adapter_sha256": meta["sha256"],
+        "base_revision": meta["revision"],
+        "inputs": {
+            "train": len(training),
+            "validation": len(validation),
+            "labels": len(LABELS),
+            "train_sha256": training_id,
+            "validation_sha256": validation_id,
+            "review_sha256": checksum(TRAIN_REVIEW),
+            "validation_review_sha256": checksum(VALIDATION_REVIEW),
+            "evaluation_sha256": PINS,
+        },
+        "selected_epoch": fit["selected_epoch"],
+        "validation": observed,
+        "span_counts": by_kind,
+        "validation_drafts": transformations(validation, model),
+        "dev": evaluate(model, suite="dev"),
+        "blind": evaluate(model, suite="blind"),
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--adapter", required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(report(args.adapter), indent=2, ensure_ascii=False, sort_keys=True))

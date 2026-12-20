@@ -1,0 +1,152 @@
+# anonymini
+
+Anonymini makes local, reviewable drafts of adult conversations. It replaces names, finances, ages, places, ethnicities and distinctive parts of a story while keeping the surrounding words in order. It can decline the whole conversation. This is a research prototype for **fictional input only**.
+
+> I could meet in Södermalm if we keep the rent unchanged.
+>
+> I could meet in **a district in Stockholm** if we keep the rent unchanged.
+
+In isolation, Stockholm becomes **a larger city in Sweden**. If the city and neighborhood both occur, the same policy broadens them to **a city** and **an urban district**. An unusual job can become `[JOB_1]`. A description like “the kiosk with the copper whale on its roof” can become `[DETAIL_1]`. A proposal remains a proposal, including the words *if*, *might* and *did not*.
+
+**Limits.** Drafts can retain identifying clues, overgeneralize or confuse people. Rewording a story alone cannot establish anonymity. Keep drafts under the same access controls as the original, even if every check passes. Never use a draft as evidence of consent, approval, identity or a successful intervention. No product connector, upload or export authorization is included.
+
+## Try it locally
+
+Use Python 3.11. The rules and synthetic data tools run with the standard library. Run from this checkout.
+
+```sh
+python3 -m anonymini --rules < examples/city.json
+python3 -m anonymini --rules < examples/district.json
+python3 -m anonymini --rules < examples/compound.json
+```
+
+The first pass is intentionally incomplete. It gives a reviewer an initial set of spans. For the learned pass, install the optional dependencies, supply the pinned base and use a local adapter.
+
+```sh
+uv venv --python 3.11
+source .venv/bin/activate
+uv pip install --torch-backend cpu -e '.[model]'
+```
+
+The base is [google/gemma-3-270m](https://huggingface.co/google/gemma-3-270m) at revision `9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1`. This small text model has 268,098,176 parameters. Its gated files require access under [Google's terms](https://gemma.ai/resources/terms/). If the snapshot is already cached, skip the download. Otherwise, after obtaining access, fetch only these files into the default Hugging Face cache.
+
+```sh
+hf download google/gemma-3-270m --revision 9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1 \
+  model.safetensors config.json tokenizer.json tokenizer_config.json \
+  tokenizer.model added_tokens.json special_tokens_map.json generation_config.json
+```
+
+An alternate local snapshot can be supplied through `ANONYMINI_BASE`. File digests and loading diagnostics must match. The model code does not download files, execute remote code, load pickles or silently switch to rules if an adapter is missing. No weights are in Git.
+
+```sh
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+nice -n 19 python -m research.train --epochs 7 --threads 1 --require-all \
+  --decisions research/train-review.jsonl --output artifacts/experiment-1
+python -m anonymini --adapter artifacts/experiment-1 < examples/city.json
+```
+
+Training defaults to one CPU thread. The `--threads` option accepts 1 or 2. The fit stops below 12 GiB free on the output volume or above 4 GiB peak resident memory. It can cross those limits between checks. It uses no GPU. Each experiment requires a new directory.
+
+For reproducible selection add `--expected-sha256` with a trusted, separately obtained digest of `adapter.safetensors`. An unavailable or mismatched checkpoint fails closed. Keep the application route disabled until a model qualifies per language. To roll back, select a previously verified directory and pin, or restore a previously qualified reference at the caller. This repository does not provide a qualified hosted reference or automatic failover.
+
+## What goes in and comes out
+
+Send one UTF-8 JSON object on standard input. The caller supplies a single authorized view and one paragraph per turn, in original order. Side labels A and B carry no user IDs. A private request may have only one speaker. Never join separate private views. English (`en`), Swedish (`sv`) and Spanish (`es`) are experimental. These are caller-declared languages. There is no reliable language detection.
+
+```json
+{"language":"en","view":"shared","turns":[{"speaker":"A","text":"I could pay $875, but not $975."},{"speaker":"B","text":"I accept $875 if you wait."}]}
+```
+
+Example draft, with fresh speaker labels on each call.
+
+```json
+{"status":"review","turns":[{"speaker":"Speaker 45a0cf72a528f6cf8aed2172","text":"I could pay [MONEY_1], but not [MONEY_2]."},{"speaker":"Speaker 9b01a782100f3ad2967cb6fd","text":"I accept [MONEY_1] if you wait."}]}
+```
+
+- Exit 0 returns a candidate for review. Exit 2 on a rejected request returns a short code such as `{"status":"abstain","reason":"ambiguous"}`. No partial turns, original-to-placeholder maps, names or identifiers accompany a rejection.
+- The CLI accepts at most 32 KiB, 32 turns and 1,600 code points per paragraph. The learned path also limits each paragraph to 256 model tokens and 256 word or punctuation units. Split paragraphs upstream only at natural boundaries within the same view. Oversize input is rejected whole. Controls, mixed scripts, noncanonical Unicode, literal placeholder markup, unexpected metadata and duplicate JSON keys can cause rejection.
+- Repeated mentions use local aliases. Numbers on people and amounts reflect encounter order and have no cross-conversation meaning. Age bands cover 18–29, 30–49, 50–69 and 70+. An identical amount string gets the same placeholder. Different spellings or units can receive different labels. The renderer never converts currency. A single date receives a broad within-year period where unambiguous. Multiple fully specified dates become `[DATE_ORDER_1]`, `[DATE_ORDER_2]` and so on, ranked from the earliest even when mentioned out of order. Ambiguous dates can lose ordering information. Durations retain their unit. Unusual roles, events, organizations and combinations can require broader wording or rejection.
+- Spoken-out contacts, ambiguous surnames, suspected instructions, underage cues, identity material and secrets are vetoes. Screening is heuristic. Absence of a cue never confirms eligibility. Keep all originals intact and exclude real people, private assistant messages, signing evidence, minors and protected benchmarks from this experiment.
+
+### HAI preparation boundary
+
+The readable `review` response is intentionally incompatible with a detached training copy. `anonymini.hai.typed_candidate` is a separate, conservative **schema check** for an English two-party preparation request and a candidate returned by an independently selected provider. It preserves the input's already-local A/B order across up to 12 turns and accepts only closed acts, subjects, timing and at most one age, region or amount band for the whole view. Anything else returns `{"reject":true}`. It can reject upstream placeholders outside this subset.
+
+The checker cannot verify semantic grounding, infer consent or approve an export. The integrating system must establish adult eligibility and view authorization, screen original material, independently check every act and its direction, separate subsequent observations from interventions, and withhold small or linkable cohorts. A reference route must be separately qualified by language. No raw input, typed candidate or associated metadata goes to a model service through this package.
+
+## How the adapter works
+
+1. A deterministic scanner labels direct identifiers, financial values, ages, selected locations and phrases. The entire view is screened for exclusions before neural inference.
+2. The Gemma tokenizer supplies code point offsets. A word-level classifier can mark a currency symbol without consuming neighboring punctuation even when they share a token. The model combines layer 10 and final representations with a projection and bidirectional GRU. Rank-8 LoRA adapts the query and value projections of layers 15–17. Only 421,791 parameters are trainable. The model predicts BIO labels. It never writes replacement prose.
+3. The renderer combines exact spans, resolves unique aliases, looks for combinations across the view and copies text outside approved spans verbatim. It vetoes conflicting offsets and selected meaning changes. An independent envelope and residual check can withhold a draft. Neither check can rule out recognition by someone familiar with the story.
+
+## Generate and review training data
+
+```sh
+python -m research.corpus
+mkdir -p artifacts
+python -m research.review queue --split train > artifacts/queue.jsonl
+python -m research.review queue --prompts --only-disagreements --limit 1
+python -m research.review check --decisions research/train-review.jsonl --require-all
+python -m research.review check --split validation --decisions research/validation-review.jsonl --require-all
+```
+
+The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **3,600 training and 135 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
+
+Each queue entry contains the fictional source, deterministic seed spans, authored proposal, rendered target and a binding to that exact review. Compare one paragraph at a time. Check for direct identifiers, details that could be joined, lost constraints and changes to consent. Exclude unresolved cases.
+
+Codex wrote the templates and checked every variation grouped by its shared sentence, including each substitution and the differences with the deterministic pass. Twenty-two individually authored narratives add repeated names, changing offers and dates. Corrections went into the generator and scanner, followed by another check of changed rows. The [training decisions](research/train-review.jsonl) and [validation decisions](research/validation-review.jsonl) cover every paragraph. This is a single-assistant review. Independent human review is outstanding.
+
+| Split | English | Swedish | Spanish | Sentence families | Labeled spans | Unchanged | Rules differed from labels |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Training | 1,811 | 895 | 894 | 444 | 5,720 | 166 | 1,389 |
+| Validation | 47 | 44 | 44 | 60 | 189 | 30 | 36 |
+
+Examples range from 20 to 174 characters in training and from 25 to 88 in validation. The model has little evidence for long paragraphs. Similar wording and reused values within a split can inflate scores.
+
+The optional `--prompts` format prepares one self-contained fictional review per JSON line. It never calls a provider. `--only-disagreements` lets a reviewer prioritize mismatches, and `--limit` caps the number of returned paragraphs. A local human or frontier reviewer can return one JSON object per reviewed row. Copy the exact `id` and `binding` from the queue. Set `reviewer` to `human`, `codex` or `frontier`. Use `decision` equal to `approve` or `exclude` with `spans: []`. For `correct`, supply all corrected spans in order using `start`, `end` and `kind`. No replacement prose or additional fields are accepted. Corrections may add coverage or change a category. If previously labeled text needs to be uncovered, fix the authored template and review again. Bindings detect mismatches and do not authenticate reviewers.
+
+```sh
+python -m research.review check --decisions artifacts/decisions.jsonl --require-all
+nice -n 19 python -m research.train --epochs 7 --decisions artifacts/decisions.jsonl --require-all \
+  --output artifacts/reviewed-experiment
+```
+
+Omitting `--require-all` allows partial training review. Packaging requires coverage of both splits with the checked-in ledgers. Checks fail on duplicate, unknown or stale decisions. A changed split needs a new experiment and evaluation. Never give an external reviewer application text or a real transcript. The included reference fixtures are isolated from training.
+
+## Reproduce the evaluation
+
+```sh
+python -m unittest discover -v
+nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 > artifacts/replay.json
+```
+
+The standard library runs the rules, fixture, contract and dataset tests. The optional model tests require `ANONYMINI_TEST_ADAPTER` as shown below. [The report](evaluation/results.json) records model, source and fixture hashes, language counts, span types, abstentions, known failures and cohort checks. It contains no input text. Checkpoints are selected by the mean of the three language F2 scores on exact spans. F2 weights recall more than precision. Ties prefer fewer changes to clean paragraphs, then the earlier epoch. Validation measures model selection on generated text.
+
+Two separate fictional challenge suites exercise the full conversation. The 54 development cases include 30 from an independent Gemini Neon XHigh session and 24 authored by Codex. They informed changes. The 24 additional cases were written in a fresh Neon XHigh session, eight in each language. Their inputs, expected outcomes, probes and reference responses were frozen before scoring. They served as the first blind check for this version. Future model comparisons need a fresh independent set. No private transcript or product benchmark enters either suite.
+
+- The mask baseline replaces number patterns, contacts, amounts and some capitalized pairs with a single marker. It never abstains.
+- The rules path uses the same view policy and renderer as the learned path. The Gemma path can add or expand spans. A model cannot retract a rule match.
+- A separate Gemini Neon XHigh pass received the [reference instructions](evaluation/reference-prompt.txt), language, fictional turns and case numbers. It received no gold labels or example answers. Answers are fixed for replay. Sharing a model family with the case author may favor the reference. No provider calls occur in evaluation.
+- A returned rewrite fails a privacy probe when it retains a listed source phrase after case, accent and punctuation normalization. The scorer also checks parts of multiword names and years in numeric dates. Coarse, approved labels are excluded. Literal tests can miss partial clues and paraphrases. Each refusal of an eligible case counts against coverage.
+- Selected words must remain in order in their original turn. Ten development cases also require the expected pattern of distinct and repeated people. Harmless examples must stay byte-for-byte identical. These checks do not prove preserved meaning. A separate validation pass compares the entire output to the reviewed target.
+- Local audits check the exact speaker envelope, repeated speaker labels, residual identifiers, known clues, repeated six-word strings and rare combinations of label types, view and speaker order. The illustrative rarity threshold is three within a language. These counts flag cases for review. They cannot establish anonymity or account for an observer's outside knowledge.
+
+To inspect the exact reference input offline, run `python -m evaluation.score --suite blind --prompt`. The code only reads pinned fictional fixtures. Run `python -m evaluation.score --suite dev` to reproduce the three baselines without loading Gemma.
+
+## Stage Hugging Face drafts
+
+```sh
+nice -n 19 python -m research.pack --adapter artifacts/experiment-1 --output artifacts/huggingface
+(cd artifacts/huggingface/dataset && shasum -a 256 -c SHA256SUMS)
+(cd artifacts/huggingface/model && shasum -a 256 -c SHA256SUMS)
+ANONYMINI_TEST_ADAPTER=artifacts/huggingface/model nice -n 19 python -m unittest discover -v
+python -m anonymini --adapter artifacts/huggingface/model < examples/district.json
+```
+
+The command stages two local directories for separate repositories. `dataset/` contains the reviewed JSONL splits, dataset card, license and checksums. `model/` contains a versioned adapter, manifest, evaluation evidence, model card, Notice and checksums. Omit `--adapter` to build only the dataset. The destination must be new. Packaging replays the selected epoch and checks the digests for both splits and review records. It cannot certify model provenance or authorize distribution. Check an independently trusted digest before loading weights from another source.
+
+## License and release status
+
+[MIT](LICENSE) covers original code and synthetic training examples in this project. The training recipe uses original fictional paragraphs and no outside teacher completions. The frozen evaluation includes separate Gemini-generated fictional prompts and responses, excluded from the training and dataset packages. Check redistribution rights for these materials before any independent release. The [model card](cards/model.md) is a template for a local draft. Base weights are obtained separately. Before distributing the adapter, obtain release approval and fulfill the [Gemma Terms of Use](https://gemma.ai/resources/terms/) and [Prohibited Use Policy](https://gemma.ai/resources/prohibited_use_policy/), including the applicable agreement, use restrictions and notices. No upload, automatic model release or live route is configured.
