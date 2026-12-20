@@ -400,6 +400,17 @@ PATTERNS = [
         r"[^\W\d_]{2,}(?:er|ist|ian|or|ant|smith|wright|chef|pilot|guide)\b"
         r"(?= +(?:in|of|by|at|on|who|for|from|with)\b|[,.;:]|$)",
     ),
+    (
+        "JOB",
+        r"\b(?:my|our|your|their|the|an?) +(?P<value>[a-z]{2,}"
+        r"(?:ographer|ologist|ometrist|wright|smith))\b"
+        r"(?= +(?:at|from|in|for|on|with|who|working|employed) +)",
+    ),
+    (
+        "ORG",
+        rf"(?-i:\b(?:Cooperativa|Fundación|Editorial|Asociación|Sociedad|"
+        rf"Academia|Taller|Transportes|Imprenta) +(?:El|La|Los|Las) +{NAME}\b)",
+    ),
     ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
     ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
     (
@@ -519,7 +530,7 @@ Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted
 Keep Remind Then Later Next Finally Otherwise Inform Notify Thank Forward Consult
-Felet Kostnaden Skadan Bristen Problemet Förseningen Priset Åtgärden
+Hos Före Under Inför Via Felet Kostnaden Skadan Bristen Problemet Förseningen Priset Åtgärden
 Be Meddela Kontakta Tacka Hälsa Därefter Sedan Annars Slutligen
 Durante Entonces Luego Finalmente Avise Avisa Consulta Pregunte Dígale Comunica
 Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
@@ -533,6 +544,22 @@ PERSON_VERB = re.compile(
     r"vill|bad|bekräftade|sa|säger|har|kan|föreslog|accepterar|betalar|betalade|"
     r"propuso|confirmó|solicita|quiere|pide|dijo|pagó|ofrece|acepta|puede)\b",
     re.I,
+)
+
+
+# A named festival or workplace should not add a fictitious participant.
+# Only classify multiword titles. Explicit personal introductions take
+# precedence in PATTERNS, and the location gazetteer runs before this pass.
+ACTIVITIES = set(
+    "festival regatta carnival parade reunion expo celebration exhibition "
+    "karneval parad mässa marknad utställning invigning jubileum "
+    "carnaval regata desfile feria exposición".split()
+)
+WORKPLACES = set(
+    "foundry bindery metalwork textiles joinery ceramics surveying masonry "
+    "trucking construction printing logistics engineering furnishings "
+    "tryckeri gjuteri bokbinderi lackering snickeri vävstuga verkstad kakel "
+    "verkstäder fastigheter snickeriverkstad".split()
 )
 
 
@@ -555,7 +582,12 @@ def proper_names(text, found):
         available.append(s)
     for s in available:
         before = clean(text[: s.start])
-        if re.search(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $", before):
+        parts = clean(s.source(text)).split()
+        if len(parts) > 1 and parts[-1] in ACTIVITIES:
+            yield Span(s.start, s.end, "EVENT")
+        elif len(parts) > 1 and parts[-1] in WORKPLACES:
+            yield Span(s.start, s.end, "ORG")
+        elif re.search(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $", before):
             yield Span(s.start, s.end, "PLACE")
         elif (
             " " in s.source(text)

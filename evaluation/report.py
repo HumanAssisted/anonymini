@@ -20,7 +20,7 @@ def code_provenance():
     root = Path(__file__).resolve().parents[1]
     files = {
         "anonymini": "__init__ __main__ schema audit rules pipeline hai model",
-        "research": "context contrast corpus frames lexicon mixed ordinary review train pack",
+        "research": "context contrast corpus frames lexicon mixed ordinary readings review train pack",
         "evaluation": "report score validation",
     }
     values = {

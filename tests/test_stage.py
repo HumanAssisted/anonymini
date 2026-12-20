@@ -15,7 +15,7 @@ from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
 class DistributionTests(unittest.TestCase):
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
-            ("train", TRAIN_REVIEW, 5034, 768),
+            ("train", TRAIN_REVIEW, 6162, 996),
             ("validation", VALIDATION_REVIEW, 207, 132),
         ):
             rows = reviewed(split, ledger, require_all=True)

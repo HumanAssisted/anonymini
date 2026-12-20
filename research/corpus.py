@@ -14,10 +14,13 @@ from .frames import TRAIN, VALIDATION
 from .lexicon import COMMON, DISTINCTIVE, EXTRA_VALUES, LOCAL
 from .mixed import MIXED, MIXED_VALUES
 from .ordinary import CONTRASTS, FOLLOWUPS, ORDINARY
+from .readings import SCENES as ROLE_SCENES
+from .readings import VALUES as ROLE_VALUES
+from .readings import readings
 
 # Keep IDs and corresponding approvals stable for unchanged fictional rows.
 ID_NAMESPACE = "fiction-v4"
-EDITION = "fiction-v7"
+EDITION = "fiction-v8"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -42,10 +45,14 @@ def paragraphs(split: str):
             else VALIDATION[language]
         )
         pool = COMMON | LOCAL[language] | DISTINCTIVE[language]
-        extra = (MIXED_VALUES[language] | SLOTS[language]) if split == "train" else {}
+        extra = (
+            (MIXED_VALUES[language] | SLOTS[language] | ROLE_VALUES[language])
+            if split == "train"
+            else {}
+        )
         standard = [(f, 16 if split == "train" else 4) for f in templates.strip().splitlines()]
         if split == "train":
-            for batch in (MIXED, SCENES):
+            for batch in (MIXED, SCENES, ROLE_SCENES):
                 standard.extend((f, 6) for f in batch[language].strip().splitlines())
         for frame, samples in standard:
             family = digest([language, frame])[:16]
@@ -107,7 +114,10 @@ def paragraphs(split: str):
             if split == "train"
             else CHECKS[language].strip()
         )
-        for frame in manual.splitlines():
+        examples = [(frame, frame) for frame in manual.splitlines()]
+        if split == "train":
+            examples.extend(readings(language))
+        for key, frame in examples:
             text = ""
             spans = []
             for literal, kind, original, _ in Formatter().parse(frame):
@@ -120,7 +130,7 @@ def paragraphs(split: str):
             seen.add(text)
             yield {
                 "id": digest([ID_NAMESPACE, language, text])[:24],
-                "family": digest([language, frame])[:16],
+                "family": digest([language, key])[:16],
                 "language": language,
                 "text": text,
                 "spans": [asdict(s) for s in checked(text, spans)],

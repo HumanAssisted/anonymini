@@ -716,6 +716,30 @@ class ReviewRegressions(unittest.TestCase):
                 actual = render(source, language=lang)
                 self.assertEqual(actual, [expected])
 
+    def test_named_activities_and_places_of_work_do_not_create_people(self):
+        for language, original, expected in (
+            (
+                "en",
+                "During the Maple Hill Festival I left early.",
+                "During the [EVENT_1] I left early.",
+            ),
+            ("en", "I took the bill to Birchgate Foundry.", "I took the bill to [ORG_1]."),
+            (
+                "en",
+                "Our geologist at the quarry sent a bill.",
+                "Our [JOB_1] at the quarry sent a bill.",
+            ),
+            ("en", "My name is Nora Fair.", "My name is [PERSON_1]."),
+            ("sv", "Hos Mossens Snickeri arbetar jag.", "Hos [ORG_1] arbetar jag."),
+            ("sv", "Före Solstadens Parad regnade det.", "Före [EVENT_1] regnade det."),
+            ("sv", "Under Fyrens Marknad var det lugnt.", "Under [EVENT_1] var det lugnt."),
+            ("es", "Trabajo en Cooperativa Las Miradas.", "Trabajo en [ORG_1]."),
+            ("es", "La Fundación El Robledal pagó la tasa.", "La [ORG_1] pagó la tasa."),
+            ("es", "La cooperativa cambió la cuota.", "La cooperativa cambió la cuota."),
+        ):
+            with self.subTest(original=original):
+                self.assertEqual(render(original, language=language), [expected])
+
     def test_currency_free_finances_keep_conditions_quantities_and_conjunctions(self):
         for lang, source, expected in (
             (

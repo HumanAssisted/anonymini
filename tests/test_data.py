@@ -15,7 +15,7 @@ from research.review import render, reviewed, ticket
 class CorpusTests(unittest.TestCase):
     def test_repeatable_disjoint_inputs_and_value_pools(self):
         train, validation = list(paragraphs("train")), list(paragraphs("validation"))
-        self.assertEqual(len(train), 5034)
+        self.assertEqual(len(train), 6162)
         self.assertEqual(len(validation), 207)
         for name, rows in (("train", train), ("validation", validation)):
             self.assertEqual(digest(rows), digest(list(paragraphs(name))))
@@ -32,6 +32,30 @@ class CorpusTests(unittest.TestCase):
         self.assertFalse(values(train) & values(validation))
         tests = {text for case, _ in fixtures() for text in case["turns"]}
         self.assertTrue(tests.isdisjoint(r["text"] for r in train + validation))
+
+    def test_turn_openers_have_both_readings_in_both_positions(self):
+        from research.readings import READINGS
+
+        training = {}
+        for row in paragraphs("train"):
+            training.setdefault(row["family"], []).append(row)
+        for lang, block in READINGS.items():
+            first_words = set()
+            for pair in block.strip().splitlines():
+                group = training[digest([lang, pair])[:16]]
+                self.assertEqual(len(group), 4)
+                word = group[0]["text"].split()[0]
+                first_words.add(word)
+                self.assertEqual([len(r["spans"]) for r in group], [0, 0, 1, 1])
+                for row in group[2:]:
+                    (mark,) = annotations(row)
+                    self.assertEqual((mark.kind, mark.source(row["text"])), ("PERSON", word))
+                    self.assertEqual(render(row), row["text"].replace(word, "[PERSON_1]"))
+                self.assertEqual(group[2]["spans"][0]["start"], 0)
+                self.assertGreater(group[3]["spans"][0]["start"], 0)
+                self.assertTrue(group[1]["text"].endswith(group[0]["text"]))
+                self.assertTrue(group[3]["text"].endswith(group[2]["text"]))
+            self.assertEqual(len(first_words), 40)
 
     def test_all_targets_render_and_remove_the_marked_values(self):
         for split in ("train", "validation"):

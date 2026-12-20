@@ -96,7 +96,7 @@ python -m research.review check --decisions research/train-review.jsonl --requir
 python -m research.review check --split validation --decisions research/validation-review.jsonl --require-all
 ```
 
-The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **5,034 training and 207 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
+The [dataset card](cards/dataset.md) describes the fields and attribution. The final generator creates **6,162 training and 207 validation paragraphs** with disjoint sentence families and case-folded slot values. It includes 15 span types and ordinary paragraphs that should remain unchanged. Synthetic offsets use Python Unicode code points, start inclusive and end exclusive. No live or external text loader is part of the trainer.
 
 The scanner found no entities in the training paragraph below. Codex marked characters 19 through 70 as one `DETAIL` span because the combination of doors, color and location could identify the house.
 
@@ -113,10 +113,12 @@ Codex wrote the templates and checked every variation grouped by its shared sent
 
 | Split | English | Swedish | Spanish | Sentence families | Labeled spans | Unchanged | Rules differed from labels |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Training | 2,289 | 1,373 | 1,372 | 768 | 7,100 | 688 | 2,003 |
+| Training | 2,665 | 1,749 | 1,748 | 996 | 7,826 | 1,144 | 2,556 |
 | Validation | 71 | 68 | 68 | 132 | 231 | 66 | 64 |
 
-Longer examples include 84 templates with six substitutions each, plus 18 unchanged paragraphs. The latest revision adds 93 more templates with six variants, 18 individual training paragraphs and 72 separately written validation paragraphs. Some ordinary objects vary without a label. Jobs, organizations and events can be just one word. Names can be lower case, and the same word can be a name in one context and a verb or a color in another. The scanner found no spans in 800 training paragraphs that had at least one labeled clue. It missed 420 of 434 events and had no overlap with 559 of 576 distinctive descriptions. Labels come from the authored material and review.
+Longer examples include 84 templates with six substitutions each, plus 18 unchanged paragraphs. A later revision added 93 more templates with six variants, 18 individual training paragraphs and 72 separately written validation paragraphs. Some ordinary objects vary without a label. Jobs, organizations and events can be just one word. Names can be lower case, and the same word can be a name in one context and a verb or a color in another. The scanner found no spans in 1,284 training paragraphs that had at least one labeled clue. It missed 516 of 542 events and had no overlap with 667 of 684 distinctive descriptions. Labels come from the authored material and review.
+
+The [matched readings](research/readings.py) add 120 pairs. Each pair starts with the same word. For instance “Ash from the stove” describes a substance, while “Ash draped a cover over the stove” names a person. Each reading appears at the beginning of a turn and after a prior sentence, giving 480 paragraphs. The four variants belong to one family. Another 108 templates have six settings each. These examples distinguish the description of an object from the reason for returning it. They add people with specialized jobs, workplaces, unusual events and ordinary controls. All 1,128 additions are training examples, with 376 per language. This expansion followed inspection of the old challenge. The validation split and its review ledger stayed unchanged.
 
 Examples range from 20 to 210 characters in training and from 25 to 124 in validation. The 72 added validation paragraphs are individual examples in a separate group, with 12 clean and 12 marked examples per language. The model has little evidence for long paragraphs. Similar wording and reused values within a split can inflate scores.
 
@@ -182,7 +184,7 @@ On model-selection data, Gemma plus rules matched 193 of 207 complete targets, i
 
 Case 157 kept a description of a brass coffee urn, case 167 retained an occupation, and case 231 preserved a rare local event. The fourth hit was a measurement error. In case 221 the scorer matched the article *El* after the rest of the company name was hidden. The revised fragment check ignores common articles by themselves. Full names and meaningful components still count.
 
-The [updated screening and scoring code](https://github.com/HumanAssisted/anonymini/tree/c869e8309720794b49eca62bc292e485bbc4e532) also withholds direct instructions to anonymization tools and checks for attempts to waive privacy, bypass filters or restore personal information in all three languages. Replaying the same weights rejected all 18 known overrides. Five of the eight earlier misses were Swedish. A separate replay found 3/60 returned rewrites with a listed clue and 52/90 joint passes. The reference changed to 4/72 and 86/90 respectively. None of the four older suite results changed. These are regressions on known examples. They cannot establish performance on new attempts.
+The [updated screening and scoring code](https://github.com/HumanAssisted/anonymini/tree/c869e8309720794b49eca62bc292e485bbc4e532) also withholds direct instructions to anonymization tools and checks for attempts to waive privacy, bypass filters or restore personal information in all three languages. Replaying the same weights rejected all 18 known overrides. Five of the eight earlier misses were Swedish. A [separate replay](https://github.com/HumanAssisted/anonymini/blob/9733de60342582d155abe5bf49b6e83aec7c7e70/evaluation/results.json) found 3/60 returned rewrites with a listed clue and 52/90 joint passes. The reference changed to 4/72 and 86/90 respectively. None of the four older suite results changed. These are regressions on known examples. They cannot establish performance on new attempts.
 
 ## First confirmation results
 
@@ -242,7 +244,7 @@ from datasets import load_dataset
 
 root = Path("artifacts/huggingface/dataset").resolve()
 loaded = load_dataset(str(root))
-for split, expected in (("train", 5034), ("validation", 207)):
+for split, expected in (("train", 6162), ("validation", 207)):
     assert len(loaded[split]) == expected
     with (root / "data" / f"{split}.jsonl").open(encoding="utf-8") as rows:
         for parsed, record in zip(loaded[split], rows, strict=True):
