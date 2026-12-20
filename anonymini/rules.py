@@ -504,14 +504,9 @@ def proper_names(text, found):
             or any(s.overlaps(v) for v in found)
         ):
             continue
-        if available and text[available[-1].end : m.start()] in {
-            " ",
-            " de ",
-            " de la ",
-            " van ",
-            " von ",
-            " del ",
-        }:
+        if available and re.fullmatch(
+            r" +(?:(?:de(?: +la)?|van|von|del) +)?", text[available[-1].end : m.start()]
+        ):
             s = Span(available.pop().start, end, "PERSON")
         available.append(s)
     for s in available:

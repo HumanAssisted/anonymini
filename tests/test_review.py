@@ -292,6 +292,40 @@ class ReviewRegressions(unittest.TestCase):
             ],
         )
 
+    def test_a_name_with_extra_spaces_keeps_one_actor_and_the_original_offsets(self):
+        for one, other in (("Edith Berg", "Edith   Berg"), ("Edith   Berg", "Edith Berg")):
+            self.assertEqual(
+                render(f"My name is {one}.", f"I saw {other} leave.   I disagree."),
+                ["My name is [PERSON_1].", "I saw [PERSON_1] leave.   I disagree."],
+            )
+        self.assertEqual(
+            render("Edith   Berg objected.", "Berg may wait."),
+            ["[PERSON_1] objected.", "[PERSON_1] may wait."],
+        )
+
+    def test_a_swedish_forename_ending_in_s_is_not_a_possessive(self):
+        self.assertEqual(
+            render("Tomas Lind skrev brevet.", "Toma vill lämna.", language="sv"),
+            ["[PERSON_1] skrev brevet.", "[PERSON_2] vill lämna."],
+        )
+        self.assertEqual(
+            render("Anna Lunds mejl kom igår.", "Anna Lund vill vänta.", language="sv"),
+            ["[PERSON_1] mejl kom igår.", "[PERSON_1] vill vänta."],
+        )
+        self.assertEqual(
+            render("Anna Lund vill vänta.", "Anna Lunds mejl kom igår.", language="sv"),
+            ["[PERSON_1] vill vänta.", "[PERSON_1] mejl kom igår."],
+        )
+
+    def test_a_possible_swedish_possessive_cannot_resolve_a_shared_surname(self):
+        for turns in (
+            ("Anna Lunds uppdrag är oklart.", "Lund vill vänta."),
+            ("Anna Lunds faktura kom igår.", "Eva Lund vill vänta.", "Lund vill ha svar."),
+            ("Mia Lind sa ja.", "Linds råd kommer."),
+        ):
+            with self.subTest(turns=turns), self.assertRaisesRegex(Reject, "ambiguous"):
+                render(*turns, language="sv")
+
     def test_swedish_genitive_requires_corroboration(self):
         result = render(
             "Alma Roos bestrider Tomas Lindgrens faktura.",

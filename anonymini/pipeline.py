@@ -309,35 +309,63 @@ def corroborate(view, groups):
         spans.sort()
 
 
+def name_key(value):
+    """Normalize internal spaces for matching without changing source offsets."""
+    return " ".join(clean(value).split())
+
+
+# An s at the end of a given name is common. Only infer a genitive from a
+# marked name in possessive context and an independent mention of its stem.
+SWEDISH_POSSESSION = re.compile(
+    r" +(?:(?:nya|gamla|första|senaste|andra|tidigare) +)?"
+    r"(?:faktura|bil|brev|mejl|post|förslag|ansvar|krav|svar|hus|lägenhet|"
+    r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
+    r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del)\b",
+    re.I,
+)
+
+
 def aliases(view, groups):
     """Only propagate *person* aliases. A job or article must not become an alias."""
     people = defaultdict(set)
     values = set()
+    possessives = set()
     for turn, spans in zip(view.turns, groups, strict=True):
         for span in spans:
             if span.kind != "PERSON":
                 continue
-            name = clean(span.source(turn.text)).removesuffix("'s")
+            name = name_key(span.source(turn.text)).removesuffix("'s")
             values.add(name)
-            parts = name.split()
-            if len(parts) > 1:
-                for part in parts:
-                    if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"}:
-                        continue
-                    if len(part) > 1 and part not in PREFIXES and not PROTECTED.fullmatch(part):
-                        people[part].add(name)
-    # In Swedish an unmarked final s is a possessive only with corroboration.
-    if view.language == "sv":
-        mentions = {clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text)}
-        for part in list(people):
-            stem = part[:-1]
             if (
-                part.endswith("s")
-                and len(stem) >= 3
-                and stem not in PREFIXES
-                and stem in (values | mentions)
+                view.language == "sv"
+                and name.endswith("s")
+                and SWEDISH_POSSESSION.match(turn.text, span.end)
             ):
-                people[stem].update(people[part])
+                possessives.add(name)
+
+    mentions = set(values)
+    if view.language == "sv":
+        mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
+    stems = set()
+    for name in values:
+        parts = name.split()
+        actor = name
+        if view.language == "sv" and name.endswith("s") and (len(parts) > 1 or name in possessives):
+            stem = parts[-1][:-1]
+            if len(stem) >= 3 and stem not in PREFIXES and stem in mentions:
+                if name not in possessives:
+                    raise Reject("ambiguous")
+                stems.add(stem)
+                if name[:-1] in values:
+                    actor = name[:-1]
+                    people[name].add(actor)
+                people[stem].add(actor)
+        if len(parts) > 1:
+            for part in parts:
+                if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"}:
+                    continue
+                if len(part) > 1 and part not in PREFIXES and not PROTECTED.fullmatch(part):
+                    people[part].add(actor)
     known = (values | set(people)) - PREFIXES
     if not known:
         return people
@@ -345,7 +373,10 @@ def aliases(view, groups):
     optional_s = r"(?P<suffix>s)?" if view.language == "sv" else ""
     phrase = re.compile(
         r"(?<!\w)(?P<name>"
-        + "|".join(re.escape(name).replace("'", "['’]") for name in ordered)
+        + "|".join(
+            " +".join(re.escape(part).replace("'", "['’]") for part in name.split())
+            for name in ordered
+        )
         + ")"
         + optional_s
         + r"(?!\w)",
@@ -353,11 +384,13 @@ def aliases(view, groups):
     )
     for turn, spans in zip(view.turns, groups, strict=True):
         for match in phrase.finditer(turn.text):
-            key = clean(match["name"])
+            key = name_key(match["name"])
             if view.language == "sv" and key == "bo" and match["name"].islower():
                 continue
             if view.language == "sv" and match["suffix"]:
-                people[clean(match.group())].update(people.get(key, {key}))
+                if not SWEDISH_POSSESSION.match(turn.text, match.end()):
+                    raise Reject("ambiguous")
+                people[name_key(match.group())].update(people.get(key, {key}))
             candidate = Span(*match.span(), "PERSON")
             matches = [v for v in spans if candidate.overlaps(v)]
             if not matches:
@@ -386,7 +419,7 @@ def aliases(view, groups):
                 if (
                     view.language == "sv"
                     and overlap.kind in {"ORG", "PLACE"}
-                    and key + "s" in people
+                    and key in stems
                     and key not in CITY
                     and key not in DISTRICT
                     and len(people[key]) == 1
@@ -481,6 +514,7 @@ class Renderer:
         if kind == "PERSON":
             if value.endswith("'s"):
                 return self.replace("PERSON", original[:-2]) + original[-2:]
+            value = name_key(original)
             names = self.people.get(value, set())
             if len(names) > 1:
                 raise Reject("ambiguous")
