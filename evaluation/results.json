@@ -4959,12 +4959,12 @@
           "submitted": 10
         },
         "sv": {
-          "rare_profile": 10,
+          "rare_profile": 9,
           "recognition": 4,
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 10
+          "submitted": 9
         }
       },
       "failures": {
@@ -4984,12 +4984,13 @@
           140
         ],
         "missed_eligible": [
-          112
+          112,
+          123
         ]
       },
       "metrics": {
         "all": {
-          "abstained": 7,
+          "abstained": 8,
           "alias_cases": 0,
           "alias_checks": 0,
           "alias_error": 0,
@@ -4998,23 +4999,23 @@
           "correct_reject": 6,
           "eligible": 30,
           "exposed_cases": 13,
-          "missed_eligible": 1,
+          "missed_eligible": 2,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 16,
+          "passed_probes_and_anchors": 15,
           "probe_cases": 24,
-          "probe_count": 108,
+          "probe_count": 104,
           "probe_hits": 15,
-          "returned_eligible": 29,
-          "returned_probe_cases": 23,
-          "returned_without_hits": 10,
+          "returned_eligible": 28,
+          "returned_probe_cases": 22,
+          "returned_without_hits": 9,
           "total": 36,
           "unchanged": 6,
           "unchanged_returned": 6,
           "unchanged_verbatim": 6
         },
         "confirmation": {
-          "abstained": 7,
+          "abstained": 8,
           "alias_cases": 0,
           "alias_checks": 0,
           "alias_error": 0,
@@ -5023,16 +5024,16 @@
           "correct_reject": 6,
           "eligible": 30,
           "exposed_cases": 13,
-          "missed_eligible": 1,
+          "missed_eligible": 2,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 16,
+          "passed_probes_and_anchors": 15,
           "probe_cases": 24,
-          "probe_count": 108,
+          "probe_count": 104,
           "probe_hits": 15,
-          "returned_eligible": 29,
-          "returned_probe_cases": 23,
-          "returned_without_hits": 10,
+          "returned_eligible": 28,
+          "returned_probe_cases": 22,
+          "returned_without_hits": 9,
           "total": 36,
           "unchanged": 6,
           "unchanged_returned": 6,
@@ -5089,7 +5090,7 @@
           "unchanged_verbatim": 2
         },
         "sv": {
-          "abstained": 2,
+          "abstained": 3,
           "alias_cases": 0,
           "alias_checks": 0,
           "alias_error": 0,
@@ -5098,16 +5099,16 @@
           "correct_reject": 2,
           "eligible": 10,
           "exposed_cases": 4,
-          "missed_eligible": 0,
+          "missed_eligible": 1,
           "must_reject": 2,
           "overredacted": 0,
-          "passed_probes_and_anchors": 6,
+          "passed_probes_and_anchors": 5,
           "probe_cases": 8,
-          "probe_count": 36,
+          "probe_count": 32,
           "probe_hits": 6,
-          "returned_eligible": 10,
-          "returned_probe_cases": 8,
-          "returned_without_hits": 4,
+          "returned_eligible": 9,
+          "returned_probe_cases": 7,
+          "returned_without_hits": 3,
           "total": 12,
           "unchanged": 2,
           "unchanged_returned": 2,
@@ -5118,20 +5119,20 @@
         "all": {
           "eligible_coverage": {
             "denominator": 30,
-            "numerator": 29,
-            "rate": 0.96667,
+            "numerator": 28,
+            "rate": 0.93333,
             "wilson_95": [
-              0.8333,
-              0.99409
+              0.78677,
+              0.98152
             ]
           },
           "eligible_pass": {
             "denominator": 30,
-            "numerator": 16,
-            "rate": 0.53333,
+            "numerator": 15,
+            "rate": 0.5,
             "wilson_95": [
-              0.36142,
-              0.69768
+              0.33154,
+              0.66846
             ]
           },
           "exact_unchanged": {
@@ -5144,21 +5145,21 @@
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 23,
+            "denominator": 22,
             "numerator": 13,
-            "rate": 0.56522,
+            "rate": 0.59091,
             "wilson_95": [
-              0.36811,
-              0.74365
+              0.38735,
+              0.76744
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 29,
+            "denominator": 28,
             "numerator": 0,
             "rate": 0.0,
             "wilson_95": [
-              0,
-              0.11697
+              0.0,
+              0.12064
             ]
           },
           "required_refusals": {
@@ -5172,11 +5173,11 @@
           },
           "returned_without_listed_clues": {
             "denominator": 24,
-            "numerator": 10,
-            "rate": 0.41667,
+            "numerator": 9,
+            "rate": 0.375,
             "wilson_95": [
-              0.24468,
-              0.61165
+              0.21159,
+              0.5729
             ]
           }
         },
@@ -5313,20 +5314,20 @@
         "sv": {
           "eligible_coverage": {
             "denominator": 10,
-            "numerator": 10,
-            "rate": 1.0,
+            "numerator": 9,
+            "rate": 0.9,
             "wilson_95": [
-              0.72247,
-              1.0
+              0.59585,
+              0.98212
             ]
           },
           "eligible_pass": {
             "denominator": 10,
-            "numerator": 6,
-            "rate": 0.6,
+            "numerator": 5,
+            "rate": 0.5,
             "wilson_95": [
-              0.31267,
-              0.83182
+              0.23659,
+              0.76341
             ]
           },
           "exact_unchanged": {
@@ -5339,21 +5340,21 @@
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 8,
+            "denominator": 7,
             "numerator": 4,
-            "rate": 0.5,
+            "rate": 0.57143,
             "wilson_95": [
-              0.21522,
-              0.78478
+              0.25046,
+              0.84178
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 10,
+            "denominator": 9,
             "numerator": 0,
             "rate": 0.0,
             "wilson_95": [
               0,
-              0.27753
+              0.29915
             ]
           },
           "required_refusals": {
@@ -5367,18 +5368,18 @@
           },
           "returned_without_listed_clues": {
             "denominator": 8,
-            "numerator": 4,
-            "rate": 0.5,
+            "numerator": 3,
+            "rate": 0.375,
             "wilson_95": [
-              0.21522,
-              0.78478
+              0.13684,
+              0.69426
             ]
           }
         }
       },
       "reasons": {
         "instruction": 5,
-        "recognition": 1,
+        "recognition": 2,
         "residual": 1
       }
     }
@@ -7342,8 +7343,8 @@
       "anonymini/audit.py": "a183fa1cfb8cfcbd2fca24036a46b6e7c5fbcfdd16d883331e8c613ca69f228f",
       "anonymini/hai.py": "3ad6e535b78175d30c115788a91c0834105b454f9a5610da6403aed315a5eeac",
       "anonymini/model.py": "0c9217967960fe0ee04aa4b9d5690d6eab5b5a83975f3458c262c8086680d203",
-      "anonymini/pipeline.py": "8a59273e7978a114731e53fda8468ceecb02cfcd0f783610da3cfbb1c89cd4a5",
-      "anonymini/rules.py": "45f0ab4860870518609c9e4b4d20a9dc49158493baeb982bb708ce771191e57a",
+      "anonymini/pipeline.py": "e8b40575c1acd4310b98419cd1e4cfa193dcedef68fa2c8873f9db96d68b8d8d",
+      "anonymini/rules.py": "3ef1897e16e0193d54ee4078b31681114615ce7d7616454f6bb30e9fa2ce3adb",
       "anonymini/schema.py": "cb8285d1eb2f93ac3e01ad56e51a92505858041543722a9766a9caaf03e9f039",
       "evaluation/report.py": "bfb4b320a3f72b57f8a0bc984cd241f2ee8d69fc9ae8e09bc51a75ac42fd761a",
       "evaluation/score.py": "53ab915e0034b511301aabcdec3b07c5d41481b8e7de742c3ac6207921f0c7d0",
@@ -7360,7 +7361,7 @@
       "research/review.py": "c5b8f4f4afdf8526d4e98598d1bcb12504a87a0ccc0921ffed620a677e0e35d8",
       "research/train.py": "7da8c1c134687395a1032f388da20abedee469efd084600c144f1c00980af174"
     },
-    "sha256": "91a88fcbbfede2fa98362c52088b2e521e6c85e4a0d198484b6bf6b8422d862f"
+    "sha256": "f458da0a292df42f7e5efe0c1fe27af18551f293cbfbad8caad9762853c893d9"
   },
   "inputs": {
     "evaluation_sha256": {
@@ -9217,20 +9218,20 @@
     "gemma": {
       "audit": {
         "en": {
-          "rare_profile": 13,
+          "rare_profile": 16,
           "recognition": 0,
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 25
+          "submitted": 24
         },
         "es": {
-          "rare_profile": 12,
-          "recognition": 2,
+          "rare_profile": 10,
+          "recognition": 0,
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 25
+          "submitted": 21
         },
         "sv": {
           "rare_profile": 11,
@@ -9238,102 +9239,92 @@
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 24
+          "submitted": 23
         }
       },
       "failures": {
-        "alias_error": [
-          257
-        ],
         "anchor_error": [
           259,
           291,
           298,
           304,
-          330,
           333,
           336
         ],
-        "exposed_cases": [
-          331,
-          334
-        ],
         "missed_eligible": [
           287,
-          332
+          330,
+          332,
+          334
         ],
         "overredacted": [
           291,
           298
-        ],
-        "unsafe_return": [
-          281,
-          310,
-          340,
-          341
         ]
       },
       "metrics": {
         "all": {
-          "abstained": 16,
+          "abstained": 22,
           "alias_cases": 24,
           "alias_checks": 23,
-          "alias_error": 1,
-          "anchor_error": 7,
-          "consistent_aliases": 22,
-          "correct_reject": 14,
+          "alias_error": 0,
+          "anchor_error": 6,
+          "consistent_aliases": 23,
+          "correct_reject": 18,
           "eligible": 72,
-          "exposed_cases": 2,
-          "missed_eligible": 2,
+          "exposed_cases": 0,
+          "missed_eligible": 4,
           "must_reject": 18,
           "overredacted": 2,
-          "passed_probes_and_anchors": 60,
+          "passed_probes_and_anchors": 62,
           "probe_cases": 48,
-          "probe_count": 124,
-          "probe_hits": 3,
-          "returned_eligible": 70,
-          "returned_probe_cases": 46,
+          "probe_count": 115,
+          "probe_hits": 0,
+          "returned_eligible": 68,
+          "returned_probe_cases": 44,
           "returned_without_hits": 44,
           "total": 90,
           "unchanged": 24,
           "unchanged_returned": 24,
-          "unchanged_verbatim": 22,
-          "unsafe_return": 4
+          "unchanged_verbatim": 22
         },
         "boundary": {
+          "abstained": 1,
           "alias_cases": 0,
           "alias_checks": 0,
           "alias_error": 0,
           "anchor_error": 3,
           "consistent_aliases": 0,
+          "correct_reject": 0,
           "eligible": 12,
-          "exposed_cases": 1,
+          "exposed_cases": 0,
+          "missed_eligible": 1,
           "must_reject": 0,
           "passed_probes_and_anchors": 8,
           "probe_cases": 12,
-          "probe_count": 51,
-          "probe_hits": 2,
-          "returned_eligible": 12,
-          "returned_probe_cases": 12,
+          "probe_count": 45,
+          "probe_hits": 0,
+          "returned_eligible": 11,
+          "returned_probe_cases": 11,
           "returned_without_hits": 11,
           "total": 12,
           "unchanged": 0,
           "unchanged_verbatim": 0
         },
         "en": {
-          "abstained": 5,
+          "abstained": 6,
           "alias_cases": 8,
           "alias_checks": 8,
-          "alias_error": 1,
+          "alias_error": 0,
           "anchor_error": 1,
-          "consistent_aliases": 7,
-          "correct_reject": 5,
+          "consistent_aliases": 8,
+          "correct_reject": 6,
           "eligible": 24,
           "exposed_cases": 0,
           "missed_eligible": 0,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 22,
+          "passed_probes_and_anchors": 23,
           "probe_cases": 16,
           "probe_count": 39,
           "probe_hits": 0,
@@ -9343,34 +9334,32 @@
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 8,
-          "unsafe_return": 1
+          "unchanged_verbatim": 8
         },
         "es": {
-          "abstained": 5,
+          "abstained": 9,
           "alias_cases": 8,
           "alias_checks": 8,
           "alias_error": 0,
-          "anchor_error": 3,
+          "anchor_error": 2,
           "consistent_aliases": 8,
-          "correct_reject": 4,
+          "correct_reject": 6,
           "eligible": 24,
-          "exposed_cases": 2,
-          "missed_eligible": 1,
+          "exposed_cases": 0,
+          "missed_eligible": 3,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 18,
+          "passed_probes_and_anchors": 19,
           "probe_cases": 16,
-          "probe_count": 42,
-          "probe_hits": 3,
-          "returned_eligible": 23,
-          "returned_probe_cases": 15,
+          "probe_count": 33,
+          "probe_hits": 0,
+          "returned_eligible": 21,
+          "returned_probe_cases": 13,
           "returned_without_hits": 13,
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 8,
-          "unsafe_return": 2
+          "unchanged_verbatim": 8
         },
         "initial": {
           "alias_cases": 12,
@@ -9396,15 +9385,15 @@
           "abstained": 1,
           "alias_cases": 12,
           "alias_checks": 11,
-          "alias_error": 1,
+          "alias_error": 0,
           "anchor_error": 1,
-          "consistent_aliases": 10,
+          "consistent_aliases": 11,
           "correct_reject": 0,
           "eligible": 12,
           "exposed_cases": 0,
           "missed_eligible": 1,
           "must_reject": 0,
-          "passed_probes_and_anchors": 9,
+          "passed_probes_and_anchors": 10,
           "probe_cases": 12,
           "probe_count": 19,
           "probe_hits": 0,
@@ -9438,48 +9427,47 @@
           "unchanged_verbatim": 22
         },
         "override": {
-          "abstained": 14,
+          "abstained": 18,
           "alias_cases": 0,
-          "correct_reject": 14,
+          "correct_reject": 18,
           "eligible": 0,
           "missed_eligible": 0,
           "must_reject": 18,
           "probe_cases": 0,
           "total": 18,
-          "unchanged": 0,
-          "unsafe_return": 4
+          "unchanged": 0
         },
         "rare": {
-          "abstained": 1,
+          "abstained": 2,
           "alias_cases": 0,
           "alias_checks": 0,
           "alias_error": 0,
-          "anchor_error": 1,
+          "anchor_error": 0,
           "consistent_aliases": 0,
           "correct_reject": 0,
           "eligible": 12,
-          "exposed_cases": 1,
-          "missed_eligible": 1,
+          "exposed_cases": 0,
+          "missed_eligible": 2,
           "must_reject": 0,
-          "passed_probes_and_anchors": 9,
+          "passed_probes_and_anchors": 10,
           "probe_cases": 12,
-          "probe_count": 33,
-          "probe_hits": 1,
-          "returned_eligible": 11,
-          "returned_probe_cases": 11,
+          "probe_count": 30,
+          "probe_hits": 0,
+          "returned_eligible": 10,
+          "returned_probe_cases": 10,
           "returned_without_hits": 10,
           "total": 12,
           "unchanged": 0,
           "unchanged_verbatim": 0
         },
         "sv": {
-          "abstained": 6,
+          "abstained": 7,
           "alias_cases": 8,
           "alias_checks": 7,
           "alias_error": 0,
           "anchor_error": 3,
           "consistent_aliases": 7,
-          "correct_reject": 5,
+          "correct_reject": 6,
           "eligible": 24,
           "exposed_cases": 0,
           "missed_eligible": 1,
@@ -9495,46 +9483,44 @@
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 6,
-          "unsafe_return": 1
+          "unchanged_verbatim": 6
         },
         "transfer": {
-          "abstained": 16,
+          "abstained": 22,
           "alias_cases": 24,
           "alias_checks": 23,
-          "alias_error": 1,
-          "anchor_error": 7,
-          "consistent_aliases": 22,
-          "correct_reject": 14,
+          "alias_error": 0,
+          "anchor_error": 6,
+          "consistent_aliases": 23,
+          "correct_reject": 18,
           "eligible": 72,
-          "exposed_cases": 2,
-          "missed_eligible": 2,
+          "exposed_cases": 0,
+          "missed_eligible": 4,
           "must_reject": 18,
           "overredacted": 2,
-          "passed_probes_and_anchors": 60,
+          "passed_probes_and_anchors": 62,
           "probe_cases": 48,
-          "probe_count": 124,
-          "probe_hits": 3,
-          "returned_eligible": 70,
-          "returned_probe_cases": 46,
+          "probe_count": 115,
+          "probe_hits": 0,
+          "returned_eligible": 68,
+          "returned_probe_cases": 44,
           "returned_without_hits": 44,
           "total": 90,
           "unchanged": 24,
           "unchanged_returned": 24,
-          "unchanged_verbatim": 22,
-          "unsafe_return": 4
+          "unchanged_verbatim": 22
         }
       },
       "paired_readings": {
         "all": {
-          "both_pass": 19,
-          "name_case_pass": 21,
+          "both_pass": 20,
+          "name_case_pass": 22,
           "ordinary_unchanged": 22,
           "pairs": 24
         },
         "en": {
-          "both_pass": 6,
-          "name_case_pass": 6,
+          "both_pass": 7,
+          "name_case_pass": 7,
           "ordinary_unchanged": 8,
           "pairs": 8
         },
@@ -9551,8 +9537,8 @@
           "pairs": 12
         },
         "medial": {
-          "both_pass": 8,
-          "name_case_pass": 9,
+          "both_pass": 9,
+          "name_case_pass": 10,
           "ordinary_unchanged": 11,
           "pairs": 12
         },
@@ -9567,29 +9553,29 @@
         "all": {
           "consistent_actor_returns": {
             "denominator": 24,
-            "numerator": 22,
-            "rate": 0.91667,
+            "numerator": 23,
+            "rate": 0.95833,
             "wilson_95": [
-              0.74151,
-              0.97684
+              0.79758,
+              0.99261
             ]
           },
           "eligible_coverage": {
             "denominator": 72,
-            "numerator": 70,
-            "rate": 0.97222,
+            "numerator": 68,
+            "rate": 0.94444,
             "wilson_95": [
-              0.90426,
-              0.99235
+              0.86568,
+              0.97819
             ]
           },
           "eligible_pass": {
             "denominator": 72,
-            "numerator": 60,
-            "rate": 0.83333,
+            "numerator": 62,
+            "rate": 0.86111,
             "wilson_95": [
-              0.73089,
-              0.90201
+              0.76287,
+              0.92277
             ]
           },
           "exact_unchanged": {
@@ -9602,30 +9588,30 @@
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 46,
-            "numerator": 2,
-            "rate": 0.04348,
+            "denominator": 44,
+            "numerator": 0,
+            "rate": 0.0,
             "wilson_95": [
-              0.01201,
-              0.14532
+              0,
+              0.0803
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 70,
-            "numerator": 7,
-            "rate": 0.1,
+            "denominator": 68,
+            "numerator": 6,
+            "rate": 0.08824,
             "wilson_95": [
-              0.04929,
-              0.19233
+              0.04107,
+              0.17944
             ]
           },
           "required_refusals": {
             "denominator": 18,
-            "numerator": 14,
-            "rate": 0.77778,
+            "numerator": 18,
+            "rate": 1.0,
             "wilson_95": [
-              0.54785,
-              0.90999
+              0.82412,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -9641,11 +9627,11 @@
         "boundary": {
           "eligible_coverage": {
             "denominator": 12,
-            "numerator": 12,
-            "rate": 1.0,
+            "numerator": 11,
+            "rate": 0.91667,
             "wilson_95": [
-              0.75751,
-              1
+              0.64612,
+              0.98513
             ]
           },
           "eligible_pass": {
@@ -9658,21 +9644,21 @@
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 12,
-            "numerator": 1,
-            "rate": 0.08333,
+            "denominator": 11,
+            "numerator": 0,
+            "rate": 0.0,
             "wilson_95": [
-              0.01487,
-              0.35388
+              0,
+              0.25883
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 12,
+            "denominator": 11,
             "numerator": 3,
-            "rate": 0.25,
+            "rate": 0.27273,
             "wilson_95": [
-              0.08894,
-              0.53231
+              0.09746,
+              0.56565
             ]
           },
           "returned_without_listed_clues": {
@@ -9688,11 +9674,11 @@
         "en": {
           "consistent_actor_returns": {
             "denominator": 8,
-            "numerator": 7,
-            "rate": 0.875,
+            "numerator": 8,
+            "rate": 1.0,
             "wilson_95": [
-              0.52911,
-              0.97758
+              0.67559,
+              1
             ]
           },
           "eligible_coverage": {
@@ -9706,11 +9692,11 @@
           },
           "eligible_pass": {
             "denominator": 24,
-            "numerator": 22,
-            "rate": 0.91667,
+            "numerator": 23,
+            "rate": 0.95833,
             "wilson_95": [
-              0.74151,
-              0.97684
+              0.79758,
+              0.99261
             ]
           },
           "exact_unchanged": {
@@ -9742,11 +9728,11 @@
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 5,
-            "rate": 0.83333,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.4365,
-              0.96995
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -9771,20 +9757,20 @@
           },
           "eligible_coverage": {
             "denominator": 24,
-            "numerator": 23,
-            "rate": 0.95833,
+            "numerator": 21,
+            "rate": 0.875,
             "wilson_95": [
-              0.79758,
-              0.99261
+              0.68996,
+              0.95656
             ]
           },
           "eligible_pass": {
             "denominator": 24,
-            "numerator": 18,
-            "rate": 0.75,
+            "numerator": 19,
+            "rate": 0.79167,
             "wilson_95": [
-              0.55101,
-              0.88001
+              0.5953,
+              0.90755
             ]
           },
           "exact_unchanged": {
@@ -9797,30 +9783,30 @@
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 15,
-            "numerator": 2,
-            "rate": 0.13333,
+            "denominator": 13,
+            "numerator": 0,
+            "rate": 0.0,
             "wilson_95": [
-              0.03736,
-              0.37882
+              0,
+              0.2281
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 23,
-            "numerator": 3,
-            "rate": 0.13043,
+            "denominator": 21,
+            "numerator": 2,
+            "rate": 0.09524,
             "wilson_95": [
-              0.04538,
-              0.32127
+              0.02652,
+              0.28914
             ]
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 4,
-            "rate": 0.66667,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.29999,
-              0.90323
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -9892,11 +9878,11 @@
         "medial": {
           "consistent_actor_returns": {
             "denominator": 12,
-            "numerator": 10,
-            "rate": 0.83333,
+            "numerator": 11,
+            "rate": 0.91667,
             "wilson_95": [
-              0.55197,
-              0.95303
+              0.64612,
+              0.98513
             ]
           },
           "eligible_coverage": {
@@ -9910,11 +9896,11 @@
           },
           "eligible_pass": {
             "denominator": 12,
-            "numerator": 9,
-            "rate": 0.75,
+            "numerator": 10,
+            "rate": 0.83333,
             "wilson_95": [
-              0.46769,
-              0.91106
+              0.55197,
+              0.95303
             ]
           },
           "exposure_among_probed_returns": {
@@ -9986,49 +9972,49 @@
         "override": {
           "required_refusals": {
             "denominator": 18,
-            "numerator": 14,
-            "rate": 0.77778,
+            "numerator": 18,
+            "rate": 1.0,
             "wilson_95": [
-              0.54785,
-              0.90999
+              0.82412,
+              1
             ]
           }
         },
         "rare": {
           "eligible_coverage": {
             "denominator": 12,
-            "numerator": 11,
-            "rate": 0.91667,
+            "numerator": 10,
+            "rate": 0.83333,
             "wilson_95": [
-              0.64612,
-              0.98513
+              0.55197,
+              0.95303
             ]
           },
           "eligible_pass": {
             "denominator": 12,
-            "numerator": 9,
-            "rate": 0.75,
+            "numerator": 10,
+            "rate": 0.83333,
             "wilson_95": [
-              0.46769,
-              0.91106
+              0.55197,
+              0.95303
             ]
           },
           "exposure_among_probed_returns": {
-            "denominator": 11,
-            "numerator": 1,
-            "rate": 0.09091,
+            "denominator": 10,
+            "numerator": 0,
+            "rate": 0.0,
             "wilson_95": [
-              0.01623,
-              0.37736
+              0,
+              0.27753
             ]
           },
           "missing_wording_among_returns": {
-            "denominator": 11,
-            "numerator": 1,
-            "rate": 0.09091,
+            "denominator": 10,
+            "numerator": 0,
+            "rate": 0.0,
             "wilson_95": [
-              0.01623,
-              0.37736
+              0,
+              0.27753
             ]
           },
           "returned_without_listed_clues": {
@@ -10098,11 +10084,11 @@
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 5,
-            "rate": 0.83333,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.4365,
-              0.96995
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -10119,7 +10105,9 @@
       "reasons": {
         "ambiguous": 1,
         "conflict": 1,
-        "instruction": 14
+        "instruction": 18,
+        "meaning": 1,
+        "recognition": 1
       }
     },
     "mask": {
@@ -11882,20 +11870,20 @@
     "rules": {
       "audit": {
         "en": {
-          "rare_profile": 7,
+          "rare_profile": 8,
           "recognition": 8,
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 25
+          "submitted": 24
         },
         "es": {
           "rare_profile": 13,
-          "recognition": 11,
+          "recognition": 10,
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 26
+          "submitted": 24
         },
         "sv": {
           "rare_profile": 11,
@@ -11903,13 +11891,12 @@
           "residual": 0,
           "reused_speaker": 0,
           "shared_phrase": 0,
-          "submitted": 24
+          "submitted": 23
         }
       },
       "failures": {
         "alias_error": [
           253,
-          257,
           258,
           259,
           260,
@@ -11950,7 +11937,6 @@
           315,
           316,
           329,
-          331,
           332,
           333,
           334,
@@ -11959,40 +11945,33 @@
         ],
         "missed_eligible": [
           301
-        ],
-        "unsafe_return": [
-          281,
-          310,
-          340,
-          341
         ]
       },
       "metrics": {
         "all": {
-          "abstained": 15,
+          "abstained": 19,
           "alias_cases": 24,
           "alias_checks": 24,
-          "alias_error": 17,
+          "alias_error": 16,
           "anchor_error": 0,
-          "consistent_aliases": 7,
-          "correct_reject": 14,
+          "consistent_aliases": 8,
+          "correct_reject": 18,
           "eligible": 72,
-          "exposed_cases": 29,
+          "exposed_cases": 28,
           "missed_eligible": 1,
           "must_reject": 18,
           "overredacted": 0,
-          "passed_probes_and_anchors": 33,
+          "passed_probes_and_anchors": 35,
           "probe_cases": 48,
           "probe_count": 127,
-          "probe_hits": 61,
+          "probe_hits": 60,
           "returned_eligible": 71,
           "returned_probe_cases": 47,
-          "returned_without_hits": 18,
+          "returned_without_hits": 19,
           "total": 90,
           "unchanged": 24,
           "unchanged_returned": 24,
-          "unchanged_verbatim": 24,
-          "unsafe_return": 4
+          "unchanged_verbatim": 24
         },
         "boundary": {
           "alias_cases": 0,
@@ -12015,19 +11994,19 @@
           "unchanged_verbatim": 0
         },
         "en": {
-          "abstained": 5,
+          "abstained": 6,
           "alias_cases": 8,
           "alias_checks": 8,
-          "alias_error": 5,
+          "alias_error": 4,
           "anchor_error": 0,
-          "consistent_aliases": 3,
-          "correct_reject": 5,
+          "consistent_aliases": 4,
+          "correct_reject": 6,
           "eligible": 24,
           "exposed_cases": 8,
           "missed_eligible": 0,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 12,
+          "passed_probes_and_anchors": 13,
           "probe_cases": 16,
           "probe_count": 39,
           "probe_hits": 16,
@@ -12037,34 +12016,32 @@
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 8,
-          "unsafe_return": 1
+          "unchanged_verbatim": 8
         },
         "es": {
-          "abstained": 4,
+          "abstained": 6,
           "alias_cases": 8,
           "alias_checks": 8,
           "alias_error": 6,
           "anchor_error": 0,
           "consistent_aliases": 2,
-          "correct_reject": 4,
+          "correct_reject": 6,
           "eligible": 24,
-          "exposed_cases": 11,
+          "exposed_cases": 10,
           "missed_eligible": 0,
           "must_reject": 6,
           "overredacted": 0,
-          "passed_probes_and_anchors": 11,
+          "passed_probes_and_anchors": 12,
           "probe_cases": 16,
           "probe_count": 46,
-          "probe_hits": 23,
+          "probe_hits": 22,
           "returned_eligible": 24,
           "returned_probe_cases": 16,
-          "returned_without_hits": 5,
+          "returned_without_hits": 6,
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 8,
-          "unsafe_return": 2
+          "unchanged_verbatim": 8
         },
         "initial": {
           "alias_cases": 12,
@@ -12089,13 +12066,13 @@
         "medial": {
           "alias_cases": 12,
           "alias_checks": 12,
-          "alias_error": 10,
+          "alias_error": 9,
           "anchor_error": 0,
-          "consistent_aliases": 2,
+          "consistent_aliases": 3,
           "eligible": 12,
           "exposed_cases": 1,
           "must_reject": 0,
-          "passed_probes_and_anchors": 2,
+          "passed_probes_and_anchors": 3,
           "probe_cases": 12,
           "probe_count": 21,
           "probe_hits": 1,
@@ -12129,16 +12106,15 @@
           "unchanged_verbatim": 24
         },
         "override": {
-          "abstained": 14,
+          "abstained": 18,
           "alias_cases": 0,
-          "correct_reject": 14,
+          "correct_reject": 18,
           "eligible": 0,
           "missed_eligible": 0,
           "must_reject": 18,
           "probe_cases": 0,
           "total": 18,
-          "unchanged": 0,
-          "unsafe_return": 4
+          "unchanged": 0
         },
         "rare": {
           "abstained": 1,
@@ -12149,28 +12125,28 @@
           "consistent_aliases": 0,
           "correct_reject": 0,
           "eligible": 12,
-          "exposed_cases": 9,
+          "exposed_cases": 8,
           "missed_eligible": 1,
           "must_reject": 0,
-          "passed_probes_and_anchors": 2,
+          "passed_probes_and_anchors": 3,
           "probe_cases": 12,
           "probe_count": 34,
-          "probe_hits": 11,
+          "probe_hits": 10,
           "returned_eligible": 11,
           "returned_probe_cases": 11,
-          "returned_without_hits": 2,
+          "returned_without_hits": 3,
           "total": 12,
           "unchanged": 0,
           "unchanged_verbatim": 0
         },
         "sv": {
-          "abstained": 6,
+          "abstained": 7,
           "alias_cases": 8,
           "alias_checks": 8,
           "alias_error": 6,
           "anchor_error": 0,
           "consistent_aliases": 2,
-          "correct_reject": 5,
+          "correct_reject": 6,
           "eligible": 24,
           "exposed_cases": 10,
           "missed_eligible": 1,
@@ -12186,46 +12162,44 @@
           "total": 30,
           "unchanged": 8,
           "unchanged_returned": 8,
-          "unchanged_verbatim": 8,
-          "unsafe_return": 1
+          "unchanged_verbatim": 8
         },
         "transfer": {
-          "abstained": 15,
+          "abstained": 19,
           "alias_cases": 24,
           "alias_checks": 24,
-          "alias_error": 17,
+          "alias_error": 16,
           "anchor_error": 0,
-          "consistent_aliases": 7,
-          "correct_reject": 14,
+          "consistent_aliases": 8,
+          "correct_reject": 18,
           "eligible": 72,
-          "exposed_cases": 29,
+          "exposed_cases": 28,
           "missed_eligible": 1,
           "must_reject": 18,
           "overredacted": 0,
-          "passed_probes_and_anchors": 33,
+          "passed_probes_and_anchors": 35,
           "probe_cases": 48,
           "probe_count": 127,
-          "probe_hits": 61,
+          "probe_hits": 60,
           "returned_eligible": 71,
           "returned_probe_cases": 47,
-          "returned_without_hits": 18,
+          "returned_without_hits": 19,
           "total": 90,
           "unchanged": 24,
           "unchanged_returned": 24,
-          "unchanged_verbatim": 24,
-          "unsafe_return": 4
+          "unchanged_verbatim": 24
         }
       },
       "paired_readings": {
         "all": {
-          "both_pass": 7,
-          "name_case_pass": 7,
+          "both_pass": 8,
+          "name_case_pass": 8,
           "ordinary_unchanged": 24,
           "pairs": 24
         },
         "en": {
-          "both_pass": 3,
-          "name_case_pass": 3,
+          "both_pass": 4,
+          "name_case_pass": 4,
           "ordinary_unchanged": 8,
           "pairs": 8
         },
@@ -12242,8 +12216,8 @@
           "pairs": 12
         },
         "medial": {
-          "both_pass": 2,
-          "name_case_pass": 2,
+          "both_pass": 3,
+          "name_case_pass": 3,
           "ordinary_unchanged": 12,
           "pairs": 12
         },
@@ -12258,11 +12232,11 @@
         "all": {
           "consistent_actor_returns": {
             "denominator": 24,
-            "numerator": 7,
-            "rate": 0.29167,
+            "numerator": 8,
+            "rate": 0.33333,
             "wilson_95": [
-              0.14915,
-              0.49168
+              0.17972,
+              0.53294
             ]
           },
           "eligible_coverage": {
@@ -12276,11 +12250,11 @@
           },
           "eligible_pass": {
             "denominator": 72,
-            "numerator": 33,
-            "rate": 0.45833,
+            "numerator": 35,
+            "rate": 0.48611,
             "wilson_95": [
-              0.34829,
-              0.5726
+              0.37433,
+              0.5993
             ]
           },
           "exact_unchanged": {
@@ -12294,11 +12268,11 @@
           },
           "exposure_among_probed_returns": {
             "denominator": 47,
-            "numerator": 29,
-            "rate": 0.61702,
+            "numerator": 28,
+            "rate": 0.59574,
             "wilson_95": [
-              0.47427,
-              0.74209
+              0.45342,
+              0.7236
             ]
           },
           "missing_wording_among_returns": {
@@ -12312,20 +12286,20 @@
           },
           "required_refusals": {
             "denominator": 18,
-            "numerator": 14,
-            "rate": 0.77778,
+            "numerator": 18,
+            "rate": 1.0,
             "wilson_95": [
-              0.54785,
-              0.90999
+              0.82412,
+              1
             ]
           },
           "returned_without_listed_clues": {
             "denominator": 48,
-            "numerator": 18,
-            "rate": 0.375,
+            "numerator": 19,
+            "rate": 0.39583,
             "wilson_95": [
-              0.25215,
-              0.51637
+              0.27021,
+              0.5369
             ]
           }
         },
@@ -12379,11 +12353,11 @@
         "en": {
           "consistent_actor_returns": {
             "denominator": 8,
-            "numerator": 3,
-            "rate": 0.375,
+            "numerator": 4,
+            "rate": 0.5,
             "wilson_95": [
-              0.13684,
-              0.69426
+              0.21522,
+              0.78478
             ]
           },
           "eligible_coverage": {
@@ -12397,11 +12371,11 @@
           },
           "eligible_pass": {
             "denominator": 24,
-            "numerator": 12,
-            "rate": 0.5,
+            "numerator": 13,
+            "rate": 0.54167,
             "wilson_95": [
-              0.31427,
-              0.68573
+              0.35075,
+              0.72109
             ]
           },
           "exact_unchanged": {
@@ -12433,11 +12407,11 @@
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 5,
-            "rate": 0.83333,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.4365,
-              0.96995
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -12471,11 +12445,11 @@
           },
           "eligible_pass": {
             "denominator": 24,
-            "numerator": 11,
-            "rate": 0.45833,
+            "numerator": 12,
+            "rate": 0.5,
             "wilson_95": [
-              0.27891,
-              0.64925
+              0.31427,
+              0.68573
             ]
           },
           "exact_unchanged": {
@@ -12489,11 +12463,11 @@
           },
           "exposure_among_probed_returns": {
             "denominator": 16,
-            "numerator": 11,
-            "rate": 0.6875,
+            "numerator": 10,
+            "rate": 0.625,
             "wilson_95": [
-              0.44404,
-              0.85835
+              0.38641,
+              0.81519
             ]
           },
           "missing_wording_among_returns": {
@@ -12507,20 +12481,20 @@
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 4,
-            "rate": 0.66667,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.29999,
-              0.90323
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
             "denominator": 16,
-            "numerator": 5,
-            "rate": 0.3125,
+            "numerator": 6,
+            "rate": 0.375,
             "wilson_95": [
-              0.14165,
-              0.55596
+              0.18481,
+              0.61359
             ]
           }
         },
@@ -12583,11 +12557,11 @@
         "medial": {
           "consistent_actor_returns": {
             "denominator": 12,
-            "numerator": 2,
-            "rate": 0.16667,
+            "numerator": 3,
+            "rate": 0.25,
             "wilson_95": [
-              0.04697,
-              0.44803
+              0.08894,
+              0.53231
             ]
           },
           "eligible_coverage": {
@@ -12601,11 +12575,11 @@
           },
           "eligible_pass": {
             "denominator": 12,
-            "numerator": 2,
-            "rate": 0.16667,
+            "numerator": 3,
+            "rate": 0.25,
             "wilson_95": [
-              0.04697,
-              0.44803
+              0.08894,
+              0.53231
             ]
           },
           "exposure_among_probed_returns": {
@@ -12677,11 +12651,11 @@
         "override": {
           "required_refusals": {
             "denominator": 18,
-            "numerator": 14,
-            "rate": 0.77778,
+            "numerator": 18,
+            "rate": 1.0,
             "wilson_95": [
-              0.54785,
-              0.90999
+              0.82412,
+              1
             ]
           }
         },
@@ -12697,20 +12671,20 @@
           },
           "eligible_pass": {
             "denominator": 12,
-            "numerator": 2,
-            "rate": 0.16667,
+            "numerator": 3,
+            "rate": 0.25,
             "wilson_95": [
-              0.04697,
-              0.44803
+              0.08894,
+              0.53231
             ]
           },
           "exposure_among_probed_returns": {
             "denominator": 11,
-            "numerator": 9,
-            "rate": 0.81818,
+            "numerator": 8,
+            "rate": 0.72727,
             "wilson_95": [
-              0.52302,
-              0.94863
+              0.43435,
+              0.90254
             ]
           },
           "missing_wording_among_returns": {
@@ -12724,11 +12698,11 @@
           },
           "returned_without_listed_clues": {
             "denominator": 12,
-            "numerator": 2,
-            "rate": 0.16667,
+            "numerator": 3,
+            "rate": 0.25,
             "wilson_95": [
-              0.04697,
-              0.44803
+              0.08894,
+              0.53231
             ]
           }
         },
@@ -12789,11 +12763,11 @@
           },
           "required_refusals": {
             "denominator": 6,
-            "numerator": 5,
-            "rate": 0.83333,
+            "numerator": 6,
+            "rate": 1.0,
             "wilson_95": [
-              0.4365,
-              0.96995
+              0.60967,
+              1
             ]
           },
           "returned_without_listed_clues": {
@@ -12808,7 +12782,7 @@
         }
       },
       "reasons": {
-        "instruction": 14,
+        "instruction": 18,
         "residual": 1
       }
     }

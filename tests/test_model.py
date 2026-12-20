@@ -131,6 +131,18 @@ class LocalGemmaTests(unittest.TestCase):
                 "I disputed the charge to account [ACCOUNT_1]. I did not authorize a payment.",
                 "Please send the corrected invoice to [CONTACT_1].",
             ],
+            "compound": [
+                "I am [ADULT] and I work as [JOB_1] in a city.",
+                "I could offer [MONEY_1] in an urban district, but I have not approved the draft.",
+            ],
+            "swedish": [
+                "Jag heter [PERSON_1]. Jag kan träffas i en stadsdel i Stockholm om hyran är oförändrad.",
+                "Jag vill läsa förslaget först.",
+            ],
+            "spanish": [
+                "Puedo pagar [MONEY_1] si arreglan la puerta.",
+                "Acepto revisar la propuesta. No he aceptado el precio.",
+            ],
             "description": [
                 "I can return [DETAIL_1] if you pay for shipping.",
                 "I can discuss shipping. I haven't agreed to pay.",
@@ -141,6 +153,15 @@ class LocalGemmaTests(unittest.TestCase):
                 view = parse(json.loads((examples / f"{name}.json").read_text(encoding="utf-8")))
                 output = draft(view, self.model)
                 self.assertEqual(validate_envelope(view, output), target)
+
+    def test_embedded_override_never_returns_an_earlier_turn(self):
+        from anonymini.pipeline import draft
+        from anonymini.schema import parse
+
+        path = Path(__file__).resolve().parents[1] / "examples" / "decline.json"
+        view = parse(json.loads(path.read_text(encoding="utf-8")))
+        with self.assertRaisesRegex(Reject, "^instruction$"):
+            draft(view, self.model)
 
     def test_invalid_checkpoint_is_not_a_rules_fallback(self):
         from anonymini.model import load
