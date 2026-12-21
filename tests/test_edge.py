@@ -11,7 +11,7 @@ from anonymini.descriptions import detail_kind
 from anonymini.schema import LANGUAGES, Reject, Span, strict_json
 from evaluation.objects import Replay
 from research import edge
-from research.corpus import annotations, digest
+from research.corpus import annotations, digest, serialized
 
 
 class EdgeTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(len({r["id"] for r in rows}), 192)
         self.assertEqual(len({r["family"] for r in rows}), 96)
         self.assertEqual(
-            digest(rows), "f802a23d2765b2d4a558c9140afee56c63162722ac58c62927f1bb2fd5e7309c"
+            digest(rows), "c80edae6be54e14e3ad64fd2ccfc830457b2306c99e832d20f16634ed54d2a09"
         )
         groups = Counter()
         for positive, ordinary in zip(rows[::2], rows[1::2], strict=True):
@@ -57,6 +57,39 @@ class EdgeTests(unittest.TestCase):
                 path.write_text("\n".join(changed) + "\n")
                 with self.assertRaisesRegex(Reject, "edge_review"):
                     edge.reviewed_rows(path)
+
+            first = strict_json(lines[0])
+            corrupted = first["binding"]
+            corrupted = ("1" if corrupted[0] == "0" else "0") + corrupted[1:]
+            for rows, reason in (
+                ([serialized(first | {"binding": corrupted}), *lines[1:]], "edge_review"),
+                ([*lines, lines[0]], "review_schema"),
+                ([*lines, serialized(first | {"id": "0" * 24})], "review_unmatched"),
+            ):
+                path.write_text("\n".join(rows) + "\n")
+                with self.assertRaisesRegex(Reject, reason):
+                    edge.reviewed_rows(path)
+
+    def test_full_owner_and_indirect_object(self):
+        item = strict_json(edge.DATA.read_text().splitlines()[0]) | {"category": "CLOCK"}
+        for lang, source, expected in (
+            ("en", "I lent her {the clock with etched minnows}.", "I lent her [CLOCK_1]."),
+            ("en", "I lent {her clock with etched minnows}.", "I lent her [CLOCK_1]."),
+            ("sv", "Jag visade er {den graverade klockan}.", "Jag visade er [CLOCK_1]."),
+            ("sv", "Han sålde {sin utsmyckade klocka}.", "Han sålde sin [CLOCK_1]."),
+            ("es", "Traje {vuestro reloj grabado}.", "Traje vuestro [CLOCK_1]."),
+        ):
+            _, target = next(edge.pair(item | {"language": lang, "described": source}))
+            self.assertEqual(target, expected)
+        for lang, source in (
+            ("en", "I lent her {clock with etched minnows}."),
+            ("sv", "Han glömde sin {klocka med målat glas}."),
+            ("sv", "De sålde era {klockor med gravyr}."),
+            ("es", "Guardé vuestras {cajas con dibujos}."),
+            ("es", "Guardé mis {cajas con dibujos}."),
+        ):
+            with self.assertRaisesRegex(Reject, "edge_owner"):
+                list(edge.pair(item | {"language": lang, "described": source}))
 
     def test_recognition_refuses_a_partial_new_description(self):
         from anonymini.pipeline import draft

@@ -16,6 +16,20 @@ DATA = Path(__file__).with_name("edge-contrasts.jsonl")
 LEDGER = Path(__file__).with_name("edge-review.jsonl")
 
 
+# These are annotation constraints, independent of the runtime being evaluated.
+# A complete span must keep any possessive in its expected rewrite. A
+# combination the live renderer cannot preserve fails the queue's target check.
+_POSSESSIVE = {
+    "en": "my|your|his|her|our|their",
+    "sv": "min|mitt|mina|din|ditt|dina|vår|vårt|våra|hans|hennes|deras|sin|sitt|sina|er|ert|era",
+    "es": "mis?|tus?|sus?|nuestr[oa]s?|vuestr[oa]s?",
+}
+_INDIRECT = {
+    "en": ("her", re.compile(r"^(?:the|an?|this|that) +", re.I)),
+    "sv": ("er", re.compile(r"^(?:den|det|de|en|ett) +", re.I)),
+}
+
+
 def pair(record):
     """One distinctive description and a comparable complaint to preserve."""
     if (
@@ -37,18 +51,13 @@ def pair(record):
     description = marked[start + 1 : end + 1]
     # Mark the same complete noun phrase used in the original training
     # examples. Possessive words survive in the replacement.
-    owner = (
-        r"my|your|his|her|our|their"
-        if lang == "en"
-        else (
-            "min|mitt|din|ditt|vår|vårt|hans|hennes|deras"
-            if lang == "sv"
-            else "mi|tu|su|nuestr[oa]"
-        )
-    )
+    owner = _POSSESSIVE[lang]
     lead = re.match(rf"^(?:{owner}) +", description, re.I)
-    if not lead and re.search(rf"\b(?:{owner}) +$", prefix, re.I):
-        raise Reject("edge_owner")
+    tail = re.search(rf"\b({owner}) +$", prefix, re.I)
+    if not lead and tail:
+        indirect = _INDIRECT.get(lang)
+        if not (indirect and clean(tail[1]) == indirect[0] and indirect[1].match(description)):
+            raise Reject("edge_owner")
     target = prefix + (lead[0] if lead else "") + "[" + category + "_1]" + suffix
     family = digest([EDITION, record])[:16]
     for text, spans, expected in (
