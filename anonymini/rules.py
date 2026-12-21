@@ -52,6 +52,26 @@ DISTRICT = {clean(name): key for key, names in DISTRICTS.items() for name in nam
 COUNTRY_NAMES = {clean(name) for labels in COUNTRIES.values() for name in labels}
 PLACE_NAMES = sorted(set(CITY) | set(DISTRICT) | COUNTRY_NAMES, key=lambda x: (-len(x), x))
 
+# Only apply these extra mappings to locations. Lund can be a person's
+# name, and a Swedish kista may simply be a chest. Keep both out of the
+# unconditional PLACE_NAMES pattern. See README for scope and sources.
+CONTEXT_DISTRICTS = (
+    "Rinkeby|Kista|Tensta|Akalla|Husby|Vällingby|Hässelby strand|Hässelby gård|Hässelby Villastad|"
+    "Bromsten|Råcksta|Alvik|Blackeberg|Traneberg|Stora Essingen|Lilla Essingen|Hammarbyhöjden|"
+    "Bagarmossen|Björkhagen|Kärrtorp|Farsta|Farsta strand|Hökarängen|Gubbängen|Sköndal|Rågsved|"
+    "Bandhagen|Högdalen|Gamla Enskede|Enskededalen|Hagsätra|Johanneshov|Årsta|Liljeholmen|"
+    "Hägersten|Midsommarkransen|Aspudden|Älvsjö|Fruängen|Västertorp|Skärholmen|Vårberg|Bredäng|"
+    "Mälarhöjden|Hägerstensåsen"
+).split("|")
+CONTEXT_CITIES = "Västerås|Örebro|Linköping|Helsingborg|Jönköping|Lund|Norrköping|Umeå".split("|")
+CONTEXT_PLACES = {clean(name) for name in CONTEXT_CITIES + CONTEXT_DISTRICTS}
+CITY.update({clean(name): "sweden" for name in CONTEXT_CITIES})
+DISTRICT.update({clean(name): "Stockholm" for name in CONTEXT_DISTRICTS})
+_LOCAL_NAMES = "|".join(
+    re.escape(s) for s in sorted(CONTEXT_DISTRICTS + CONTEXT_CITIES, key=len, reverse=True)
+)
+
+
 POLICY = re.compile(
     r"\b(?:minor|underage|under (?:18|eighteen)|minderårig|under arton|menor de edad|menor de 18|"
     r"teenager|tonåring|adolescente|child|children|barn|niñ[oa]s?|"
@@ -452,6 +472,16 @@ _ID_CUE = _ID_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?(?:[ :#]+-?|- +)"
 _ALPHA_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+)\b"
 _ACCOUNT_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_LOCAL_PLACE = (
+    r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
+    r"i|vid|nära|utanför|stadsdelen|staden|på|en|desde|cerca de|barrio de|ciudad de|"
+    r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|bus|train) +(?:from|to)|"
+    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|for|ska|tåget|bussen) +(?:från|till)|"
+    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|autobús|tren) +(?:de|a)) +"
+    rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))\b"
+    rf"(?![-'’]| +(?-i:[{UPPER}])| +(?:ab|ltd|inc|llc|sl|gmbh|services|verkstad|market)\b)"
+)
+
 PATTERNS = [
     (
         "CONTACT",
@@ -626,6 +656,23 @@ PATTERNS = [
         "ETHNICITY",
         rf"\b(?:my ethnicity is|min etnicitet är|mi etnia es) +(?P<value>(?-i:{NAME}))\b",
     ),
+    # Separate route endpoints so a consumed first place cannot skip the second.
+    ("PLACE", _LOCAL_PLACE),
+    (
+        "PLACE",
+        rf"\b(?:from|från|desde|de) +(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
+        rf"(?= +(?:to|till|a) +(?:{_LOCAL_NAMES})\b)",
+    ),
+    (
+        "PLACE",
+        rf"\b(?:from|från|desde|de) +(?:{_LOCAL_NAMES}) +(?:to|till|a) +"
+        rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))\b(?![-'’]| +(?-i:[{UPPER}]))",
+    ),
+    (
+        "PLACE",
+        rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
+        r"(?= +(?:ligger i Stockholm|är en stadsdel|is a district|is in Stockholm|es un barrio|se encuentra en Estocolmo)\b)",
+    ),
     ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
     (
         "ETHNICITY",
@@ -752,7 +799,7 @@ PROPER = re.compile(rf"\b{CAP}\b")
 PERSON_VERB = re.compile(
     r" +(?:asked|asks|agreed|agrees|said|says|knows|knew|did|will|wants|owes|offered|offers|propos\w*|"
     r"request\w*|called|confirmed|confirms|refused|declines|paid|signed|sent|pays|needs|disputes|"
-    r"vill|bad|bekräftade|sa|säger|vet|visste|ringde|har|kan|föreslog|accepterar|betalar|betalade|"
+    r"vill|bad|bekräftade|sa|säger|vet|visste|ringde|har|kan|lovar|lovade|föreslog|accepterar|betalar|betalade|"
     r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
     re.I,
 )

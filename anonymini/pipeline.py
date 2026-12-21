@@ -21,6 +21,7 @@ from .descriptions import (
 from .references import object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
     CITY,
+    CONTEXT_PLACES,
     COUNTRIES,
     COUNTRY_NAMES,
     DISTRICT,
@@ -595,8 +596,10 @@ def aliases(view, groups):
                     view.language == "sv"
                     and overlap.kind in {"ORG", "PLACE"}
                     and key in stems
-                    and key not in CITY
-                    and key not in DISTRICT
+                    and (
+                        (key not in CITY and key not in DISTRICT)
+                        or (overlap.kind == "ORG" and key in CONTEXT_PLACES)
+                    )
                     and len(people[key]) == 1
                 ):
                     spans[spans.index(overlap)] = candidate

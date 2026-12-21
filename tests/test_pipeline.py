@@ -8,6 +8,7 @@ from pathlib import Path
 
 from anonymini.audit import AuditCase, audit_cohort, residual, validate_envelope
 from anonymini.pipeline import combine, draft
+from anonymini.rules import CONTEXT_CITIES, CONTEXT_DISTRICTS
 from anonymini.schema import Reject, Span, checked, parse, strict_json
 
 
@@ -135,6 +136,20 @@ class IdentityTests(unittest.TestCase):
 
         for text in ("Polish the table.", "All agreed. Polish the table."):
             self.assertEqual(render(text, detector=Guess()), [text])
+
+    def test_sweden_context_places_in_each_language(self):
+        self.assertTrue(set(CONTEXT_DISTRICTS).isdisjoint(CONTEXT_CITIES))
+        for lang, lead, district, city in (
+            ("en", "I live in ", "a district in Stockholm", "a larger city in Sweden"),
+            ("sv", "Jag bor i ", "en stadsdel i Stockholm", "en större stad i Sverige"),
+            ("es", "Vivo en ", "un barrio de Estocolmo", "una ciudad grande de Suecia"),
+        ):
+            for group, label in ((CONTEXT_CITIES, city), (CONTEXT_DISTRICTS, district)):
+                for name in group:
+                    with self.subTest(lang=lang, place=name):
+                        self.assertEqual(
+                            render(lead + name + ".", language=lang), [lead + label + "."]
+                        )
 
     def test_broad_geography_and_cross_turn_parent(self):
         self.assertEqual(render("Meet in Stockholm."), ["Meet in a larger city in Sweden."])

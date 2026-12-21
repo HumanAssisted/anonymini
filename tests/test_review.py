@@ -579,6 +579,14 @@ class ReviewRegressions(unittest.TestCase):
                 detector=WrongRole(),
             )
 
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render(
+                "Jag bestrider Anna Lunds faktura.",
+                "Jag bor i Lund.",
+                language="sv",
+                detector=WrongRole(),
+            )
+
     def test_original_commercial_terms_are_not_disclosure_requests(self):
         for t in (
             "Please return the original draft. I did not approve it.",

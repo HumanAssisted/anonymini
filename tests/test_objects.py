@@ -106,6 +106,57 @@ class ObjectTests(unittest.TestCase):
             self.assertEqual(totals[name]["control"]["untouched"], 24)
             self.assertEqual(totals[name]["all"]["claim_lost_on_return"], 0)
 
+    def test_reapproved_locations_bind_both_exact_receipts(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import review
+
+        pairs = review._rechecks()
+        by_id = {key: (old, new) for key, old, new in pairs}
+        self.assertEqual(len(by_id), 63)
+        checked = set()
+        for split, ledger in (
+            ("train", review.TRAIN_REVIEW),
+            ("validation", review.VALIDATION_REVIEW),
+        ):
+            approvals = review.decisions(ledger)
+            for row in review.paragraphs(split):
+                key = row["id"]
+                if key in by_id:
+                    old, new = by_id[key]
+                    self.assertEqual(approvals[key]["binding"], old)
+                    self.assertNotEqual(old, new)
+                    self.assertEqual(review.ticket(row)["binding"], new)
+                    checked.add(key)
+        self.assertEqual(checked, set(by_id))
+        row = next(r for r in review.paragraphs("train") if r["id"] in by_id)
+        original = review.decisions(review.TRAIN_REVIEW)[row["id"]]
+        expected = review.ticket(row)
+        with patch.object(review, "paragraphs", return_value=[row]):
+            with patch.object(review, "decisions", side_effect=lambda _: {row["id"]: original}):
+                self.assertEqual(review.reviewed("train"), [row])
+                with patch.object(review, "ticket", return_value=dict(expected, binding="0" * 64)):
+                    with self.assertRaisesRegex(Reject, "^review_stale$"):
+                        review.reviewed("train")
+            for field, value in (
+                ("binding", "0" * 64),
+                ("decision", "exclude"),
+                ("reviewer", "human"),
+            ):
+                with patch.object(
+                    review, "decisions", return_value={row["id"]: {**original, field: value}}
+                ):
+                    with self.assertRaisesRegex(Reject, "^review_stale$"):
+                        review.reviewed("train")
+        with TemporaryDirectory() as folder:
+            changed = Path(folder) / "rechecks.jsonl"
+            changed.write_bytes(review._RECHECKS.read_bytes().replace(b"approve", b"exclude", 1))
+            with self.assertRaisesRegex(Reject, "^review_stale$"):
+                review._rechecks(changed)
+
     def test_reviewed_seed_changes_only_add_a_gold_object_to_the_date(self):
         from research import review, supplement
         from research.corpus import digest

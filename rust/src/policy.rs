@@ -219,6 +219,7 @@ pub(crate) struct Policy {
     pub seeds: Vec<(usize, Pattern, Option<Pattern>)>,
     pub ages: Map<u32>,
     pub city: Map<String>,
+    pub context_places: Set,
     pub district: Map<String>,
     pub country_names: Set,
     pub countries: Map<[String; 3]>,
@@ -280,7 +281,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 52);
+        assert_eq!(p.seeds.len(), 56);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));

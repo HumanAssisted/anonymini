@@ -194,6 +194,7 @@ def export():
         ],
         "ages": rules.ADULT_AGES,
         "city": rules.CITY,
+        "context_places": sorted(rules.CONTEXT_PLACES),
         "district": rules.DISTRICT,
         "country_names": sorted(rules.COUNTRY_NAMES),
         "countries": rules.COUNTRIES,

@@ -219,8 +219,8 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
                 if sv
                     && matches!(hit.kind, "ORG" | "PLACE")
                     && stems.contains(name.as_str())
-                    && !p.city.contains_key(&name)
-                    && !p.district.contains_key(&name)
+                    && ((!p.city.contains_key(&name) && !p.district.contains_key(&name))
+                        || (hit.kind == "ORG" && p.context_places.contains(&name)))
                     && people.get(&name).is_some_and(|v| v.len() == 1)
                 {
                     *hit = candidate;

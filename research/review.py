@@ -1,6 +1,7 @@
 """Produce a local review queue and apply content-bound paragraph decisions."""
 
 import argparse
+import hashlib
 from dataclasses import asdict
 from pathlib import Path
 
@@ -132,9 +133,30 @@ def validate_policy(record, target):
         raise Reject("policy_mismatch")
 
 
+# 57 revised geographic renderings and six new subject detections. The
+# training rows and span labels are unchanged. Keep the first approvals
+# intact and check both exact receipts before using any revised target.
+_RECHECKS = Path(__file__).with_name("sweden-rechecks.jsonl")
+_RECHECK_SHA256 = "f41a87eb98dbe11900af336a8592de652a8873dc12c485e5e576d8267380e8ea"
+
+
+def _rechecks(path=_RECHECKS):
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != _RECHECK_SHA256:
+        raise Reject("review_stale")
+    pairs = set()
+    for line in raw.decode("utf-8").splitlines():
+        row = strict_json(line)
+        if row["decision"] != "approve" or row["reviewer"] != "codex":
+            raise Reject("review_schema")
+        pairs.add((row["id"], row["previous"], row["binding"]))
+    return pairs
+
+
 def reviewed(split, path=None, *, require_all=False):
     """Only generated row IDs and their exact offsets can enter a fit."""
     remaining = decisions(path)
+    rechecks = _rechecks()
     records = []
     for row in paragraphs(split):
         item = remaining.pop(row["id"], None)
@@ -144,7 +166,11 @@ def reviewed(split, path=None, *, require_all=False):
                 raise Reject("review_missing")
         else:
             proposal = ticket(row)
-            if item["binding"] != proposal["binding"]:
+            if item["binding"] != proposal["binding"] and not (
+                item["decision"] == "approve"
+                and item["reviewer"] == "codex"
+                and (row["id"], item["binding"], proposal["binding"]) in rechecks
+            ):
                 raise Reject("review_stale")
             if item["decision"] == "exclude":
                 continue
