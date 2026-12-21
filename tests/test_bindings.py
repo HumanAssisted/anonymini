@@ -48,6 +48,20 @@ class BindingTests(unittest.TestCase):
             Counter(r["order"] for r in self.split["train"]), {"same": 1152, "reverse": 1152}
         )
 
+        self.assertEqual(
+            Counter(r["order"] for r in self.split["validation"]), {"same": 288, "reverse": 288}
+        )
+        for language in LANGUAGES:
+            for order in ("same", "reverse"):
+                bands = Counter(
+                    f["expected"]
+                    for r in self.split["validation"]
+                    if (r["topic"], r["language"], r["order"]) == ("age", language, order)
+                    for f in r["focuses"]
+                    if f["kind"] == "AGE"
+                )
+                self.assertEqual(bands, {f"[AGE_{band}]": 4 for band in roles.AGE_BANDS})
+
     def test_same_words_including_punctuation_and_length(self):
         for group in self.groups:
             row = group[0]
@@ -109,6 +123,16 @@ class BindingTests(unittest.TestCase):
             reject(lambda g: g["pairs"].pop())
             reject(lambda g: g["pairs"][0].__setitem__(0, g["pairs"][0][1]))
             reject(lambda g: g["frames"].__setitem__(0, "@ and %"))
+            source = [json.loads(line) for line in data]
+            row = next(
+                g
+                for g in source
+                if g["topic"] == "age" and g["language"] == "en" and g["split"] == "validation"
+            )
+            row["pairs"][2] = ["ninety", "eighteen"]
+            path.write_text("".join(serialized(g) + "\n" for g in source))
+            with self.assertRaisesRegex(Reject, "binding_range"):
+                b.inventory(path)
             path.write_bytes(b.LEDGER.read_bytes() + b"\n")
             with self.assertRaisesRegex(Reject, "review_digest"):
                 b.reviewed(path)
@@ -139,6 +163,42 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             binding_overlap.separation([r], [])
 
+    def test_quartets_bind_scope_and_all_privacy_reasons(self):
+        for target, error in (
+            (lambda r: r.update(scope="pipeline"), "binding_scope"),
+            (lambda r: r.update(reasons=[]), "binding_reasons"),
+            (lambda r: r["focuses"][1].update(reason="other"), "binding_reasons"),
+        ):
+            group = copy.deepcopy(next(g for g in self.groups if g[0]["topic"] == "identity"))
+            target(group[0])
+            with self.assertRaisesRegex(Reject, error):
+                b.check_quartet(group)
+
+    def test_identity_is_only_direct_detector_supervision(self):
+        row = copy.deepcopy(next(g for g in self.groups if g[0]["topic"] == "identity")[0])
+        info = b.ticket(row)
+        target = info["target"]
+        with (
+            patch.object(b, "ticket", return_value=dict(info, seed=row["spans"])),
+            self.assertRaisesRegex(Reject, "binding_seed"),
+        ):
+            b.review_frame([(row, target)])
+        for check in ("residual", "probe_hits"):
+            with (
+                patch.object(b, check, return_value=True),
+                self.assertRaisesRegex(Reject, "binding_target"),
+            ):
+                b.review_frame([(row, target)])
+        with patch.object(
+            privacy,
+            "review",
+            side_effect=AssertionError("detector-only label entered policy review"),
+        ):
+            self.assertEqual(b.review_frame([(row, target)])["checks"][0]["scope"], "detector_only")
+        row["scope"] = "pipeline"
+        with self.assertRaisesRegex(Reject, "binding_scope"):
+            b.review_frame([(row, target)])
+
     def test_prior_membership_and_input_exclusions(self):
         earlier = {s: list(paragraphs(s)) for s in b.COUNTS}
         earlier["train"].extend(r for r, _ in supplement())
@@ -154,14 +214,22 @@ class BindingTests(unittest.TestCase):
             for row, _ in items:
                 prior[row["split"]].append(row)
         report = binding_overlap.audit(self.split, earlier, prior)
-        self.assertEqual(report["shared_training"]["shared"], 40)
-        self.assertEqual(report["shared_training"]["four"], 51)
+        self.assertEqual(report["shared_training"]["shared"], 41)
+        self.assertEqual(report["shared_training"]["four"], 50)
         self.assertEqual(report["reserved_turns"], 255)
         for name in b.COUNTS:
             for index in (0, 1):
                 self.assertEqual(
                     report["public"][f"{name}_{index}"]["four_word_fragments_shared"], 0
                 )
+        # Exercise one-shot inputs and verify every held-out row reached
+        # both the digest and the actual bidirectional comparison.
+        stream = (
+            {k: iter(rows) for k, rows in source.items()} for source in (self.split, earlier, prior)
+        )
+        with patch.object(privacy, "separate", wraps=privacy.separate) as checked:
+            self.assertEqual(binding_overlap.audit(*stream), report)
+            self.assertEqual(len(checked.call_args.kwargs["original_validation"]), 879)
         for source in (self.split, prior, earlier):
             rows = source["validation"]
             source["validation"] = rows[:-1] + rows[:1]

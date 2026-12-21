@@ -16,7 +16,7 @@ from .review import decisions, ticket
 EDITION = "fiction-bindings-v1"
 DATA = Path(__file__).with_name("binding-frames.jsonl")
 LEDGER = Path(__file__).with_name("binding-review.jsonl")
-LEDGER_SHA256 = "2fcdc7829c29f70b01bb0332b119ff61a50f9d6d15bafd1ce89efee79e75b961"
+LEDGER_SHA256 = "62cd577f9b11ee06cdf313221cef711c67df3e93f5c2a2db69fd19a98bfe5bae"
 COUNTS = {"train": (16, 6), "validation": (8, 2)}
 TYPES = {
     "pickup": ("ID", "KEEP"),
@@ -53,7 +53,7 @@ def inventory(path=DATA):
     ages = {s: set() for s in COUNTS}
     seen = set()
     inverse = {}
-    for line in path.read_bytes().splitlines():
+    for line in Path(path).read_bytes().splitlines():
         entry = strict_json(line)
         if not isinstance(entry, dict) or set(entry) != {
             "language",
@@ -68,6 +68,10 @@ def inventory(path=DATA):
         if lang not in LANGUAGES or topic not in tuple(TYPES) or split not in tuple(COUNTS):
             raise Reject("binding_inventory")
         n, size = COUNTS[split]
+        # Four validation pairs allow equal exposure to each adult age
+        # band in each order, without mixing one- and three-word numbers.
+        if topic == "age" and split == "validation":
+            size = 4
         key = split, topic, lang
         frames_, pairs, rev = (entry[k] for k in ("frames", "pairs", "reverse"))
         if (
@@ -98,6 +102,10 @@ def inventory(path=DATA):
                     ages[split].add(roles.age_value(word, lang))
         if topic == "price" and {len(w) for p in pairs for w in p} != {3, 4, 5}:
             raise Reject("binding_range")
+        if topic == "age":
+            bands = Counter(label(lang, "AGE", w) for pair in pairs for w in pair)
+            if bands != {f"[AGE_{band}]": size // 2 for band in roles.AGE_BANDS}:
+                raise Reject("binding_range")
         for frame in frames_:
             if not isinstance(frame, str):
                 raise Reject("binding_frame")
@@ -149,6 +157,14 @@ def label(lang, kind, value):
     return f"[{kind}_1]"
 
 
+def reason_for(kind):
+    return privacy.REASONS[2 if kind == "ETHNICITY" else roles.REASON[kind]]
+
+
+def scope_for(topic):
+    return "detector_only" if topic == "identity" else "pipeline"
+
+
 def build(entry, index, pattern, terms, flip):
     lang, topic, split = (entry[k] for k in ("language", "topic", "split"))
     family = digest([EDITION, split, topic, index])[:16]
@@ -161,7 +177,7 @@ def build(entry, index, pattern, terms, flip):
     focuses = []
     reasons = []
     for kind, term, after in zip(kinds, terms, (mid, end), strict=True):
-        reason = privacy.REASONS[2 if kind == "ETHNICITY" else roles.REASON[kind]]
+        reason = reason_for(kind)
         tag = label(lang, kind, term)
         focus = {"start": len(text), "end": len(text) + len(term), "kind": kind}
         if kind != "KEEP":
@@ -170,7 +186,7 @@ def build(entry, index, pattern, terms, flip):
         focuses.append({**focus, "expected": tag, "reason": reason})
         text += term + after
         target += tag + after
-    scope = "detector_only" if topic == "identity" else "pipeline"
+    scope = scope_for(topic)
     row = {
         "scope": scope,
         "order": "reverse" if index in entry["reverse"] else "same",
@@ -242,7 +258,13 @@ def check_quartet(rows):
         focus = r["focuses"]
         if len(focus) != 2 or tuple(f["kind"] for f in focus) not in (kinds, kinds[::-1]):
             raise Reject("binding_roles")
+        if r.get("scope") != scope_for(r["topic"]):
+            raise Reject("binding_scope")
+        if r.get("reasons") != [reason_for(f["kind"]) for f in focus if f["kind"] != "KEEP"]:
+            raise Reject("binding_reasons")
         for f in focus:
+            if f.get("reason") != reason_for(f["kind"]):
+                raise Reject("binding_reasons")
             a, b = f["start"], f["end"]
             term = value(r, f)
             if (
@@ -293,6 +315,8 @@ def proposals(path=DATA):
 def review_frame(examples):
     checks = []
     for r, target in examples:
+        if r.get("scope") != scope_for(r["topic"]):
+            raise Reject("binding_scope")
         # An explicit ethnic self-description and a document language may
         # use the very same word. Author spans for the detector only here.
         # The merged policy may withhold or generalize a perfect proposal.
@@ -314,7 +338,7 @@ def review_frame(examples):
 
 
 def reviewed_by_frame(path=LEDGER, data=DATA):
-    receipts = decisions(path, expected_sha256=LEDGER_SHA256)
+    receipts = decisions(Path(path), expected_sha256=LEDGER_SHA256)
     reviewed_by = {}
     split = {k: [] for k in COUNTS}
     for examples in proposals(data):
@@ -342,6 +366,7 @@ def reviewed_by_frame(path=LEDGER, data=DATA):
             for order in ("same", "reverse")
         }:
             raise Reject("binding_balance")
+    privacy.separate(split["train"], split["validation"])
     return split, reviewed_by
 
 

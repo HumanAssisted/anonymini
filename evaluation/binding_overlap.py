@@ -11,12 +11,12 @@ ROLES = {
     "validation": "72d94b6d27a420d71b2b997cf236f2801a304f0ab6db3bbdd430b6fb13cd675d",
 }
 BINDINGS = {
-    "train": "ba119850ad73c9f0bd79dd3c9acbf5b08f611f0bcca39774a2bf4f3a843b186b",
-    "validation": "cd66bd338c0f4b9a7034343e70ee60da0f9a4834118c5a5fd4516cb72a1bf059",
+    "train": "8d15bfb310e91b038ccafe8f884a05b4dd7d78ca5063e177cabf7649b835157f",
+    "validation": "d6b1a7989152e6a9a2928345233db9a2786bf42a42164ff210f8b2048bf1c43b",
 }
 # Some ordinary words and names deliberately recur in different TRAINING
 # contexts. Bind their identities as well as all shared four-word fragments.
-SHARED = "68b71c445c95ce6348e9cde2de687e99453f5fec969e064e6943c84f9ea4d57c"
+SHARED = "5475e5d512614cd3329a531a51dcf68e2ebc91015e3db9c523b9699d7b5330a8"
 
 
 def reused(earlier, new):
@@ -43,6 +43,7 @@ def projected(rows, slot):
 
 
 def separation(rows, other):
+    rows, other = list(rows), list(other)
     for slot in (0, 1):
         role_overlap.separate(projected(rows, slot), other)
 
@@ -50,6 +51,11 @@ def separation(rows, other):
 def audit(split, earlier, roles):
     from . import fresh
 
+    # Hashing a one-shot iterable must not consume the rows that the
+    # subsequent exclusion checks need to inspect.
+    split, earlier, roles = (
+        {name: list(rows) for name, rows in data.items()} for data in (split, earlier, roles)
+    )
     ids = set()
     for data, fingerprints in ((split, BINDINGS), (earlier, role_overlap.PRIOR), (roles, ROLES)):
         if set(data) != set(fingerprints):
@@ -65,6 +71,7 @@ def audit(split, earlier, roles):
     base = [*earlier["train"], *roles["train"]]
     held = [*earlier["validation"], *roles["validation"]]
     privacy.separate(a, b, base=base, original_validation=held)
+    role_overlap.separate(roles["validation"], [r["text"] for r in (*a, *b)])
     # Exclusion only. Keep training data independent of reference answers.
     reserved = [t for case in fresh.cases() for t in case.turns]
     if len(reserved) != 255 or not all(map(role_overlap.key, reserved)):
