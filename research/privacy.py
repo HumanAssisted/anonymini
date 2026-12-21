@@ -77,8 +77,8 @@ SECONDARY = {
         "Envía el recibo a ^.",
         "Envié mi respuesta a ^.",
         "Escribe a ^ en su lugar.",
-        "Pedí una copia en ^.",
-        "Mi correo para devoluciones es ^.",
+        "Pedí que me enviaran una copia a ^.",
+        "Pueden responder a ^.",
     ),
 }
 
