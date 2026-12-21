@@ -20,7 +20,7 @@ from .hardware import hardware, python_version
 from .score import request
 
 PATH = Path(__file__).with_suffix(".jsonl")
-PIN = "43d3d70bec117ba6693da9bce2a87a3ad45567cd9954a398b6643124afd2d6e7"
+PIN = "203d1072b294fb49f297b0080129b2edd259c408950a4cb13344f5451b128039"
 
 
 def variant(row, long):
@@ -152,7 +152,15 @@ def implementation(*, rules=False):
         *sorted((root / "anonymini").glob("*.py")),
         *(
             root / "evaluation" / name
-            for name in ("contextual.py", "decoding.py", "score.py", "field.py", "diagnostics.py")
+            for name in (
+                "contextual.py",
+                "decoding.py",
+                "score.py",
+                "field.py",
+                "diagnostics.py",
+                "utility.py",
+                "hardware.py",
+            )
         ),
     ]
     return digest(
@@ -173,6 +181,8 @@ def main():
     report = {"suite": PIN, "size": args.size or "rules", "python": python_version()}
     if args.size:
         with development_model(args) as (model, selection, check):
+            from research.contextual import CONFIG
+
             initial = implementation()
             report.update(
                 implementation=initial,
@@ -180,6 +190,7 @@ def main():
                 selection=selection,
                 base=model.base,
                 base_revision=model.revision,
+                config=CONFIG,
                 hardware=hardware(),
                 limits=runtime_limits(),
                 results=compare(model, check),

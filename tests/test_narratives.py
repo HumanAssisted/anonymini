@@ -1,10 +1,13 @@
 """Annotation integrity and paired scoring on short and long fictional passages."""
 
 import json
+import re
 import unittest
 from collections import Counter
 from unittest.mock import patch
 
+from anonymini.pipeline import draft
+from anonymini.schema import Span, clean
 from evaluation import narratives as suite
 from evaluation.contextual import counts
 
@@ -30,6 +33,70 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(len(counts_by_key), 9)
         self.assertEqual(set(counts_by_key.values()), {8})
         self.assertEqual(targets, 111)
+
+    def test_every_reference_renders_through_the_real_policy(self):
+        class Gold:
+            def __init__(self, text, spans):
+                self.text = text
+                self.spans = spans
+
+            def detect(self, text):
+                if text != self.text:
+                    raise ValueError("unexpected passage")
+                return self.spans
+
+        def kind(label):
+            if suite.GEOGRAPHY.fullmatch(label):
+                return "PLACE"
+            prefix = label[1:].split("_")[0]
+            return {"PERCENT": "MONEY", "SUITCASE": "DETAIL", "VIOLIN": "DETAIL"}.get(
+                prefix, prefix
+            )
+
+        for line in suite.PATH.read_bytes().splitlines():
+            row = json.loads(line)
+            for long in (False, True):
+                with self.subTest(id=row["id"], long=long):
+                    view, target, case = suite.variant(row, long)
+                    spans = [
+                        Span(a, b, kind(label))
+                        for (a, b), (_, _, label) in zip(
+                            case["marks"][0], row["mentions"], strict=True
+                        )
+                    ]
+                    output = draft(view, Gold(view.turns[0].text, spans))
+                    self.assertEqual([turn["text"] for turn in output["turns"]], target)
+
+    def test_text_is_disjoint_from_training_and_validation(self):
+        from research.corpus import paragraphs
+        from research.dialogues import conversations
+        from research.supplement import proposals
+
+        def key(text):
+            return tuple(re.findall(r"\w+", clean(text)))
+
+        def phrases(words):
+            return (words[i : i + 10] for i in range(len(words) - 9))
+
+        passages = {
+            key(sample[0].turns[0].text)
+            for _, short, long in suite.cases()
+            for sample in (short, long)
+        }
+        self.assertEqual(len(passages), 144)
+        substrings = {p for words in passages for p in phrases(words)}
+
+        def training():
+            for split in ("train", "validation"):
+                yield from (row["text"] for row in paragraphs(split))
+                for conversation in conversations(split):
+                    yield from (turn["text"] for turn in conversation["turns"])
+            yield from (row["text"] for row, _ in proposals())
+
+        for text in training():
+            words = key(text)
+            self.assertNotIn(words, passages)
+            self.assertTrue(substrings.isdisjoint(phrases(words)))
 
     def test_changed_reference_and_bad_offsets_fail(self):
         row = json.loads(suite.PATH.read_text().splitlines()[8])

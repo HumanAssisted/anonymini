@@ -2,7 +2,7 @@
 
 import importlib.util
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from anonymini.schema import Reject, Span, parse
 
@@ -135,6 +135,44 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(model.call_count, 3)
         with self.assertRaises(ValueError):
             Reader(source(text), fresh["greedy"]).detect("another view")
+
+    def test_partial_edits_remain_visible_even_when_the_literal_probe_misses(self):
+        from evaluation import contextual, narratives
+
+        text = "I am a glass harp restorer."
+        gold = ["I am a [JOB_1]."]
+        view = source(text)
+        left, right = text.index("glass"), text.index(".")
+        case = contextual.reference(view, gold, ["glass harp restorer"])
+        marked = {**case, "marks": [[(left, right)]]}
+        tags = {
+            "greedy": [[Span(text.index("harp"), right, "JOB")]],
+            "contextual": [[Span(left, right, "JOB")]],
+        }
+        samples = [
+            (group, view, gold, row, False)
+            for group, row in (
+                ("paragraphs", marked),
+                ("dialogues_train", marked),
+                ("utility", case),
+                ("dev", case),
+            )
+        ]
+        with (
+            patch("research.contextual.strategies", return_value=tags),
+            patch.object(contextual, "cases", return_value=samples),
+        ):
+            reports = contextual.compare(object(), lambda: None)
+            narrative = narratives.assess((view, gold, marked), object(), lambda: None)
+        for result in [reports["paragraphs"], reports["dialogues_train"], narrative]:
+            self.assertEqual(result["greedy"]["partial_marks"], 1)
+            self.assertEqual(result["greedy"]["incomplete_without_probe_hit"], 1)
+            self.assertEqual(result["contextual"]["covered_marks"], 1)
+            self.assertEqual(result["contextual"]["incomplete"], 0)
+        self.assertEqual(reports["paragraphs"]["paired"]["lost_incomplete"], 1)
+        for name in ("dev", "utility"):
+            self.assertNotIn("incomplete", reports[name]["greedy"])
+            self.assertNotIn("new_incomplete", reports[name]["paired"])
 
     def test_rejected_or_exposed_text_never_earns_a_perfect_score(self):
         from evaluation.contextual import counts, reference
@@ -272,6 +310,8 @@ class ContextTests(unittest.TestCase):
 
         for text, other in (
             ("meet Fallon-River", -3),
+            ("we paid Fallon SA yesterday", -3),
+            ("we need UK Fallon", -3),
             ("ask O'Fallon", -3),
             ("to Fallon", 1.6),
             ("to Fallon", 1.4),
@@ -292,7 +332,14 @@ class ContextTests(unittest.TestCase):
         from evaluation.decoding import labels
         from research.contextual import prepared
 
-        for value, kind in (("S.A.", "ORG"), ("1.620 euros", "MONEY")):
+        for value, kind in (
+            ("S.A.", "ORG"),
+            ("1.620 euros", "MONEY"),
+            ("1.5m oak desk", "DETAIL"),
+            ("oak A.B frame", "DETAIL"),
+            ("U.S-themed restorer", "JOB"),
+            ("A.B reception", "EVENT"),
+        ):
             _, rows = prepared(
                 value, hot("B-" + kind, *(["I-" + kind] * (len(words(value)) - 1))), []
             )

@@ -155,9 +155,8 @@ def support(text, index, rows, known, seeds, provisional=()):
             s.start < b and s.end > a for s in (*seeds, *provisional)
         ):
             continue
-        if any(
-            0 <= n < len(offsets) and text[slice(*offsets[n])].istitle() for n in (j - 1, j + 1)
-        ):
+        neighbors = (text[slice(*offsets[n])] for n in (j - 1, j + 1) if 0 <= n < len(offsets))
+        if any(word.istitle() or (word.isalpha() and word.isupper()) for word in neighbors):
             # Don't split a longer proper name.
             continue
         joins = "-'’‐‑"
