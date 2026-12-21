@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from anonymini.audit import probe_hits
-from anonymini.descriptions import NOUNS
+from anonymini.descriptions import BY_NOUN, NOUNS
 from anonymini.schema import Reject, parse
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER, view
@@ -31,22 +31,73 @@ def clue(label, phrase, first):
     if kind(label) not in NOUNS:
         return phrase
     feature = re.match(
-        r"^(?:the one with (?:the |an? )?|de[nt] med |(?:el|la) (?:del |de (?:la |las |los |el )?))(.+)$",
+        r"^(?:the one with (?:the |an? )?|de[nt] med |(?:el|la) "
+        r"(?:del |(?:de|con|que (?:tiene|lleva)) (?:la |las |los |el |un |una )?))(.+)$",
         phrase,
         re.I,
     )
     if feature:
         return feature[1]
-    if first:
-        return phrase
+    # Look only inside an independently reviewed replacement. A first mention
+    # may lose the noun while leaving the only distinctive term visible.
+    skip = {
+        "the",
+        "a",
+        "an",
+        "this",
+        "that",
+        "my",
+        "your",
+        "our",
+        "their",
+        "her",
+        "his",
+        "en",
+        "ett",
+        "den",
+        "det",
+        "min",
+        "mitt",
+        "din",
+        "ditt",
+        "vår",
+        "vårt",
+        "sin",
+        "sitt",
+        "el",
+        "la",
+        "una",
+        "un",
+        "mi",
+        "tu",
+        "su",
+        "nuestro",
+        "nuestra",
+        "vuestro",
+        "vuestra",
+    }
     words = phrase.split()
-    if len(words) == 1 and "-" in phrase and phrase[0].isupper():
-        return phrase.split("-", 1)[0]
-    if 2 <= len(words) <= 3 and words[0].lower() in {"the", "el", "la", "den", "det"}:
-        for word in words[1:]:
-            if word[0].isupper():
-                return word.split("-", 1)[0]
-    return None
+    if len(words) <= 4:
+        for word in words:
+            mark = word.split("-", 1)[0]
+            if (
+                len(mark) > 1
+                and mark[0].isupper()
+                and mark.lower() not in skip
+                and mark.lower() not in BY_NOUN
+                and (len(words) > 1 or "-" in word)
+            ):
+                return mark
+    return phrase if first else None
+
+
+def clues_for(label, phrase, first):
+    """Keep both full-phrase and isolated-brand probes on first mentions."""
+    value = clue(label, phrase, first)
+    if first:
+        yield phrase
+    if value and (not first or value != phrase):
+        yield value
 
 
 def reference(source, target, probes):
@@ -89,9 +140,7 @@ def cases():
                         continue
                     phrase = turn["text"][m["start"] : m["end"]]
                     label = m["referents"][0]
-                    value = clue(label, phrase, label not in seen)
-                    if value:
-                        probes.append(value)
+                    probes.extend(clues_for(label, phrase, label not in seen))
                     seen.add(label)
             source = view(row)
             gold = reference(source, target, probes)

@@ -11,10 +11,10 @@ from anonymini.model import LABELS, decode_labels, words
 from anonymini.pipeline import DIRECT, PREFIXES, PROTECTED, grammatical_use, protected, refine
 from anonymini.rules import deterministic, screen_view
 from anonymini.schema import KINDS, Reject, clean
-from evaluation.decoding import labels
+from evaluation.decoding import CONTEXT_CONFIG, labels
 
 # Development choices. Freeze these before comparing the candidate with other systems.
-CONFIG = {"description_bonus": 0.5, "min_anchor_margin": 2.0, "mention_bonus": 1.0}
+CONFIG = CONTEXT_CONFIG
 DESCRIPTIONS = {"JOB", "DETAIL", "EVENT"}
 NAMES = {"PERSON", "ORG", "PLACE", "EVENT"}
 SUFFIXES = {"AB", "Oy", "Ltd", "LLC", "SL", "SA"}

@@ -8,10 +8,11 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
-from anonymini.schema import Reject
+from anonymini.schema import Reject, Span
 from evaluation import challengers as bench
 from research import privacy
 from research.corpus import SEED, annotations, digest
+from research.review import render_with_replacements
 
 
 class Development(unittest.TestCase):
@@ -90,6 +91,8 @@ class Development(unittest.TestCase):
                 "selection": {"epoch": 4},
                 "parent_sha256": "d" * 64,
                 "schedule": {"arm": "pairs_reason"},
+                "scope": "development-continuation-v5",
+                "decoder": bench.CONTEXT_CONFIG,
                 "context_edition": privacy.lineage(),
             }
             bound = digest(plan)
@@ -101,6 +104,122 @@ class Development(unittest.TestCase):
             plan["schedule"]["arm"] = "replay"
             with self.assertRaises(ValueError):
                 bench.continuation_binding(meta, bound, "270m")
+
+    def test_partial_success_never_hides_other_leaks_or_reassigned_links(self):
+        for topic, omit in [("repeat", "DETAIL"), ("joint", "JOB"), ("joint", "AGE")]:
+            row = self.rows(topic, frame=1)[0]
+            spans = list(annotations(row))
+            _, values = render_with_replacements(row)
+            values = list(values)
+            omit_index = next(i for i, s in enumerate(spans) if s.kind == omit)
+            spans.pop(omit_index)
+            values.pop(omit_index)
+            observed = self.partial_trace(row, spans, values)
+            self.assertEqual(observed["focus_only_right"], 1)
+            self.assertEqual(observed["focus_right"], 0)
+            self.assertEqual(observed["incomplete"], 1)
+        row = self.rows("repeat")[0]
+        _, values = render_with_replacements(row)
+        values = list(values)
+        values[0] = values[0].replace("_1]", "_2]")
+        result = self.partial_trace(row, annotations(row), values)
+        self.assertEqual((result["focus_only_right"], result["focus_right"]), (1, 0))
+        self.assertEqual((result["links"], result["links_right"]), (1, 0))
+
+    @staticmethod
+    def partial_trace(row, spans, values):
+        text = row["text"]
+        for s, tag in reversed(list(zip(spans, values, strict=True))):
+            text = text[: s.start] + tag + text[s.end :]
+        trace = ({"turns": [{"text": text}]}, [spans], [values])
+        with patch.object(bench, "_trace_draft", return_value=trace):
+            return bench.context_row(row, None)
+
+    def test_non_focus_edit_invalidates_both_kinds_of_focus(self):
+        for row in self.rows("collection", frame=1):
+            _, values = render_with_replacements(row)
+            result = self.partial_trace(
+                row, [Span(0, 1, "PERSON"), *annotations(row)], ["[PERSON_1]", *values]
+            )
+            self.assertEqual(result["focus_only_right"], 1)
+            self.assertEqual(result["extra_edits"], 1)
+            self.assertEqual(result["focus_right"], 0)
+
+    def test_raw_and_merged_metrics_and_refusal_denominators_are_separate(self):
+        for topic in ["repeat", "joint"]:
+            rows = self.rows(topic, frame=1)
+            model = unittest.mock.Mock()
+            model.detect.return_value = []
+            stats = bench.context_scores(rows, model, lambda: None)["all"]
+            self.assertEqual(stats["raw_scored"], 2)
+            self.assertEqual(stats["both_raw_focus_right"], 0)
+            self.assertEqual(stats["raw_covered_marks"], 0)
+            self.assertEqual(stats["raw_untouched_marks"], stats["marks"])
+            self.assertGreater(stats["covered_marks"], 0)
+        model.detect.side_effect = lambda text: annotations(
+            next(r for r in rows if r["text"] == text)
+        )
+        with patch.object(bench, "_trace_draft", side_effect=Reject("recognition")):
+            stats = bench.context_scores(rows, model, lambda: None)["all"]
+        self.assertEqual(stats["both_raw_focus_right"], 1)
+        self.assertEqual(stats["both_returned"], 0)
+        self.assertEqual(stats["both_exact"], 0)
+        self.assertEqual(stats["refused_recognition"], 2)
+        self.assertEqual(stats["controls_returned"], 0)
+
+    def test_plan_binds_version_parent_decoder_and_lineage(self):
+        with patch.object(privacy, "lineage", return_value={"edition": "test"}):
+            plan = {
+                "scope": "development-continuation-v5",
+                "size": "270m",
+                "seed": SEED,
+                "parent_sha256": "a" * 64,
+                "schedule": {"arm": "pairs"},
+                "decoder": bench.CONTEXT_CONFIG,
+                "context_edition": privacy.lineage(),
+                "selection": {},
+            }
+            for key, value in [
+                ("scope", "old"),
+                ("size", "1b"),
+                ("schedule", None),
+                ("selection", None),
+                ("decoder", {}),
+                ("parent_sha256", "a" * 63),
+                ("context_edition", {"edition": "old"}),
+            ]:
+                wrong = {**plan, key: value}
+                bound = digest(wrong)
+                with (
+                    self.subTest(key=key),
+                    self.assertRaisesRegex(ValueError, "development continuation"),
+                ):
+                    bench.continuation_binding(
+                        {"experiment": {"adaptation": wrong, "binding": bound}}, bound, "270m"
+                    )
+            for meta in [None, {}, {"experiment": None}, {"experiment": {"seed": SEED}}]:
+                with self.assertRaisesRegex(ValueError, "development continuation"):
+                    bench.continuation_binding(meta, "b" * 64, "270m")
+
+    def test_rules_offline_before_scoring_and_bounded_on_exit(self):
+        with (
+            patch("evaluation.diagnostics.single_job"),
+            patch("evaluation.diagnostics.budget", return_value=21) as check,
+            patch("evaluation.hardware.python_version") as version,
+            patch("research.pack.offline") as offline,
+        ):
+            with bench.participant(Namespace(size=None, output=Path("result"))) as (
+                model,
+                selection,
+                limit,
+            ):
+                version.assert_called_once()
+                offline.assert_called_once()
+                check.assert_called_once_with(Path("."), "rules")
+                self.assertIsNone(model)
+                self.assertIsNone(selection)
+                self.assertEqual(limit(), 21)
+            self.assertEqual(check.call_count, 3)
 
     def test_new_results_never_override_the_completed_first_pass(self):
         with tempfile.TemporaryDirectory() as folder:

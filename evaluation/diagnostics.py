@@ -32,6 +32,29 @@ def vacant(path):
         raise FileExistsError("choose a new path in an existing directory")
 
 
+def result_path(args):
+    vacant(args.output)
+    if args.adapter and args.output.resolve().is_relative_to(args.adapter.resolve()):
+        raise ValueError("write outside the adapter")
+
+
+@contextmanager
+def rules_session(args):
+    from research.pack import offline
+
+    from .hardware import python_version
+
+    def check():
+        return budget(args.output.parent, "rules")
+
+    with single_job():
+        python_version()
+        offline()
+        check()
+        yield check
+        check()
+
+
 def write_new(path, data):
     """Never replace a prior result, including a concurrent or broken symlink."""
     vacant(path)

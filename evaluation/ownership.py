@@ -5,15 +5,17 @@ import hashlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.audit import probe_hits, residual
 from anonymini.descriptions import NOUNS
-from anonymini.schema import LANGUAGES, parse, strict_json
+from anonymini.schema import LANGUAGES, Reject, checked, parse, strict_json
 from research.corpus import digest
 from research.infer import model_arguments, validate_arguments
-from research.resources import runtime_limits, single_job
+from research.resources import runtime_limits
 
 from .attribution import Probe, implementation, measure, proposals
-from .diagnostics import development_model, vacant, write_new
+from .decoding import CONTEXT_CONFIG
+from .diagnostics import development_model, result_path, rules_session, write_new
 from .hardware import hardware, python_version
 from .objects import Replay, boundaries, observed_strategies
 
@@ -88,7 +90,7 @@ def paired(record):
                 expected = before + tag + after
                 text = before + phrase + after
                 for a, b in ((0, len(before)), (len(before) + len(phrase), len(text))):
-                    if text[a:b].strip():
+                    if any(c.isalnum() for c in text[a:b]):
                         keep.append((i, a, b, "claim" if i == 3 else "context"))
             target.append(expected)
             turns.append({"speaker": author, "text": text})
@@ -119,6 +121,31 @@ def cases():
         raise ValueError("incomplete ownership contrasts")
 
 
+def raw_turns(gold, groups, turns):
+    """Score the four raw turn outputs once per shared pair of inputs."""
+    if not len(gold) == len(groups) == len(turns) == 4:
+        raise ValueError("misaligned ownership turns")
+    if any(isinstance(g, Reject) for g in groups):
+        return Counter(raw_pairs_unscored=1)
+    counts = Counter(raw_pairs_scored=1)
+    for i, (expected, observed, text) in enumerate(zip(gold, groups, turns, strict=True)):
+        truth = set(checked(text, expected))
+        guesses = set(checked(text, observed))
+        fp = len(guesses - truth)
+        counts.update(
+            raw_tp=len(guesses & truth),
+            raw_fn=len(truth - guesses),
+            raw_fp=fp,
+            raw_extra_spans=sum(not any(s.overlaps(t) for t in truth) for s in guesses),
+        )
+        counts[f"raw_turn_{i}_fp"] += fp
+        counts[f"raw_turn_{i}_exact"] += int(truth == guesses)
+        if not truth:
+            counts["raw_clean_turns"] += 1
+            counts["raw_clean_turns_changed"] += int(bool(guesses))
+    return counts
+
+
 def compare(model=None, check=lambda: None):
     totals = defaultdict(lambda: defaultdict(Counter))
     for lang, role, pair in cases():
@@ -126,7 +153,7 @@ def compare(model=None, check=lambda: None):
         # These decoders see only the same ordered texts and language.
         # The merger and renderer always run twice with the actual speakers.
         turns = [t.text for t in pair[0].source.turns]
-        anchors, _ = proposals(pair[0])
+        anchors, full = proposals(pair[0])
         if model is None:
             variants = {"rules": None, "first": anchors}
         else:
@@ -136,7 +163,12 @@ def compare(model=None, check=lambda: None):
             both = []
             for probe in pair:
                 detector = Replay({"turns": turns}, groups) if groups is not None else None
-                stats = measure(probe, detector, follow_turn=3 if role != "unclear" else None)
+                stats = measure(
+                    probe,
+                    detector,
+                    follow_turn=3 if role != "unclear" else None,
+                    anchors_only=role == "unclear",
+                )
                 both.append(stats)
             combined = Counter()
             for stats in both:
@@ -144,10 +176,13 @@ def compare(model=None, check=lambda: None):
             if model is not None:
                 # One boundary audit per two-direction pair, before any identity assignment.
                 combined.update(boundaries(anchors, groups, turns))
+                combined.update(raw_turns(full, groups, turns))
             combined.update(
                 pairs=1,
                 both_exact=int(combined["exact"] == 2),
                 one_exact=int(combined["exact"] == 1),
+                both_returned=int(combined["returned"] == 2),
+                both_wording_kept=int(combined["unmarked_wording_kept"] == 2),
             )
             if role != "unclear":
                 combined.update(
@@ -183,34 +218,32 @@ def fingerprint(rules):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     model_arguments(parser)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
     args = parser.parse_args()
     validate_arguments(args, optional=True)
-    vacant(args.output)
+    result_path(args)
     result = {
         "suite": PIN,
         "implementation": fingerprint(not args.size),
         "size": args.size or "rules",
+        "python": python_version(),
+        "hardware": hardware(),
+        "limits": runtime_limits(),
+        "decoder": CONTEXT_CONFIG if args.size else None,
     }
     if args.size:
-        python_version()
         with development_model(args) as (model, selection, check):
             result.update(
                 adapter=args.expected_sha256,
                 selection=selection,
                 base=model.base,
                 base_revision=model.revision,
-                hardware=hardware(),
-                limits=runtime_limits(),
                 results=compare(model, check),
                 peak_mib=check(),
             )
     else:
-        from research.pack import offline
-
-        with single_job():
-            offline()
-            result.update(results=compare())
+        with rules_session(args) as check:
+            result.update(results=compare(None, check), peak_mib=check())
     if (
         fingerprint(not args.size) != result["implementation"]
         or hashlib.sha256(PATH.read_bytes()).hexdigest() != PIN

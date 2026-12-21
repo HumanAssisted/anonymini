@@ -82,6 +82,24 @@ def signed_labels(text):
     return [signed_label(text[: m.start()], m[0]) for m in LABEL.finditer(text)]
 
 
+def collateral(mentions, edits):
+    """Return edits that remove anything outside reviewed mention boundaries.
+
+    Use effective edits, so preserved possessives and suffixes do not count
+    against the claim. Aggregate by turn to catch a rewritten subject even
+    when the short annotated claim fragment itself survives.
+    """
+    allowed = defaultdict(list)
+    for i, start, end, _ in mentions:
+        allowed[i].append((start, end))
+    return Counter(
+        i
+        for i, group in enumerate(edits)
+        for span, _ in group
+        if not any(a <= span.start and span.end <= b for a, b in allowed[i])
+    )
+
+
 def assess(row, model, *, reasons=None):
     try:
         view = request(row)
@@ -105,6 +123,7 @@ def assess(row, model, *, reasons=None):
             exact=int(right),
         )
     predicted = []
+    outside = Counter()
     returned = output is not None
     marked = bool(row["mentions"])
     labels = False
@@ -115,6 +134,7 @@ def assess(row, model, *, reasons=None):
         labels = [signed_labels(s) for s in output] == [signed_labels(s) for s in target]
         wording = [LABEL.sub("[]", s) for s in output] == [LABEL.sub("[]", s) for s in target]
         edits = effective_edits(view, groups, values)
+        outside = collateral(row["mentions"], edits)
         predicted = [
             (t, s.start, s.end, tag)
             for t, turn in enumerate(edits)
@@ -136,6 +156,9 @@ def assess(row, model, *, reasons=None):
         exact=int(exact),
         eligible_exact=int(exact),
         wording_exact=int(wording),
+        extra_edits=sum(outside.values()),
+        non_mention_overwritten=int(bool(outside)),
+        unmarked_wording_kept=int(returned and not outside),
         label_cases=int(marked and row["task"] != "geography"),
         labels_exact=int(marked and row["task"] != "geography" and labels),
         marked=int(marked),
@@ -153,8 +176,9 @@ def assess(row, model, *, reasons=None):
     if "claim" in row:
         i, fragment = row["claim"]
         counts["claims"] = 1
-        counts["claim_preserved"] = int(returned and fragment in output[i])
-        counts["claim_lost_on_return"] = int(returned and fragment not in output[i])
+        kept = returned and fragment in output[i] and not outside[i]
+        counts["claim_preserved"] = int(kept)
+        counts["claim_lost_on_return"] = int(returned and not kept)
         counts["probed_returns"] = int(returned and bool(row["probes"]))
         counts["exposed"] = int(returned and bool(probe_hits(output, row["probes"])))
     links = link_scores(row["mentions"], predicted)
@@ -162,7 +186,9 @@ def assess(row, model, *, reasons=None):
     n = links["same"] + links["distinct"]
     if n:
         counts["link_cases"] = 1
-        counts["link_cases_right"] = int(links["same_right"] + links["distinct_right"] == n)
+        linked = links["same_right"] + links["distinct_right"] == n
+        counts["link_labels_right"] = int(linked)
+        counts["link_cases_right"] = int(linked and not outside)
     return counts
 
 

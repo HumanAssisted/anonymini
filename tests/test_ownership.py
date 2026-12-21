@@ -4,10 +4,12 @@ import json
 import unittest
 from collections import Counter
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from anonymini.schema import Reject, Span
 from evaluation import ownership
 from evaluation.attribution import measure, proposals
 from evaluation.objects import Replay
@@ -99,6 +101,77 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(learned[key]["follow_link_right"], 2)
             self.assertEqual(learned[key]["anchors"], 2)
             self.assertEqual(learned[key]["raw_complete"], 2)
+
+    def test_overwriting_a_possessive_cannot_receive_link_credit(self):
+        other = next(x for x in ownership.cases() if x[1] == "other")[2][0]
+        _, groups = proposals(other)
+        labels = [[], [], [], []]
+        for i, _, _, tag in other.mentions:
+            labels[i].append(tag)
+        intro = other.source.turns[3].text.index("your")
+        groups[3].insert(0, Span(intro, intro + 4, "PERSON"))
+        labels[3].insert(0, "[PERSON_1]")
+        output = [{"text": s} for s in other.target]
+        output[-1]["text"] = output[-1]["text"].replace("your", "[PERSON_1]")
+        with patch(
+            "evaluation.attribution._trace_draft", return_value=({"turns": output}, groups, labels)
+        ):
+            stats = measure(other, None, follow_turn=3)
+        self.assertEqual(stats["follow_labels_right"], 1)
+        self.assertEqual(stats["link_labels_right"], 1)
+        self.assertEqual(stats["follow_link_right"], 0)
+        self.assertEqual(stats["link_cases_right"], 0)
+        self.assertEqual(stats["claim_overwritten"], 1)
+        self.assertEqual(stats["claim"], 2)
+
+    def test_final_relation_requires_one_owner_and_two_distinct_anchors(self):
+        probe = next(ownership.cases())[2][0]
+        a, b, f = probe.mentions
+        for invalid in (
+            [a, b, f, f],
+            [a, b, (*f[:3], "[SUITCASE_3]")],
+            [a, (*b[:3], a[3]), f],
+            [a, (0, *b[1:]), f],
+        ):
+            with self.assertRaises(ValueError):
+                measure(replace(probe, mentions=invalid), None, follow_turn=3)
+        with self.assertRaisesRegex(ValueError, "final"):
+            measure(probe, None, follow_turn=1)
+
+    def test_unmarked_turns_count_before_the_linker_and_directions_are_not_doubled(self):
+        case = next(x for x in ownership.cases() if x[1] == "unclear")
+        probe = case[2][0]
+        groups, _ = proposals(probe)
+        texts = [t.text for t in probe.source.turns]
+        for i in [2, 3]:
+            groups[i].append(Span(0, len(texts[i].split()[0]), "PERSON"))
+        with (
+            patch.object(ownership, "cases", return_value=[case]),
+            patch.object(ownership, "observed_strategies", return_value={"greedy": groups}),
+        ):
+            stats = ownership.compare(object())["all"]["learned"]
+        self.assertEqual(stats["raw_fp"], 2)
+        self.assertEqual(stats["raw_extra_spans"], 2)
+        self.assertEqual(stats["raw_clean_turns_changed"], 2)
+        self.assertEqual((stats["raw_turn_2_fp"], stats["raw_turn_3_fp"]), (1, 1))
+        self.assertEqual(stats["raw_pairs_scored"], 1)
+        self.assertEqual(stats["anchor_only_link_cases"], 2)
+        self.assertEqual(stats["link_cases"], 0)
+        self.assertEqual(stats["follow_cases"], 0)
+        self.assertEqual(
+            ownership.raw_turns(groups, [Reject("size")] * 4, texts), {"raw_pairs_unscored": 1}
+        )
+
+    def test_claim_entries_never_count_punctuation_or_duplicate_turns(self):
+        for _, _, pair in ownership.cases():
+            for probe in pair:
+                for i, a, b, _ in probe.preserve:
+                    self.assertTrue(any(c.isalnum() for c in probe.source.turns[i].text[a:b]))
+        stats = ownership.compare()["all"]["first"]
+        self.assertEqual(stats["claim"], 72 + 60)
+        self.assertEqual(stats["context"], 144)
+        self.assertEqual(stats["link_cases"], 60)
+        self.assertEqual(stats["anchor_only_link_cases"], 12)
 
     def test_corrupt_roles_probes_and_unpinned_inputs(self):
         row = json.loads(ownership.PATH.read_text().splitlines()[0])

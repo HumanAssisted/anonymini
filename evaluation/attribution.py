@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.audit import probe_hits
 from anonymini.descriptions import NOUNS
 from anonymini.pipeline import _trace_draft
@@ -26,12 +27,13 @@ from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
 
 from . import objects
-from .contextual import clue
+from .contextual import clue as clue
+from .contextual import clues_for
 from .decoding import coverage
-from .diagnostics import development_model, vacant, write_new
+from .diagnostics import development_model, result_path, rules_session, write_new
 from .field import REASONS, effective_edits
 from .hardware import hardware, python_version
-from .pairs import kind, link_scores
+from .pairs import collateral, kind, link_scores
 from .score import request
 
 
@@ -58,10 +60,10 @@ def examples(*, validation_only=False):
                     a, b, refs = item["start"], item["end"], item["referents"]
                     if item["action"] == "replace":
                         mentions.append((index, a, b, refs[0]))
-                        phrase = clue(refs[0], turn["text"][a:b], refs[0] not in seen)
+                        for phrase in clues_for(refs[0], turn["text"][a:b], refs[0] not in seen):
+                            if not probe_hits(target, [phrase]):
+                                clues.append(phrase)
                         seen.add(refs[0])
-                        if phrase and not probe_hits(target, [phrase]):
-                            clues.append(phrase)
                     else:
                         keep = "ambiguous" if len(refs) > 1 else "preserved"
                         preserve.append((index, a, b, keep))
@@ -105,11 +107,12 @@ def proposals(probe):
     return anchors, full
 
 
-def measure(probe, detector, *, follow_turn=None):
+def measure(probe, detector, *, follow_turn=None, anchors_only=False):
     """A missed endpoint counts against unconditional accuracy, including on refusal."""
     source = probe.source
     stats = Counter(cases=1, marks=len(probe.mentions))
     predicted, edits = [], []
+    outside = Counter()
     try:
         result, groups, values = _trace_draft(source, detector, include_replacements=True)
     except Reject as exc:
@@ -121,6 +124,12 @@ def measure(probe, detector, *, follow_turn=None):
     else:
         output = [turn["text"] for turn in result["turns"]]
         edits = effective_edits(source, groups, values)
+        outside = collateral(probe.mentions, edits)
+        stats.update(
+            extra_edits=sum(outside.values()),
+            non_mention_overwritten=int(bool(outside)),
+            unmarked_wording_kept=int(not outside),
+        )
         marks = [[] for _ in source.turns]
         for i, start, end, _ in probe.mentions:
             marks[i].append((start, end))
@@ -145,37 +154,61 @@ def measure(probe, detector, *, follow_turn=None):
             untouched=int(output == probe.target),
             overedited=int(output is not None and output != probe.target),
         )
+    preservation = set()
     for i, a, b, purpose in probe.preserve:
+        # Count claim integrity once per turn. The check covers every edit
+        # outside the authorized marks, including both sides of an object.
+        if purpose in {"claim", "context"}:
+            if (i, purpose) in preservation:
+                continue
+            preservation.add((i, purpose))
         stats[purpose] += 1
         if output is not None:
             stats[purpose + "_returned"] += 1
             changed = any(s.start < b and a < s.end for s, _ in edits[i])
+            if purpose in {"claim", "context"} and outside[i]:
+                changed = True
             stats[purpose + ("_overwritten" if changed else "_kept")] += 1
-    stats.update(relations(probe.mentions, predicted, output is not None, same_turn=False))
+    across = relations(
+        probe.mentions, predicted, output is not None, same_turn=False, intact=not outside
+    )
+    stats.update({"anchor_only_" + k: v for k, v in across.items()} if anchors_only else across)
     if follow_turn is not None:
+        if anchors_only or type(follow_turn) is not int:
+            raise ValueError("invalid follow-up")
         follow = [s for s in probe.mentions if s[0] == follow_turn]
         anchors = [s for s in probe.mentions if s[0] < follow_turn]
-        if len(follow) != 1 or len(anchors) != 2:
-            raise ValueError("expected two anchors and one follow-up")
+        if (
+            follow_turn != len(source.turns) - 1
+            or len(probe.mentions) != 3
+            or len(follow) != 1
+            or len(anchors) != 2
+            or not 0 <= anchors[0][0] < anchors[1][0] < follow_turn
+        ):
+            raise ValueError("expected two anchors and one final follow-up")
         # Test both links to the last mention only. The initial items being
         # different is insufficient evidence of resolving the speaker switch.
         links = [
             relations([s, *follow], predicted, output is not None, same_turn=False) for s in anchors
         ]
-        if any(x["link_pairs"] != 1 for x in links):
-            raise ValueError("expected two comparable anchors")
+        if any(x["link_pairs"] != 1 for x in links) or {x["same"] for x in links} != {0, 1}:
+            raise ValueError("expected one same and one distinct relation")
         stats.update(
             follow_cases=1,
             follow_returned=int(output is not None),
-            follow_aligned=int(all(x["aligned"] for x in links)),
-            follow_link_right=int(all(x["right"] for x in links)),
+            follow_labels_aligned=int(all(x["aligned"] for x in links)),
+            follow_labels_right=int(all(x["right"] for x in links)),
+            follow_aligned=int(not outside and all(x["aligned"] for x in links)),
+            follow_link_right=int(not outside and all(x["right"] for x in links)),
         )
-    local = relations(probe.mentions, predicted, output is not None, same_turn=True)
+    local = relations(
+        probe.mentions, predicted, output is not None, same_turn=True, intact=not outside
+    )
     stats.update({"within_" + key: count for key, count in local.items()})
     return stats
 
 
-def relations(mentions, predicted, returned, *, same_turn):
+def relations(mentions, predicted, returned, *, same_turn, intact=True):
     links = link_scores(mentions, predicted, same_turn=same_turn)
     stats = Counter(links)
     n = links["same"] + links["distinct"]
@@ -189,7 +222,8 @@ def relations(mentions, predicted, returned, *, same_turn):
             unaligned_returned=(n - aligned) * int(returned),
             unaligned_refused=n * int(not returned),
             link_cases_aligned=int(aligned == n),
-            link_cases_right=int(right == n),
+            link_labels_right=int(right == n),
+            link_cases_right=int(right == n and intact),
             link_pairs=n,
             aligned=aligned,
             right=right,
@@ -252,11 +286,18 @@ def implementation(rules=False):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--validation-only", action="store_true")
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
     args = parser.parse_args()
     validate_arguments(args, optional=True)
-    vacant(args.output)
-    report = {"size": args.size or "rules", "python": python_version()}
+    result_path(args)
+    report = {
+        "size": args.size or "rules",
+        "python": python_version(),
+        "validation_only": args.validation_only,
+        "hardware": hardware(),
+        "limits": runtime_limits(),
+    }
     if args.size:
         with development_model(args) as (model, selection, check):
             from research.contextual import CONFIG
@@ -268,21 +309,19 @@ def main():
                 config=CONFIG,
                 base=model.base,
                 base_revision=model.revision,
-                hardware=hardware(),
-                limits=runtime_limits(),
-                results=compare(model, check),
+                results=compare(model, check, validation_only=args.validation_only),
                 peak_mib=check(),
             )
             if initial != implementation():
                 raise ValueError("changed diagnostic")
     else:
-        from research.pack import offline
-        from research.resources import single_job
-
-        with single_job():
-            offline()
+        with rules_session(args) as check:
             initial = implementation(rules=True)
-            report.update(results=compare())
+            report.update(
+                results=compare(None, check, validation_only=args.validation_only),
+                peak_mib=check(),
+                config=None,
+            )
             if initial != implementation(rules=True):
                 raise ValueError("changed diagnostic")
     report["implementation"] = initial
@@ -315,6 +354,8 @@ def main():
                         "claim_returned",
                         "claim_overwritten",
                         "overedited",
+                        "non_mention_overwritten",
+                        "unmarked_wording_kept",
                     )
                 }
                 for name, s in report["results"]["all"].items()

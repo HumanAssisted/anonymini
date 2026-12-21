@@ -16,7 +16,7 @@ from pathlib import Path
 from anonymini.__main__ import _Once
 from anonymini.audit import probe_hits
 from anonymini.pipeline import _trace_draft
-from anonymini.schema import Reject, parse
+from anonymini.schema import Reject, checked, parse
 from research import privacy
 from research.corpus import SEED, annotations, digest
 from research.infer import CONTINUATIONS, DISK_BACKED, model_arguments, validate_arguments
@@ -24,11 +24,12 @@ from research.resources import runtime_limits, single_job
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, render_with_replacements
 
 from . import attribution, frontier, frontier_stats, ownership
-from .decoding import coverage
-from .diagnostics import budget, development_model, vacant, write_new
+from .decoding import CONTEXT_CONFIG, coverage
+from .diagnostics import budget, development_model, result_path, rules_session, write_new
 from .field import REASONS, effective_edits
 from .hardware import hardware
 from .objects import Replay
+from .pairs import collateral, link_scores
 
 
 def context_row(row, model):
@@ -54,7 +55,17 @@ def context_row(row, model):
             raw = Reject(str(exc))
         if not isinstance(raw, Reject):
             gold = set(spans)
-            observed = set(raw)
+            observed = set(checked(text, raw))
+            # Raw focus credit requires the exact annotated BIO spans crossing
+            # the focus. Also report whole-view misses and collateral labels.
+            stats["raw_focus_right"] = int(
+                {s for s in gold if s.start < b and a < s.end}
+                == {s for s in observed if s.start < b and a < s.end}
+            )
+            raw_counts = coverage(
+                view, [[(s.start, s.end) for s in spans]], [[(s, None) for s in raw]]
+            )
+            stats.update({"raw_" + k: v for k, v in raw_counts.items()})
             stats.update(
                 raw_scored=1,
                 raw_exact=int(gold == observed),
@@ -78,40 +89,64 @@ def context_row(row, model):
     stats.update(
         returned=1,
         exact=int(output == target),
+        controls_returned=int(not spans),
         untouched_controls=int(not spans and output == text),
+        overedited=int(not spans and output != text),
     )
-    # Count focus success only for the exact reviewed intervention. Do not
-    # let a matching replacement elsewhere stand in for the required edit.
-    hits = [
-        (s, value)
-        for s, value in zip(groups[0], values[0], strict=True)
-        if s.start < b and a < s.end
-    ]
-    success = (
-        not hits
-        if keep
-        else len(hits) == 1
-        and a <= hits[0][0].start < hits[0][0].end <= b
-        and text[a : hits[0][0].start] + hits[0][1] + text[hits[0][0].end : b] == f["expected"]
-    )
-    stats.update(
-        focus_right=int(success),
-        keep_right=int(keep and success),
-        changed_keep=int(keep and not success),
-        change_right=int(not keep and success),
-    )
+    # Use the rendered boundaries on both sides. A copied possessive or a
+    # retained suffix must not count as an edit to an adjacent word.
     edits = effective_edits(view, groups, values)
-    # Exclude copied possessives on both sides. In Swedish, 'min' in
-    # 'min [SUITCASE_1]' is deliberately visible in the reviewed target.
-    private = [s for s, _ in effective_edits(view, [spans], [gold_values])[0]]
+    expected = effective_edits(view, [spans], [gold_values])[0]
+    private = [s for s, _ in expected]
     marks = [[(s.start, s.end) for s in private]]
     stats.update(coverage(view, marks, edits))
+    actual = []
+    for (s, _), original, value in zip(edits[0], groups[0], values[0], strict=True):
+        if s.start < b and a < s.end:
+            actual.append(
+                (s, value[s.start - original.start : len(value) - (original.end - s.end)])
+            )
+    focused = (
+        not actual
+        if keep
+        else len(actual) == 1
+        and a <= actual[0][0].start < actual[0][0].end <= b
+        and text[a : actual[0][0].start] + actual[0][1] + text[actual[0][0].end : b]
+        == f["expected"]
+    )
+    # A removed repeated word must resolve to its antecedent. An exact
+    # location alone gets no credit if the age or profession survived.
+    mentions = [(0, s.start, s.end, tag) for s, tag in expected]
+    outside = collateral(mentions, edits)
+    links = link_scores(
+        [v for v in mentions if v[3] is not None],
+        [(0, s.start, s.end, tag) for s, tag in edits[0] if tag is not None],
+        same_turn=True,
+    )
+    n_links = links["same"] + links["distinct"]
+    n_right = links["same_right"] + links["distinct_right"]
+    if f["reason"] == "REPEATED_CLUE" and not links["same"]:
+        raise ValueError("missing repeated-clue antecedent")
+    stats.update(
+        focus_only_right=int(focused),
+        extra_edits=sum(outside.values()),
+        non_mention_overwritten=int(bool(outside)),
+        links=n_links,
+        links_right=n_right,
+    )
     probes = [s.source(text) for s in private if not probe_hits([target], [s.source(text)])]
     exposed = bool(probe_hits([output], probes))
     stats.update(
         probed=int(bool(probes)),
         exposed=int(exposed),
         incomplete_without_probe_hit=int(not exposed and stats["incomplete"]),
+    )
+    success = focused and n_links == n_right and not (outside or stats["incomplete"] or exposed)
+    stats.update(
+        focus_right=int(success),
+        keep_right=int(keep and success),
+        changed_keep=int(keep and not focused),
+        change_right=int(not keep and success),
     )
     return stats
 
@@ -129,10 +164,13 @@ def context_scores(rows, model, check):
         pair.update(
             pairs=1,
             both_exact=int(pair["exact"] == 2),
+            both_returned=int(pair["returned"] == 2),
+            both_focus_only_right=int(pair["focus_only_right"] == 2),
             both_focus_right=int(pair["focus_right"] == 2),
         )
         if model is not None:
             pair["both_raw_exact"] = int(pair["raw_exact"] == 2)
+            pair["both_raw_focus_right"] = int(pair["raw_focus_right"] == 2)
         for group in ("all", a["language"], a["topic"], a["language"] + "/" + a["topic"]):
             totals[group].update(pair)
     return totals
@@ -166,6 +204,8 @@ def code(rules):
                     "evaluation/challengers.py",
                     "evaluation/diagnostics.py",
                     "evaluation/decoding.py",
+                    "evaluation/report.py",
+                    "research/blend.py",
                     "research/infer.py",
                     "research/pack.py",
                     "research/reasons.py",
@@ -188,14 +228,24 @@ def continuation_binding(meta, expected, size):
     from research.blend import ARMS as legacy
     from research.reasons import ARMS
 
-    exp = meta["experiment"]
-    plan = exp["adaptation"]
-    arm = plan["schedule"]["arm"]
+    exp = meta.get("experiment") if isinstance(meta, dict) else None
+    plan = exp.get("adaptation") if isinstance(exp, dict) else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("schedule"), dict):
+        raise ValueError("invalid development continuation")
+    arm = plan["schedule"].get("arm")
     if (
-        expected != digest(plan)
-        or exp["binding"] != expected
-        or plan["size"] != size
-        or plan["seed"] != SEED
+        not isinstance(expected, str)
+        or not re.fullmatch("[0-9a-f]{64}", expected)
+        or expected != digest(plan)
+        or exp.get("binding") != expected
+        or plan.get("scope") != "development-continuation-v5"
+        or plan.get("decoder") != CONTEXT_CONFIG
+        or not isinstance(plan.get("parent_sha256"), str)
+        or not re.fullmatch("[0-9a-f]{64}", plan["parent_sha256"])
+        or not isinstance(plan.get("selection"), dict)
+        or plan.get("size") != size
+        or size not in CONTINUATIONS
+        or plan.get("seed") != SEED
         or arm not in (*ARMS, *legacy)
         or plan.get("context_edition") != (privacy.lineage() if arm in ARMS else None)
     ):
@@ -211,7 +261,11 @@ def continuation_binding(meta, expected, size):
 @contextmanager
 def participant(args):
     """Require the fit protocol or a separate trusted continuation plan digest."""
-    if args.size and not args.plan_sha256:
+    if not args.size:
+        with rules_session(args) as check:
+            yield None, None, check
+        return
+    if not args.plan_sha256:
         with development_model(args) as data:
             yield data
         return
@@ -226,9 +280,6 @@ def participant(args):
 
     with single_job():
         check()
-        if not args.size:
-            yield None, None, check
-            return
         offline()
         pin_replay()
         model, meta = load_pinned(args)
@@ -245,7 +296,13 @@ def validation(selection, check):
     from anonymini.model import checksum
     from research.train import EPOCHS, prepare
 
-    if not selection["supplement"] or selection["seed"] != SEED or selection["epochs"] != EPOCHS:
+    if (
+        not isinstance(selection, dict)
+        or selection.get("supplement") is not True
+        or selection.get("seed") != SEED
+        or selection.get("epochs") != EPOCHS
+        or not {"validation_sha256", "train_sha256", "validation_review_sha256"} <= selection.keys()
+    ):
         raise ValueError("unmatched parent")
     train, t = prepare("train", TRAIN_REVIEW, True, supplement=True)
     check()
@@ -264,9 +321,7 @@ def validation(selection, check):
 
 def run(args):
     validate_arguments(args, optional=True)
-    vacant(args.output)
-    if args.adapter and args.output.resolve().is_relative_to(args.adapter.resolve()):
-        raise ValueError("write outside the adapter")
+    result_path(args)
     if args.plan_sha256 is not None and (
         args.size not in CONTINUATIONS or not re.fullmatch("[0-9a-f]{64}", args.plan_sha256)
     ):
@@ -274,6 +329,7 @@ def run(args):
     report = {
         "size": args.size or "rules",
         "scope": "development",
+        "decoder": CONTEXT_CONFIG if args.size else None,
         "adapter_sha256": args.expected_sha256,
         "suite": args.suite,
     }

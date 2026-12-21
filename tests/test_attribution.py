@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from anonymini.schema import Reject, Span
 from evaluation import attribution as study
+from evaluation import pairs
 from evaluation.objects import Replay, boundaries
 
 
@@ -195,6 +196,47 @@ class AttributionTests(unittest.TestCase):
             if row["id"] == "object-en-01":
                 self.assertTrue(probe_hits(["I left my [CHAIR_1] compass."], row["probes"]))
         self.assertEqual(len(FOLLOW_UP), 12)
+
+    def test_erased_actor_is_not_a_preserved_claim(self):
+        row, _ = next(study.objects.cases())
+        probe = next(p for name, p in study.examples() if name.startswith("objects_"))
+        self.assertEqual(row["id"], "object-en-01")
+        _, full = study.proposals(probe)
+        full[0][0] = Span(0, full[0][0].end, "DETAIL")
+        # Deliberately simulate the old over-broad replacement. Only the
+        # annotated trailing words "there too" and both tags now survive.
+        values = [[tag] for _, _, _, tag in probe.mentions]
+        output = [{"text": v} for v in probe.target]
+        output[0]["text"] = "[CHAIR_1] there too."
+        trace = ({"turns": output}, full, values)
+        with patch.object(pairs, "_trace_draft", return_value=trace):
+            result = pairs.assess(row, None)
+        with patch.object(study, "_trace_draft", return_value=trace):
+            stats = study.measure(probe, None)
+        for counts in (result, stats):
+            self.assertEqual(counts["non_mention_overwritten"], 1)
+            self.assertEqual(counts["link_cases_right"], 0)
+        self.assertEqual((result["claim_preserved"], result["claim_lost_on_return"]), (0, 1))
+        self.assertEqual((stats["claim_kept"], stats["claim_overwritten"]), (0, 1))
+
+    def test_isolated_brand_is_a_clue_even_without_the_noun(self):
+        from evaluation.contextual import clues_for
+
+        for phrase, brand in [
+            ("Lumaro suitcase", "Lumaro"),
+            ("Suleva-resväska", "Suleva"),
+            ("maleta Valuria", "Valuria"),
+        ]:
+            self.assertEqual(list(clues_for("[SUITCASE_1]", phrase, True)), [phrase, brand])
+            self.assertTrue(any(brand in p.clues for _, p in study.examples(validation_only=True)))
+        for phrase, expected in (
+            ("my Kalvo suitcase", "Kalvo"),
+            ("mi maleta Valuria", "Valuria"),
+            ("la con el barco", "barco"),
+            ("el que tiene una hebilla", "hebilla"),
+            ("la que lleva las flores", "flores"),
+        ):
+            self.assertEqual(study.clue("[SUITCASE_1]", phrase, False), expected)
 
     def test_same_turn_identity_is_measured_separately(self):
         gold = [(0, 0, 2, "[BAG_1]"), (0, 5, 8, "[BAG_2]")]

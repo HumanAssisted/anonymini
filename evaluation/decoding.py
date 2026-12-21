@@ -20,6 +20,8 @@ from .hardware import hardware, python_version
 from .score import run, score
 from .validation import assessment
 
+# Keep this configuration importable by the rules-only audit without torch.
+CONTEXT_CONFIG = {"description_bonus": 0.5, "min_anchor_margin": 2.0, "mention_bonus": 1.0}
 WIDTH = 1 + 2 * len(KINDS)
 VARIANTS = {"greedy": None, "legal": 0.0, "extend": 0.5}
 

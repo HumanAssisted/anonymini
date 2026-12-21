@@ -141,7 +141,18 @@ class ContextTests(unittest.TestCase):
 
         from research.contextual import strategies
 
-        view = source("Rita Fallon", "I asked Rita", "clock broke", "lamp if", "Kate")
+        # The deterministic policy now covers "I asked Rita". Exercise
+        # both seeded and truly unseeded contexts under identical emissions.
+        for text, seeded in [("I trust Rita", False), ("I asked Rita", True)]:
+            with self.subTest(seeded=seeded):
+                self.check_emissions(torch, strategies, text, seeded)
+
+    def check_emissions(self, torch, strategies, text, seeded):
+        from anonymini.rules import deterministic
+
+        seeds = deterministic(text, "en")
+        self.assertEqual(seeds, [Span(8, 12, "PERSON")] if seeded else [])
+        view = source("Rita Fallon", text, "clock broke", "lamp if", "Kate")
         model = Mock(training=False)
         model.side_effect = [
             torch.tensor([seq])
@@ -161,7 +172,9 @@ class ContextTests(unittest.TestCase):
         )
         for name, groups in variants.items():
             self.assertEqual(groups[0], [Span(0, 11, "PERSON")])
-            self.assertEqual(bool(groups[1]), name in {"bounded_context", "contextual"})
+            self.assertEqual(
+                bool(groups[1]), not seeded and name in {"bounded_context", "contextual"}
+            )
             self.assertEqual(groups[2][0].end, 11 if name in {"extended", "contextual"} else 5)
             self.assertEqual(groups[3][0].end, 7 if name in {"greedy", "legal"} else 4)
             self.assertEqual(bool(groups[4]), name == "greedy")
