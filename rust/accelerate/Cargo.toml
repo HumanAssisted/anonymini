@@ -1,0 +1,11 @@
+[package]
+name = "anonymini-accelerate"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accelerate-src = "0.3.2"
+ndarray = { version = "0.17.2", features = ["blas"] }

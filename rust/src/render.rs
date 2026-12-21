@@ -1,0 +1,586 @@
+//! Deterministic replacements and independent residual checks. Exact values
+//! and local equivalence classes drop when a view completes or abstains.
+use crate::{
+    Checked, DraftTurn, View,
+    aliases::{People, aliases},
+    amounts::offers,
+    descriptions::detail_kind,
+    merge::{description, protected},
+    policy::{Policy, field, rx},
+    references::{Links, object_links},
+    rules::{age_number, without_possessive},
+    schema::{Span, checked, clean, is_word, key},
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+fn place_key(p: &Policy, source: &str) -> String {
+    let name = key(source);
+    p.city_aliases.get(&name).cloned().unwrap_or(name)
+}
+
+fn named_month(p: &Policy, value: &str) -> Option<usize> {
+    p.months
+        .iter()
+        .position(|group| {
+            group
+                .split('|')
+                .any(|alias| value.split(|c| !is_word(c)).any(|w| w == alias))
+        })
+        .map(|i| i + 1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Date(u32, usize, u32);
+
+fn date(p: &Policy, value: &str) -> Checked<Option<Date>> {
+    let Some(m) = rx!(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})").exact(value)? else {
+        let Some(month) = named_month(p, value) else {
+            return Ok(None);
+        };
+        let nums = rx!(r"\d+").all(value)?;
+        if nums.len() != 2 || nums[1].as_str().len() != 4 {
+            return Ok(None);
+        }
+        let day = nums[0].as_str().parse().map_err(|_| "date")?;
+        let year = nums[1].as_str().parse().map_err(|_| "date")?;
+        return valid_date(year, month, day).map(Some);
+    };
+    let number = |n| {
+        m.get(n)
+            .ok_or("date")?
+            .as_str()
+            .parse::<u32>()
+            .map_err(|_| "date")
+    };
+    valid_date(number(1)?, number(2)? as usize, number(3)?).map(Some)
+}
+
+fn valid_date(year: u32, month: usize, day: u32) -> Checked<Date> {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return Err("date"),
+    };
+    if year == 0 || year > 9999 || day == 0 || day > days {
+        return Err("date");
+    }
+    Ok(Date(year, month, day))
+}
+
+fn calendar(p: &Policy, value: &str) -> Checked<&'static str> {
+    if let Some(m) = named_month(p, value) {
+        return Ok(["JAN_APR", "MAY_AUG", "SEP_DEC"][(m - 1) / 4]);
+    }
+    if rx!(r"(?:19|20)\d{2}").full(value)? {
+        return Ok("YEAR");
+    }
+    Ok(if value.contains(':') { "TIME" } else { "DAY" })
+}
+
+fn duration(value: &str) -> &'static str {
+    for (label, terms) in [
+        ("MINUTES", "minut"),
+        ("HOURS", "hour|timm|hora"),
+        ("DAYS", "day|dag|día"),
+        ("WEEKS", "week|veck|semana"),
+        ("MONTHS", "month|månad|mes"),
+        ("YEARS", "year|år|año"),
+    ] {
+        if terms.split('|').any(|word| value.contains(word)) {
+            return label;
+        }
+    }
+    "INTERVAL"
+}
+
+struct Renderer<'a> {
+    p: &'a Policy,
+    lang: &'a str,
+    idx: usize,
+    people: People,
+    links: Links,
+    ids: HashMap<String, HashMap<String, usize>>,
+    places: HashSet<String>,
+    product_names: HashSet<String>,
+    days: HashMap<String, Date>,
+    ranks: HashMap<Date, usize>,
+    risks: HashSet<&'static str>,
+    source: String,
+    cities: bool,
+    districts: bool,
+}
+
+impl<'a> Renderer<'a> {
+    fn new(p: &'a Policy, view: &'a View, groups: &mut [Vec<Span>]) -> Checked<Self> {
+        if groups.len() != view.turns.len() {
+            return Err("metadata");
+        }
+        let lang = view.language.as_str();
+        let idx = match lang {
+            "en" => 0,
+            "sv" => 1,
+            "es" => 2,
+            _ => return Err("language"),
+        };
+        let people = aliases(p, view, groups)?;
+        let mut links = object_links(p, view, groups)?;
+        let mut places = HashSet::new();
+        let mut product_names = HashSet::new();
+        let mut days = HashMap::new();
+        let mut risks = HashSet::new();
+        let source = clean(
+            &view
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+            checked(&turn.text, spans)?;
+            for s in spans {
+                let raw = s.source(&turn.text);
+                let value = clean(raw);
+                if s.kind == "DATE"
+                    && let Some(d) = date(p, &value)?
+                {
+                    days.insert(value.clone(), d);
+                }
+                if s.kind == "PLACE" {
+                    places.insert(place_key(p, &value));
+                }
+                if s.kind == "DETAIL"
+                    && p.regex["PRODUCT_HEAD"].begins(&turn.text[s.end..])?
+                    && let Some(item) = p.regex["PRODUCT_MODIFIER"].exact(raw)?
+                    && field(&item, "mark")?.start() == 0
+                {
+                    product_names.insert(value);
+                }
+                if description(s.kind) || matches!(s.kind, "ETHNICITY" | "AGE" | "ORG" | "ADDRESS")
+                {
+                    risks.insert(s.kind);
+                }
+            }
+        }
+        let cities = places
+            .iter()
+            .filter(|name| p.city.contains_key(*name))
+            .count()
+            > 1;
+        let districts = places
+            .iter()
+            .filter(|name| p.district.contains_key(*name))
+            .count()
+            > 1;
+        links.extend(offers(p, view, groups)?);
+        let ranks = days
+            .values()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| (d, i + 1))
+            .collect();
+        if risks.len() >= 4 && risks.iter().filter(|r| description(r)).count() >= 2 {
+            return Err("recognition");
+        }
+        Ok(Self {
+            p,
+            lang,
+            idx,
+            people,
+            links,
+            ids: HashMap::new(),
+            places,
+            product_names,
+            days,
+            ranks,
+            risks,
+            source,
+            cities,
+            districts,
+        })
+    }
+
+    fn place(&self, original: &str) -> (String, Option<String>) {
+        let value = place_key(self.p, original);
+        let phrase = |key: &str| &self.p.phrases[key][self.idx];
+        let broad = !self.risks.is_empty() || self.places.len() > 1;
+        if let Some(parent) = self.p.district.get(&value)
+            && !self.districts
+        {
+            if broad || self.source.contains(&clean(parent)) {
+                return (value, Some(phrase("area").clone()));
+            }
+            let parent = if self.lang == "es" {
+                self.p.spanish_city.get(parent).unwrap_or(parent)
+            } else {
+                parent
+            };
+            return (value, Some(phrase("district").replace("{}", parent)));
+        }
+        if let Some(region) = self.p.city.get(&value)
+            && !self.cities
+        {
+            if broad {
+                return (value, Some(phrase("broad").clone()));
+            }
+            let country = &self.p.countries[region][self.idx];
+            return (
+                value,
+                Some(
+                    phrase("city")
+                        .replace("{}", country)
+                        .replace(" de el ", " del "),
+                ),
+            );
+        }
+        (value, None)
+    }
+
+    fn replace(&mut self, kind: &str, original: &str) -> Checked<String> {
+        let p = self.p;
+        let mut value = clean(original);
+        if !matches!(kind, "CONTACT" | "ACCOUNT" | "ID") && protected(p, &value, kind)? {
+            return Err("meaning");
+        }
+        let mut label = match kind {
+            "DETAIL" if p.regex["GROUP"].full(&value)? => "GROUP".into(),
+            "DETAIL" => detail_kind(p, &value, self.lang)?.to_owned(),
+            _ => kind.to_owned(),
+        };
+        let mut suffix = "";
+        match label.as_str() {
+            "PERSON" => {
+                let end = without_possessive(original, original.len());
+                suffix = &original[end..];
+                value = key(&original[..end]);
+                if value.is_empty() || value.ends_with("'s") {
+                    return Err("ambiguous");
+                }
+                if let Some(actors) = self.people.get(&value) {
+                    if actors.len() > 1 {
+                        return Err("ambiguous");
+                    }
+                    if let Some(actor) = actors.iter().next() {
+                        value = actor.clone();
+                    }
+                }
+            }
+            "PLACE" => {
+                let (canonical, phrase) = self.place(original);
+                if let Some(phrase) = phrase {
+                    return Ok(phrase);
+                }
+                value = canonical;
+                if p.district.contains_key(&value) && self.districts {
+                    label = "DISTRICT".into();
+                } else if p.city.contains_key(&value) && self.cities {
+                    label = "CITY".into();
+                }
+            }
+            "MONEY" => return Err("amount"),
+            "AGE" => {
+                let n = age_number(p, &value)?;
+                let band = match n {
+                    18..=29 => "18-29",
+                    30..=49 => "30-49",
+                    50..=69 => "50-69",
+                    _ => "70+",
+                };
+                return Ok(if self.risks.len() > 1 {
+                    "[ADULT]".into()
+                } else {
+                    format!("[AGE_{band}]")
+                });
+            }
+            "DATE" => {
+                if let Some(d) = self.days.get(&value) {
+                    if self.ranks.len() > 1 {
+                        return Ok(format!("[DATE_ORDER_{}]", self.ranks[d]));
+                    }
+                    label = format!("DATE_{}", ["JAN_APR", "MAY_AUG", "SEP_DEC"][(d.1 - 1) / 4]);
+                    value = format!("{:04}-{:02}-{:02}", d.0, d.1, d.2);
+                } else {
+                    label = format!("DATE_{}", calendar(p, &value)?);
+                }
+            }
+            "DURATION" => label = format!("DURATION_{}", duration(&value)),
+            _ => {}
+        }
+        let table = self.ids.entry(label.clone()).or_default();
+        let next = table.len() + 1;
+        let n = table.entry(value).or_insert(next);
+        Ok(format!("[{label}_{n}]{suffix}"))
+    }
+
+    fn render(&mut self, text: &str, spans: &[Span], i: usize) -> Checked<String> {
+        let p = self.p;
+        let mut result = String::with_capacity(text.len());
+        let mut offset = 0;
+        let mut leftover = false;
+        let mut unsupported = false;
+        for &s in spans {
+            let raw = s.source(text);
+            if s.kind == "DETAIL" && p.regex["DANGLING"].has(raw)? {
+                return Err("recognition");
+            }
+            let copied = &text[offset..s.start];
+            leftover |= p.regex["RESIDUAL"].has(copied)?;
+            result.push_str(copied);
+            let replacement = if let Some(link) = self.links.get(&(i, s)) {
+                if protected(p, raw, s.kind)? {
+                    return Err("meaning");
+                }
+                link.clone()
+            } else {
+                let mut kind = s.kind;
+                if kind == "DETAIL" {
+                    if p.regex["ORIGIN_ROLE"]
+                        .from(text, s.start)?
+                        .is_some_and(|m| m.start() == s.start && m.end() == s.end)
+                    {
+                        kind = "ORIGIN";
+                    } else if p.regex["SELF_DESCRIPTION"].has(&text[..s.start])? {
+                        kind = "SELF_DESCRIPTION";
+                    } else if self.product_names.contains(&clean(raw)) {
+                        kind = "PRODUCT_NAME";
+                    }
+                }
+                self.replace(kind, raw)?
+            };
+            unsupported |= replacement.starts_with("[DETAIL_");
+            result.push_str(&replacement);
+            offset = s.end;
+        }
+        if leftover || p.regex["RESIDUAL"].has(&text[offset..])? {
+            return Err("residual");
+        }
+        result.push_str(&text[offset..]);
+        for c in p.regex["ATTACHED_DETAIL"].groups(&result)? {
+            let tail = &result[field(&c, "tail")?.start()..];
+            let phrase = tail
+                .split(['.', ',', '!', '?', ';', ':'])
+                .next()
+                .unwrap_or_default();
+            if !p.regex["DAMAGE_TAIL"].full(phrase)? {
+                return Err("recognition");
+            }
+        }
+        if p.regex["PARTIAL_DESCRIPTION"].has(&result)? {
+            return Err("recognition");
+        }
+        for cue in p.regex["STORY_CUE"].all(&result)? {
+            if !p.regex["STORY_REPLACED"].begins(&result[cue.end()..])? {
+                return Err("recognition");
+            }
+        }
+        if unsupported {
+            return Err("unsupported_detail");
+        }
+        if result.trim().is_empty() {
+            return Err("metadata");
+        }
+        Ok(result)
+    }
+}
+
+fn speaker() -> Checked<String> {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).map_err(|_| "unavailable")?;
+    Ok(format!("Speaker {}", crate::hex(&bytes)))
+}
+
+pub(crate) fn render(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<Vec<DraftTurn>> {
+    let mut renderer = Renderer::new(p, view, groups)?;
+    let a = speaker()?;
+    let b = speaker()?;
+    if a == b {
+        return Err("metadata");
+    }
+    let mut turns = Vec::with_capacity(groups.len());
+    for (i, (t, spans)) in view.turns.iter().zip(groups).enumerate() {
+        let text = renderer.render(&t.text, spans, i)?;
+        let speaker = if t.speaker == "A" {
+            a.clone()
+        } else {
+            b.clone()
+        };
+        turns.push(DraftTurn { speaker, text });
+    }
+    // Run this independently over the final text, including text joined at
+    // replacement boundaries. Never return a successful prefix of a view.
+    for t in &turns {
+        let outside = p.regex["LABEL"].replace(&t.text, " ")?;
+        if outside.contains(['[', ']']) || p.regex["IDENTIFIER"].has(&outside)? {
+            return Err("residual");
+        }
+    }
+    Ok(turns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{merge::detect, policy::policy, rules::screen_view, schema::parse};
+
+    fn rules(raw: &[u8]) -> Checked<Vec<DraftTurn>> {
+        let p = policy()?;
+        let view = parse(raw)?;
+        screen_view(p, &view)?;
+        let mut groups = detect(p, &view, |_| Ok(vec![]))?;
+        render(p, &view, &mut groups)
+    }
+
+    // Isolate the Rust policy from any model errors. Only run on the local,
+    // synthetic and approved research.supplement queue. Report indices, not text.
+    #[test]
+    #[ignore = "requires the offline approved supplementary queue"]
+    fn all_supplement_targets_from_gold_mentions() -> Checked<()> {
+        use crate::schema::KINDS;
+        use serde::Deserialize;
+
+        #[derive(Deserialize)]
+        struct Mention {
+            start: usize,
+            end: usize,
+            kind: String,
+        }
+        #[derive(Deserialize)]
+        struct Example {
+            language: String,
+            text: String,
+            proposed: Vec<Mention>,
+            target: String,
+        }
+        let path = std::env::var_os("ANONYMINI_TEST_SUPPLEMENT").ok_or("missing queue")?;
+        let queue = std::fs::read_to_string(path).map_err(|_| "queue")?;
+        use sha2::{Digest, Sha256};
+        // Pin the reviewed order, source, labels, seeds and targets. No
+        // hand-edited queue can stand in for a full policy replay.
+        assert_eq!(
+            crate::hex(&Sha256::digest(queue.as_bytes())),
+            "807bd4b481d195d516d906a1a1b5008f5f05a5c0629cd52614c37e20a33a1272",
+        );
+        let p = policy()?;
+        let mut mismatches = 0;
+        let mut total = 0;
+        for (index, line) in queue.lines().enumerate() {
+            let row: Example = serde_json::from_str(line).map_err(|_| "example")?;
+            let offsets: Vec<_> = row
+                .text
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(row.text.len()))
+                .collect();
+            let mut spans = Vec::new();
+            for mark in row.proposed {
+                let kind = KINDS
+                    .iter()
+                    .copied()
+                    .find(|k| *k == mark.kind)
+                    .ok_or("kind")?;
+                spans.push(Span::new(
+                    *offsets.get(mark.start).ok_or("start")?,
+                    *offsets.get(mark.end).ok_or("end")?,
+                    kind,
+                ));
+            }
+            let view = View {
+                language: row.language,
+                view: "private".into(),
+                turns: vec![crate::Turn {
+                    speaker: "A".into(),
+                    text: row.text,
+                }],
+            };
+            let outcome = (|| {
+                view.validate()?;
+                screen_view(p, &view)?;
+                let mut groups = detect(p, &view, |_| Ok(std::mem::take(&mut spans)))?;
+                render(p, &view, &mut groups)
+            })();
+            if !matches!(&outcome, Ok(t) if t.len() == 1 && t[0].text == row.target) {
+                if mismatches < 10 {
+                    eprintln!(
+                        "case {index} differed ({})",
+                        outcome.err().unwrap_or("text")
+                    );
+                }
+                mismatches += 1;
+            }
+            total += 1;
+        }
+        assert_eq!(total, 6480);
+        assert_eq!(mismatches, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn coherent_places_names_and_fresh_speakers() -> Checked<()> {
+        let raw = include_bytes!("../../examples/city.json");
+        let one = rules(raw)?;
+        let two = rules(raw)?;
+        assert_eq!(one.len(), 3);
+        assert_eq!(one[0].speaker, one[2].speaker);
+        assert_ne!(one[0].speaker, one[1].speaker);
+        assert_ne!(one[0].speaker, two[0].speaker);
+        assert_eq!(
+            one[0].text,
+            "[PERSON_1] proposed a meeting in a larger city in Sweden."
+        );
+        assert_eq!(one[2].text, "[PERSON_1] asked for a reply.");
+        let district = rules(include_bytes!("../../examples/district.json"))?;
+        assert!(district[0].text.contains("a district in Stockholm"));
+        Ok(())
+    }
+
+    #[test]
+    fn preserve_disputed_terms_and_common_nouns() -> Checked<()> {
+        let draft = rules(include_bytes!("../../examples/reference.json"))?;
+        assert!(draft[0].text.contains("my [SUITCASE_1]"));
+        assert!(
+            draft[0]
+                .text
+                .contains("[MONEY_THOUSANDS_1] for repairs, not [MONEY_THOUSANDS_2]")
+        );
+        assert!(draft[1].text.contains("Your [SUITCASE_1]"));
+        assert!(draft[1].text.contains("[MONEY_THOUSANDS_1] if"));
+        assert!(draft[2].text.contains("[SUITCASE_1]"));
+        assert!(draft[2].text.contains("I haven't agreed"));
+        Ok(())
+    }
+
+    #[test]
+    fn business_phrases_are_not_recognition_cues() -> Checked<()> {
+        for (lang, text) in [
+            ("sv", "Kostnaden var känd i förväg för båda parter."),
+            (
+                "es",
+                "La tarifa era conocida en su momento por ambas partes.",
+            ),
+        ] {
+            let input = serde_json::json!({"language":lang,"view":"shared","turns":[{"speaker":"A","text":text}]});
+            assert_eq!(rules(input.to_string().as_bytes())?[0].text, text);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn generalization_never_discloses_calendar_day() -> Checked<()> {
+        let p = policy()?;
+        assert!(date(p, "2024-02-29")? == date(p, "29 februari 2024")?);
+        assert!(matches!(date(p, "2023-02-29"), Err("date")));
+        assert!(matches!(date(p, "2020-13-01"), Err("date")));
+        assert!(date(p, "04/06/2024")?.is_none());
+        Ok(())
+    }
+}

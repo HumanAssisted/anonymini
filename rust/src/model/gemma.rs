@@ -1,0 +1,268 @@
+//! The pinned 18-layer Gemma 3 text encoder. Unpadded sequences, no
+//! sampling, KV cache, vocabulary projection or logits over source tokens.
+use super::{WIDTH, weights::Weights};
+use crate::{Checked, schema::MAX_TOKENS};
+use ndarray::{Array1, Array2, ArrayViewMut2, Axis, Slice, linalg::general_mat_mul};
+use std::ops::Range;
+
+const _: () = assert!(MAX_TOKENS <= 512);
+const HEADS: usize = 4;
+const HEAD: usize = 256;
+const HIDDEN: usize = 2048;
+const RANK: usize = 8;
+
+type Matrix = Array2<f32>;
+
+struct Linear {
+    weight: Matrix,
+    lora: Option<(Matrix, Matrix)>,
+}
+
+impl Linear {
+    fn load(
+        base: &Weights<'_>,
+        adapter: &Weights<'_>,
+        i: usize,
+        part: &str,
+        out: usize,
+    ) -> Checked<Self> {
+        let key = format!("model.layers.{i}.self_attn.{part}_proj");
+        let weight = base.matrix(&format!("{key}.weight"), out, WIDTH)?;
+        let lora = if i >= 15 && matches!(part, "q" | "v") {
+            let key = format!("encoder.base_model.{key}");
+            Some((
+                adapter.matrix(&format!("{key}.lora_A.default.weight"), RANK, WIDTH)?,
+                adapter.matrix(&format!("{key}.lora_B.default.weight"), out, RANK)?,
+            ))
+        } else {
+            None
+        };
+        Ok(Self { weight, lora })
+    }
+
+    fn forward(&self, input: &Matrix, output: &mut Matrix) {
+        general_mat_mul(1.0, input, &self.weight.t(), 0.0, output);
+        if let Some((a, b)) = &self.lora {
+            let low = input.dot(&a.t());
+            general_mat_mul(2.0, &low, &b.t(), 1.0, output);
+        }
+    }
+}
+
+pub(super) struct Norm(Array1<f32>);
+
+impl Norm {
+    pub(super) fn load(base: &Weights<'_>, key: &str, size: usize) -> Checked<Self> {
+        Ok(Self(base.vector(key, size)? + 1.0))
+    }
+
+    pub(super) fn apply(&self, x: &mut Matrix) {
+        let gain = self.0.as_slice().expect("contiguous norm");
+        for row in x
+            .as_slice_mut()
+            .expect("contiguous activations")
+            .chunks_exact_mut(gain.len())
+        {
+            let square = row.iter().map(|v| v * v).sum::<f32>();
+            let inv = (square / gain.len() as f32 + 1e-6).sqrt().recip();
+            for (v, &g) in row.iter_mut().zip(gain) {
+                *v = *v * inv * g;
+            }
+        }
+    }
+}
+
+pub(super) struct Rotary {
+    cos: Matrix,
+    sin: Matrix,
+}
+
+impl Rotary {
+    pub(super) fn new(theta: f32) -> Self {
+        let freq = Array1::from_shape_fn(HEAD / 2, |j| {
+            theta.powf(j as f32 / (HEAD / 2) as f32).recip()
+        });
+        let angle = Matrix::from_shape_fn((MAX_TOKENS, HEAD / 2), |(i, j)| i as f32 * freq[j]);
+        Self {
+            cos: angle.mapv(f32::cos),
+            sin: angle.mapv(f32::sin),
+        }
+    }
+
+    fn apply(&self, mut x: ArrayViewMut2<'_, f32>) {
+        for (i, mut row) in x.outer_iter_mut().enumerate() {
+            let sin = self.sin.row(i);
+            let cos = self.cos.row(i);
+            for head in row
+                .as_slice_mut()
+                .expect("contiguous head")
+                .as_chunks_mut::<HEAD>()
+                .0
+            {
+                let (left, right) = head.split_at_mut(HEAD / 2);
+                for j in 0..HEAD / 2 {
+                    let (a, b) = (left[j], right[j]);
+                    left[j] = a * cos[j] - b * sin[j];
+                    right[j] = b * cos[j] + a * sin[j];
+                }
+            }
+        }
+    }
+}
+
+/// Reuse projections through the 18 layers of one packed call. Never put
+/// scratch activations or attention scores in the persistent model.
+pub(super) struct Workspace {
+    x: Matrix,
+    query: Matrix,
+    key: Matrix,
+    value: Matrix,
+    gate: Matrix,
+    up: Matrix,
+    out: Matrix,
+}
+
+impl Workspace {
+    pub(super) fn new(rows: usize) -> Self {
+        let matrix = |cols| Matrix::zeros((rows, cols));
+        Self {
+            x: matrix(WIDTH),
+            query: matrix(HEADS * HEAD),
+            key: matrix(HEAD),
+            value: matrix(HEAD),
+            gate: matrix(HIDDEN),
+            up: matrix(HIDDEN),
+            out: matrix(WIDTH),
+        }
+    }
+}
+
+pub(super) struct Block {
+    input: Norm,
+    query: Linear,
+    key: Linear,
+    value: Linear,
+    q_norm: Norm,
+    k_norm: Norm,
+    output: Matrix,
+    post_attention: Norm,
+    pre_mlp: Norm,
+    gate: Matrix,
+    up: Matrix,
+    down: Matrix,
+    post_mlp: Norm,
+}
+
+impl Block {
+    pub(super) fn load(base: &Weights<'_>, adapter: &Weights<'_>, i: usize) -> Checked<Self> {
+        let tensor = |part: &str| format!("model.layers.{i}.{part}.weight");
+        let norm = |part: &str| Norm::load(base, &tensor(part), WIDTH);
+        Ok(Self {
+            input: norm("input_layernorm")?,
+            query: Linear::load(base, adapter, i, "q", HEADS * HEAD)?,
+            key: Linear::load(base, adapter, i, "k", HEAD)?,
+            value: Linear::load(base, adapter, i, "v", HEAD)?,
+            q_norm: Norm::load(base, &tensor("self_attn.q_norm"), HEAD)?,
+            k_norm: Norm::load(base, &tensor("self_attn.k_norm"), HEAD)?,
+            output: base.matrix(&tensor("self_attn.o_proj"), WIDTH, HEADS * HEAD)?,
+            post_attention: norm("post_attention_layernorm")?,
+            pre_mlp: norm("pre_feedforward_layernorm")?,
+            gate: base.matrix(&tensor("mlp.gate_proj"), HIDDEN, WIDTH)?,
+            up: base.matrix(&tensor("mlp.up_proj"), HIDDEN, WIDTH)?,
+            down: base.matrix(&tensor("mlp.down_proj"), WIDTH, HIDDEN)?,
+            post_mlp: norm("post_feedforward_layernorm")?,
+        })
+    }
+
+    fn attend(&self, work: &mut Workspace, rotary: &Rotary, paragraphs: &[Range<usize>]) {
+        let Workspace {
+            x,
+            query,
+            key,
+            value,
+            out,
+            ..
+        } = work;
+        self.query.forward(x, query);
+        self.key.forward(x, key);
+        self.value.forward(x, value);
+        self.q_norm.apply(query);
+        self.k_norm.apply(key);
+        // Only the pointwise operations and linear projections share a
+        // matrix. Each paragraph starts at position zero and can attend
+        // only to its own prefix (the 512-token window exceeds the cap).
+        for rows in paragraphs {
+            let region = Slice::from(rows.clone());
+            let mut q = query.slice_axis_mut(Axis(0), region);
+            let mut k = key.slice_axis_mut(Axis(0), region);
+            let v = value.slice_axis(Axis(0), region);
+            rotary.apply(q.view_mut());
+            rotary.apply(k.view_mut());
+            for h in 0..HEADS {
+                let mut head = q.slice_axis_mut(Axis(1), Slice::from(h * HEAD..(h + 1) * HEAD));
+                let mut scores = head.dot(&k.t());
+                causal_softmax(&mut scores);
+                general_mat_mul(1.0, &scores, &v, 0.0, &mut head);
+            }
+        }
+        general_mat_mul(1.0, query, &self.output.t(), 0.0, out);
+    }
+
+    pub(super) fn forward(
+        &self,
+        state: &mut Matrix,
+        rotary: &Rotary,
+        paragraphs: &[Range<usize>],
+        work: &mut Workspace,
+    ) {
+        work.x.assign(state);
+        self.input.apply(&mut work.x);
+        self.attend(work, rotary, paragraphs);
+        self.post_attention.apply(&mut work.out);
+        *state += &work.out;
+        work.x.assign(state);
+        self.pre_mlp.apply(&mut work.x);
+        general_mat_mul(1.0, &work.x, &self.gate.t(), 0.0, &mut work.gate);
+        general_mat_mul(1.0, &work.x, &self.up.t(), 0.0, &mut work.up);
+        for (g, u) in work.gate.iter_mut().zip(work.up.iter()) {
+            let v = *g;
+            let inner = 0.797_884_6 * (v + 0.044_715 * v * v * v);
+            *g = 0.5 * v * (1.0 + inner.tanh()) * u;
+        }
+        general_mat_mul(1.0, &work.gate, &self.down.t(), 0.0, &mut work.out);
+        self.post_mlp.apply(&mut work.out);
+        *state += &work.out;
+    }
+}
+
+fn causal_softmax(scores: &mut Matrix) {
+    for (i, mut row) in scores.outer_iter_mut().enumerate() {
+        let (prefix, future) = row
+            .as_slice_mut()
+            .expect("contiguous scores")
+            .split_at_mut(i + 1);
+        future.fill(0.0);
+        let max = prefix.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut total = 0.0;
+        for value in prefix.iter_mut() {
+            *value = ((*value - max) * (1.0 / 16.0)).exp();
+            total += *value;
+        }
+        for value in prefix {
+            *value /= total;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn attention_cannot_read_the_future() {
+        let mut scores = ndarray::array![[1., 100., 200.], [7., 7., 100.], [0., 0., 0.]];
+        causal_softmax(&mut scores);
+        assert_eq!(scores.row(0).to_vec(), vec![1., 0., 0.]);
+        assert_eq!(scores.row(1).to_vec(), vec![0.5, 0.5, 0.]);
+        assert!((scores.row(2).sum() - 1.0).abs() < 1e-6);
+    }
+}

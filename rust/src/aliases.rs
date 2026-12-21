@@ -1,0 +1,250 @@
+//! Resolve people only from explicit names. Multi-party surnames, competing
+//! roles and unsupported possessives withhold the entire conversation.
+use crate::{
+    Checked, View,
+    policy::Policy,
+    schema::{Span, checked, clean, is_word, key},
+};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) type People = HashMap<String, HashSet<String>>;
+
+#[derive(Default)]
+struct Node {
+    next: HashMap<char, usize>,
+    end: bool,
+}
+
+/// Request-local literal trie. It accommodates alternate apostrophes and
+/// spaces without compiling any source text as a regular expression.
+pub(crate) struct Names(Vec<Node>);
+
+pub(crate) struct Mention {
+    pub start: usize,
+    pub end: usize,
+    pub name_end: usize,
+}
+
+impl Names {
+    pub fn build<'a>(names: impl Iterator<Item = &'a String>) -> Self {
+        let mut nodes = vec![Node::default()];
+        for name in names {
+            let mut pos = 0;
+            for c in name.chars() {
+                if let Some(&child) = nodes[pos].next.get(&c) {
+                    pos = child;
+                } else {
+                    let child = nodes.len();
+                    nodes.push(Node::default());
+                    nodes[pos].next.insert(c, child);
+                    pos = child;
+                }
+            }
+            nodes[pos].end = true;
+        }
+        Self(nodes)
+    }
+
+    pub fn mentions(&self, text: &str, swedish: bool) -> Vec<Mention> {
+        let mut found = Vec::new();
+        if self.0.len() == 1 {
+            return found;
+        }
+        let mut min_start = 0;
+        for (start, _) in text.char_indices() {
+            if start < min_start || text[..start].ends_with(is_word) {
+                continue;
+            }
+            let mut index = 0;
+            let mut previous_space = false;
+            let mut best = None;
+            for (offset, ch) in text[start..].char_indices() {
+                if previous_space && ch == ' ' {
+                    continue;
+                }
+                previous_space = ch == ' ';
+                let c = if ch == '’' {
+                    '\''
+                } else {
+                    ch.to_lowercase().next().unwrap_or(ch)
+                };
+                let Some(&child) = self.0[index].next.get(&c) else {
+                    break;
+                };
+                index = child;
+                if !self.0[index].end {
+                    continue;
+                }
+                let name_end = start + offset + ch.len_utf8();
+                let suffix = swedish && text[name_end..].starts_with(['s', 'S']);
+                let end = name_end + usize::from(suffix);
+                if !text[end..].starts_with(is_word) {
+                    best = Some(Mention {
+                        start,
+                        name_end,
+                        end,
+                    });
+                }
+            }
+            if let Some(mention) = best {
+                min_start = mention.end;
+                found.push(mention);
+            }
+        }
+        found
+    }
+}
+
+pub(crate) fn direct(kind: &str) -> bool {
+    matches!(kind, "CONTACT" | "ACCOUNT" | "ID" | "ADDRESS")
+}
+
+pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<People> {
+    let mut people = People::new();
+    let mut values = HashSet::new();
+    let mut possessives = HashSet::new();
+    let sv = view.language == "sv";
+    for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+        for s in spans.iter().filter(|s| s.kind == "PERSON") {
+            let mut name = key(s.source(&turn.text));
+            if name.ends_with("'s") {
+                name.truncate(name.len() - 2);
+            }
+            if name.is_empty() || name.ends_with("'s") {
+                return Err("ambiguous");
+            }
+            if sv
+                && name.ends_with('s')
+                && p.regex["SWEDISH_POSSESSION"].begins(&turn.text[s.end..])?
+            {
+                possessives.insert(name.clone());
+            }
+            values.insert(name);
+        }
+    }
+    let mut mentions = values.clone();
+    if sv {
+        for t in &view.turns {
+            for m in p.regex["PROPER"].all(&t.text)? {
+                mentions.insert(clean(m.as_str()));
+            }
+        }
+    }
+    let mut stems = HashSet::new();
+    for name in &values {
+        let parts: Vec<_> = name.split_whitespace().collect();
+        let mut actor = name.as_str();
+        if sv && name.ends_with('s') && (parts.len() > 1 || possessives.contains(name)) {
+            let stem = parts
+                .last()
+                .and_then(|w| w.strip_suffix('s'))
+                .ok_or("ambiguous")?;
+            if stem.chars().count() >= 3 && !p.prefixes.contains(stem) && mentions.contains(stem) {
+                if !possessives.contains(name) {
+                    return Err("ambiguous");
+                }
+                stems.insert(stem);
+                let full = &name[..name.len() - 1];
+                if values.contains(full) {
+                    actor = full;
+                    people.entry(name.clone()).or_default().insert(actor.into());
+                }
+                people.entry(stem.into()).or_default().insert(actor.into());
+            }
+        }
+        if parts.len() > 1 {
+            for part in parts {
+                if matches!(
+                    part,
+                    "de" | "del" | "la" | "van" | "von" | "der" | "da" | "dos" | "di"
+                ) {
+                    continue;
+                }
+                if part.chars().count() > 1
+                    && !p.prefixes.contains(part)
+                    && !p.regex["PROTECTED"].full(part)?
+                {
+                    people.entry(part.into()).or_default().insert(actor.into());
+                }
+            }
+        }
+    }
+    let known = Names::build(
+        values
+            .iter()
+            .chain(people.keys())
+            .filter(|n| !p.prefixes.contains(*n)),
+    );
+    for (turn, spans) in view.turns.iter().zip(groups) {
+        let text = &turn.text;
+        for m in known.mentions(text, sv) {
+            let raw = &text[m.start..m.name_end];
+            let name = key(raw);
+            if sv && name == "bo" && raw.chars().all(char::is_lowercase) {
+                continue;
+            }
+            let candidate = Span::new(m.start, m.end, "PERSON");
+            if m.name_end != m.end {
+                if !p.regex["SWEDISH_POSSESSION"].begins(&text[m.end..])? {
+                    return Err("ambiguous");
+                }
+                let actors = people
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| HashSet::from([name.clone()]));
+                people
+                    .entry(key(candidate.source(text)))
+                    .or_default()
+                    .extend(actors);
+            }
+            let mut matches = spans.iter_mut().filter(|s| candidate.overlaps(s));
+            let Some(hit) = matches.next() else {
+                spans.push(candidate);
+                continue;
+            };
+            if matches.next().is_some() {
+                return Err("ambiguous");
+            }
+            if hit.kind == "PERSON" && candidate.start <= hit.start && hit.end <= candidate.end {
+                *hit = candidate;
+            } else if !(hit.start <= candidate.start && candidate.end <= hit.end) {
+                return Err("ambiguous");
+            } else if !direct(hit.kind)
+                && hit.kind != "PERSON"
+                && candidate.start == hit.start
+                && candidate.end == hit.end
+            {
+                if sv
+                    && matches!(hit.kind, "ORG" | "PLACE")
+                    && stems.contains(name.as_str())
+                    && !p.city.contains_key(&name)
+                    && !p.district.contains_key(&name)
+                    && people.get(&name).is_some_and(|v| v.len() == 1)
+                {
+                    *hit = candidate;
+                } else {
+                    return Err("ambiguous");
+                }
+            }
+        }
+        spans.sort();
+        checked(text, spans)?;
+    }
+    Ok(people)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn longest_whole_name_preserves_utf8_and_repeated_spaces() {
+        let names = Names::build(["léa".into(), "léa d'oro".into(), "lin".into()].iter());
+        let text = "Léa  D’Oro met Lins kompis. Lina wrote Léa.";
+        let hits = names.mentions(text, true);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(&text[hits[0].start..hits[0].end], "Léa  D’Oro");
+        assert_eq!(&text[hits[1].start..hits[1].name_end], "Lin");
+        assert_eq!(&text[hits[1].start..hits[1].end], "Lins");
+    }
+}

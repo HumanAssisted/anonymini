@@ -1,0 +1,319 @@
+//! Build a fixed vocabulary and bounded matchers once for the process. Input
+//! never becomes a regex. A matching error is an abstention, never "no match".
+use crate::{Checked, schema::KINDS};
+use fancy_regex::{Captures, Match, Regex, RegexBuilder, RegexInput};
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
+
+type Map<T> = HashMap<String, T>;
+type Set = HashSet<String>;
+pub(crate) type Groups<'a> = Captures<'a, str>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Source {
+    Plain(String),
+    Indexed([String; 2]),
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "Source")]
+pub(crate) struct Pattern {
+    regex: Regex,
+    probe: Option<Regex>,
+    anchored: OnceLock<Checked<Regex>>,
+    prefix: OnceLock<Checked<Regex>>,
+}
+
+fn compile(source: &str) -> Checked<Regex> {
+    RegexBuilder::new(source)
+        .backtrack_limit(250_000)
+        .delegate_size_limit(8 << 20)
+        .delegate_dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|_e| {
+            #[cfg(test)]
+            eprintln!("invalid built-in pattern: {_e}");
+            "policy"
+        })
+}
+
+impl TryFrom<Source> for Pattern {
+    type Error = &'static str;
+    fn try_from(source: Source) -> Checked<Self> {
+        match source {
+            Source::Plain(s) => Self::new(&s),
+            Source::Indexed([s, probe]) => {
+                let mut result = Self::new(&s)?;
+                result.probe = Some(compile(&probe)?);
+                Ok(result)
+            }
+        }
+    }
+}
+
+impl Pattern {
+    pub(crate) fn new(source: &str) -> Checked<Self> {
+        Ok(Self {
+            regex: compile(source)?,
+            probe: None,
+            anchored: OnceLock::new(),
+            prefix: OnceLock::new(),
+        })
+    }
+
+    fn entire(&self) -> Checked<&Regex> {
+        self.anchored
+            .get_or_init(|| compile(&format!(r"\A(?:{})\z", self.regex.as_str())))
+            .as_ref()
+            .map_err(|&e| e)
+    }
+
+    /// A regular superset can skip unrelated text in a long view. Keep the
+    /// full haystack for anchors, lookarounds, word boundaries and offsets.
+    /// A failed candidate can overlap the next one, so advance one scalar.
+    fn next<'t>(&self, text: &'t str, mut pos: usize) -> Checked<Option<Groups<'t>>> {
+        let probe = self.probe.as_ref().ok_or("policy")?;
+        while pos < text.len() {
+            let Some(candidate) = probe
+                .find_from_pos(text, pos)
+                .map_err(|_| "pattern_limit")?
+            else {
+                break;
+            };
+            let start = candidate.start();
+            let input = RegexInput::new(text).from_pos(start).anchored(true);
+            if let Some(hit) = self
+                .regex
+                .captures_input(input)
+                .map_err(|_| "pattern_limit")?
+            {
+                let matched = whole(&hit)?;
+                if matched.start() != start || matched.end() <= start {
+                    return Err("policy");
+                }
+                return Ok(Some(hit));
+            }
+            pos = start + text[start..].chars().next().ok_or("policy")?.len_utf8();
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn has(&self, text: &str) -> Checked<bool> {
+        if self.probe.is_some() {
+            return Ok(self.next(text, 0)?.is_some());
+        }
+        self.regex.is_match(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn begins(&self, text: &str) -> Checked<bool> {
+        let regex = self
+            .prefix
+            .get_or_init(|| compile(&format!(r"\A(?:{})", self.regex.as_str())))
+            .as_ref()
+            .map_err(|&e| e)?;
+        regex.is_match(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn full(&self, text: &str) -> Checked<bool> {
+        self.entire()?.is_match(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn find<'t>(&self, text: &'t str) -> Checked<Option<Match<'t>>> {
+        self.regex.find(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn from<'t>(&self, text: &'t str, pos: usize) -> Checked<Option<Match<'t>>> {
+        self.regex
+            .find_from_pos(text, pos)
+            .map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn all<'t>(&self, text: &'t str) -> Checked<Vec<Match<'t>>> {
+        self.regex
+            .find_iter(text)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn captures<'t>(&self, text: &'t str) -> Checked<Option<Groups<'t>>> {
+        self.regex.captures(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn exact<'t>(&self, text: &'t str) -> Checked<Option<Groups<'t>>> {
+        self.entire()?.captures(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn groups<'t>(&self, text: &'t str) -> Checked<Vec<Groups<'t>>> {
+        if self.probe.is_some() {
+            let mut groups = Vec::new();
+            let mut pos = 0;
+            while let Some(hit) = self.next(text, pos)? {
+                pos = whole(&hit)?.end();
+                groups.push(hit);
+            }
+            return Ok(groups);
+        }
+        self.regex
+            .captures_iter(text)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn replace(&self, text: &str, replacement: &str) -> Checked<String> {
+        if self.probe.is_some() {
+            if replacement.contains('$') {
+                return Err("policy");
+            }
+            let mut out = String::with_capacity(text.len());
+            let mut pos = 0;
+            while let Some(hit) = self.next(text, pos)? {
+                let m = whole(&hit)?;
+                out.push_str(&text[pos..m.start()]);
+                out.push_str(replacement);
+                pos = m.end();
+            }
+            out.push_str(&text[pos..]);
+            return Ok(out);
+        }
+        self.regex
+            .try_replacen(text, 0, replacement)
+            .map(|s| s.into_owned())
+            .map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn before<'t>(&self, text: &'t str) -> Checked<&'t str> {
+        Ok(&text[..self.find(text)?.map_or(text.len(), |m| m.start())])
+    }
+}
+
+/// Only literals can use this helper. Avoid any process-wide cache keyed by text.
+macro_rules! rx {
+    ($literal:literal) => {{
+        static COMPILED: std::sync::OnceLock<$crate::Checked<$crate::policy::Pattern>> =
+            std::sync::OnceLock::new();
+        COMPILED
+            .get_or_init(|| $crate::policy::Pattern::new($literal))
+            .as_ref()
+            .map_err(|&e| e)?
+    }};
+}
+pub(crate) use rx;
+
+pub(crate) fn whole<'t>(groups: &Groups<'t>) -> Checked<Match<'t>> {
+    groups.get(0).ok_or("policy")
+}
+pub(crate) fn field<'t>(groups: &Groups<'t>, name: &str) -> Checked<Match<'t>> {
+    groups.name(name).ok_or("policy")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Policy {
+    kinds: Vec<String>,
+    pub regex: Map<Pattern>,
+    pub localized: Map<Map<Pattern>>,
+    pub seeds: Vec<(usize, Pattern, Option<Pattern>)>,
+    pub ages: Map<u32>,
+    pub city: Map<String>,
+    pub district: Map<String>,
+    pub country_names: Set,
+    pub countries: Map<[String; 3]>,
+    pub months: [String; 12],
+    pub non_names: Set,
+    pub events: Set,
+    pub workplaces: Set,
+    pub by_noun: Map<String>,
+    pub nouns: Set,
+    pub activities: Vec<(String, Pattern)>,
+    pub non_objects: Vec<(String, Pattern)>,
+    pub general: Map<Set>,
+    pub indefinite: Set,
+    pub articles: Set,
+    pub hardware: Set,
+    pub bands: Vec<String>,
+    pub families: Map<Set>,
+    pub units: Map<String>,
+    pub scales: Map<u64>,
+    pub words: Map<u64>,
+    pub spanish_city: Map<String>,
+    pub city_aliases: Map<String>,
+    pub phrases: Map<[String; 3]>,
+    pub function_words: Set,
+    pub prefixes: Set,
+    pub damage_words: Map<Set>,
+}
+
+impl Policy {
+    pub fn local(&self, key: &str, language: &str) -> Checked<&Pattern> {
+        self.localized
+            .get(key)
+            .and_then(|langs| langs.get(language))
+            .ok_or("policy")
+    }
+
+    fn parse() -> Checked<Self> {
+        let policy: Self = serde_json::from_str(include_str!("policy.json")).map_err(|_e| {
+            #[cfg(test)]
+            eprintln!("invalid policy: {_e}");
+            "policy"
+        })?;
+        if policy.kinds != KINDS || policy.seeds.iter().any(|(k, _, _)| *k >= KINDS.len()) {
+            return Err("policy");
+        }
+        Ok(policy)
+    }
+}
+
+pub(crate) fn policy() -> Checked<&'static Policy> {
+    static POLICY: OnceLock<Checked<Policy>> = OnceLock::new();
+    POLICY.get_or_init(Policy::parse).as_ref().map_err(|&e| e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compile_policy_and_language_tables() -> Checked<()> {
+        let p = policy()?;
+        assert_eq!(p.seeds.len(), 49);
+        assert!(p.seeds.iter().any(|(kind, rule, _)| {
+            KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
+        }));
+        assert_eq!(
+            p.seeds
+                .iter()
+                .filter(|(_, _, guard)| guard.is_some())
+                .count(),
+            2
+        );
+        assert!(p.local("IMPERATIVE", "es").is_err());
+        assert!(!p.local("BRAND_TAIL", "en")?.begins(" reduced the price")?);
+        assert!(p.local("BRAND_TAIL", "en")?.begins(" red with stripes")?);
+        assert!(p.regex["PROPER"].has("Mira")?);
+        // English references always use "the" and the colour expression
+        // ends in "one". Only Spanish and Swedish need these two tables.
+        assert!(p.local("SECOND_GENDER", "sv")?.has("bordet")?);
+        assert!(p.local("SECOND_GENDER", "es")?.has("estuche")?);
+        assert!(p.local("MODIFIER", "sv")?.begins(" färgen")?);
+        assert!(p.local("MODIFIER", "es")?.begins(" camisa")?);
+        for (name, table) in &p.localized {
+            let langs: &[&str] = match name.as_str() {
+                "IMPERATIVE" => &["en", "sv"],
+                "MODIFIER" | "SECOND_GENDER" => &["es", "sv"],
+                _ => &["en", "es", "sv"],
+            };
+            assert_eq!(table.len(), langs.len(), "wrong size for {name}");
+            for &lang in langs {
+                assert!(table.contains_key(lang), "missing {name} for {lang}");
+            }
+        }
+        assert!(p.regex["GROUPS"].full("1,200,300")?);
+        assert!(!p.regex["GROUPS"].full("1,200.300")?);
+        Ok(())
+    }
+}

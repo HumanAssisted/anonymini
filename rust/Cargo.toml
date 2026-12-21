@@ -1,0 +1,42 @@
+[package]
+name = "anonymini"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Bounded local review drafts with a fixed Gemma 3 tagger"
+repository = "https://github.com/HumanAssisted/anonymini"
+publish = false
+
+[features]
+default = ["accelerate"]
+accelerate = ["dep:anonymini-accelerate"]
+openblas = ["dep:anonymini-openblas"]
+
+[dependencies]
+fancy-regex = "0.21"
+getrandom = "0.4"
+libm = "0.2"
+ndarray = "0.17.2"
+safetensors = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+unicode-general-category = "1.1"
+unicode-normalization = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anonymini-accelerate = { path = "accelerate", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anonymini-openblas = { path = "openblas", optional = true }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"

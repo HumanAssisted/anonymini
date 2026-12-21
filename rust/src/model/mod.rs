@@ -1,0 +1,489 @@
+//! Fixed inference graph for the Gemma 3 270M word tagger. All intermediate
+//! activations, offsets and predictions are local to a single call.
+mod gemma;
+mod head;
+mod weights;
+
+use crate::{
+    Checked,
+    schema::{KINDS, MAX_TOKENS, Span, checked, is_letter, is_word},
+};
+use gemma::{Block, Norm, Rotary};
+use head::Classifier;
+use ndarray::{Array2, Axis, Slice};
+use safetensors::Dtype;
+use std::collections::VecDeque;
+use std::path::Path;
+use tokenizers::Tokenizer;
+use weights::Weights;
+
+const VOCAB: usize = 262_144;
+const WIDTH: usize = 640;
+const LAYERS: usize = 18;
+const TAP: usize = 10;
+
+pub(crate) struct Tagger {
+    tokenizer: Tokenizer,
+    embedding: Vec<u8>,
+    local: Rotary,
+    global: Rotary,
+    blocks: Vec<Block>,
+    norm: Norm,
+    classifier: Classifier,
+}
+
+struct Input<'a> {
+    text: &'a str,
+    ids: Vec<u32>,
+    words: Vec<Word>,
+}
+
+struct Word {
+    start: usize,
+    end: usize,
+    column: usize,
+    shape: [bool; 5],
+}
+
+fn word_shape(text: &str, start: usize, end: usize) -> [bool; 5] {
+    let part = &text[start..end];
+    let mut upper = true;
+    let mut title = true;
+    let mut cased = false;
+    let mut previous = false;
+    for c in part.chars() {
+        if c.is_uppercase() {
+            title &= !previous;
+            previous = true;
+        } else if c.is_lowercase() {
+            title &= previous;
+            upper = false;
+            previous = true;
+        } else {
+            previous = false;
+        }
+        cased |= previous;
+    }
+    [
+        upper && cased,
+        title && cased,
+        part.chars().all(|c| c.is_ascii_digit()),
+        part.chars().all(is_letter),
+        start == 0 || text[..start].ends_with(char::is_whitespace),
+    ]
+}
+
+fn align(text: &str, pieces: &[(usize, usize)]) -> Checked<Vec<Word>> {
+    let mut chars = text.char_indices().peekable();
+    let mut words = Vec::new();
+    let mut j = 0;
+    while let Some((start, ch)) = chars.next() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if is_word(ch) {
+            while chars.next_if(|(_, c)| is_word(*c)).is_some() {}
+        }
+        let end = chars.peek().map_or(text.len(), |p| p.0);
+        while j < pieces.len() && pieces[j].1 < end {
+            j += 1;
+        }
+        if j >= pieces.len() || pieces[j].0 >= end {
+            return Err("alignment");
+        }
+        words.push(Word {
+            start,
+            end,
+            column: j,
+            shape: word_shape(text, start, end),
+        });
+    }
+    if words.is_empty() || words.len() > MAX_TOKENS {
+        return Err("size");
+    }
+    Ok(words)
+}
+
+fn decode(text: &str, words: &[Word], logits: &Array2<f32>) -> Checked<Vec<Span>> {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut inside = false;
+    for (word, row) in words.iter().zip(logits.rows()) {
+        let mut index = 0;
+        for (j, &score) in row.iter().enumerate() {
+            if score > row[index] {
+                index = j;
+            }
+        }
+        if index != 0 {
+            let kind = KINDS[(index - 1) / 2];
+            if index % 2 == 0
+                && inside
+                && let Some(last) = spans.last_mut()
+                && last.kind == kind
+            {
+                last.end = word.end;
+            } else {
+                spans.push(Span::new(word.start, word.end, kind));
+            }
+        }
+        inside = index != 0;
+    }
+    checked(text, &spans)?;
+    Ok(spans)
+}
+
+// A serial OpenBLAS build may lack USE_LOCKING. Protect calls made by this
+// library across independent worker instances, including single-shot loads.
+// Hosts making their own BLAS calls must use a thread-safe distribution.
+#[cfg(all(target_os = "linux", feature = "openblas"))]
+fn reserve_blas() -> Checked<std::sync::MutexGuard<'static, ()>> {
+    use std::sync::{Mutex, TryLockError};
+    static SLOT: Mutex<()> = Mutex::new(());
+    SLOT.try_lock().map_err(|err| match err {
+        TryLockError::WouldBlock => "busy",
+        TryLockError::Poisoned(_) => "unavailable",
+    })
+}
+
+impl Tagger {
+    pub(crate) fn load(base: &Path, adapter: &Path, pin: &str) -> Checked<Self> {
+        let adapter_bytes = weights::adapter(adapter, pin)?;
+        let params =
+            Weights::new(&adapter_bytes, Dtype::F32, 24).map_err(|_| "incompatible_adapter")?;
+        let classifier = Classifier::load(&params).map_err(|_| "incompatible_adapter")?;
+        if !base.join("tokenizer.json").is_file() {
+            return Err("base_checkpoint");
+        }
+        let data = weights::base(base)?;
+        let (blocks, norm, offset) = {
+            let base = Weights::new(&data, Dtype::BF16, 236).map_err(|_| "base_checkpoint")?;
+            let blocks = (0..LAYERS)
+                .map(|i| Block::load(&base, &params, i))
+                .collect::<Checked<Vec<_>>>()
+                .map_err(|_| "incompatible_adapter")?;
+            let norm =
+                Norm::load(&base, "model.norm.weight", WIDTH).map_err(|_| "base_checkpoint")?;
+            (
+                blocks,
+                norm,
+                base.embedding_offset(&data)
+                    .map_err(|_| "base_checkpoint")?,
+            )
+        };
+        // Finish large checkpoint conversions before building the tokenizer.
+        drop(params);
+        drop(adapter_bytes);
+        let embedding = weights::embeddings(data, offset);
+        let tokenizer = weights::tokenizer(base).map_err(|_| "base_checkpoint")?;
+        Ok(Self {
+            tokenizer,
+            embedding,
+            local: Rotary::new(10_000.),
+            global: Rotary::new(1_000_000.),
+            blocks,
+            norm,
+            classifier,
+        })
+    }
+
+    fn encode<'a>(&self, text: &'a str) -> Checked<Input<'a>> {
+        let tokens = self.tokenizer.encode(text, true).map_err(|_| "model")?;
+        let ids = tokens.get_ids();
+        if ids.len() > MAX_TOKENS {
+            return Err("size");
+        }
+        if ids.first() != Some(&2) || ids.iter().any(|&id| id as usize >= VOCAB) {
+            return Err("alignment");
+        }
+        let words = align(text, tokens.get_offsets())?;
+        Ok(Input {
+            text,
+            ids: ids.to_vec(),
+            words,
+        })
+    }
+
+    // Pack only complete paragraphs of this one pre-screened view. Bound
+    // total token and attention storage to the same size as a single turn.
+    // Preserve the order of refusals if a later paragraph is oversized.
+    fn pack<'a>(
+        inputs: &mut std::iter::Peekable<impl Iterator<Item = Checked<Input<'a>>>>,
+        limit: usize,
+    ) -> Checked<Vec<Input<'a>>> {
+        let mut batch = Vec::new();
+        let mut used = 0;
+        // Keep at most one lookahead within this view. Defer any error until
+        // earlier turns have passed the policy, exactly as in the serial path.
+        while batch.len() < limit {
+            match inputs.peek() {
+                Some(Ok(input)) if used + input.ids.len() <= MAX_TOKENS => {
+                    used += input.ids.len();
+                    batch.push(inputs.next().ok_or("alignment")??);
+                }
+                Some(Err(reason)) if batch.is_empty() => return Err(*reason),
+                _ => break,
+            }
+        }
+        if batch.is_empty() {
+            return Err("size");
+        }
+        Ok(batch)
+    }
+
+    fn forward(&self, batch: &[Input<'_>]) -> Checked<Vec<Checked<Array2<f32>>>> {
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        let _guard = reserve_blas()?;
+        let mut total = 0;
+        let mut paragraphs = Vec::with_capacity(batch.len());
+        for input in batch {
+            let start = total;
+            total += input.ids.len();
+            paragraphs.push(start..total);
+        }
+        if total == 0 || total > MAX_TOKENS {
+            return Err("size");
+        }
+        let mut state = Array2::<f32>::zeros((total, WIDTH));
+        let scale = (WIDTH as f32).sqrt();
+        let ids = batch.iter().flat_map(|input| input.ids.iter());
+        for (mut row, &id) in state.outer_iter_mut().zip(ids) {
+            let offset = id as usize * WIDTH * 2;
+            for (v, pair) in row.iter_mut().zip(
+                self.embedding[offset..offset + 2 * WIDTH]
+                    .as_chunks::<2>()
+                    .0,
+            ) {
+                *v = weights::bf16(pair) * scale;
+            }
+        }
+        let mut work = gemma::Workspace::new(total);
+        let mut mid = None;
+        for (i, block) in self.blocks.iter().enumerate() {
+            let rotary = if i % 6 == 5 {
+                &self.global
+            } else {
+                &self.local
+            };
+            block.forward(&mut state, rotary, &paragraphs, &mut work);
+            if i + 1 == TAP {
+                mid = Some(state.clone());
+            }
+        }
+        self.norm.apply(&mut state);
+        let mid = mid.ok_or("model")?;
+        // A classifier failure in a later turn cannot preempt a policy
+        // refusal in an earlier turn. The merge consumes these in order.
+        Ok(batch
+            .iter()
+            .zip(paragraphs)
+            .map(|(input, rows)| {
+                let section = Slice::from(rows);
+                self.classifier.logits(
+                    mid.slice_axis(Axis(0), section),
+                    state.slice_axis(Axis(0), section),
+                    &input.words,
+                )
+            })
+            .collect())
+    }
+
+    /// The merge policy consumes one paragraph at a time, in order. Keep
+    /// prefetched predictions inside this call and discard them on any veto.
+    pub(crate) fn detector<'a>(
+        &'a self,
+        view: &'a crate::View,
+    ) -> impl FnMut(&str) -> Checked<Vec<Span>> + 'a {
+        let mut inputs = view.turns.iter().map(|t| self.encode(&t.text)).peekable();
+        let mut pending = VecDeque::new();
+        move |text| {
+            if pending.is_empty() {
+                let batch = Self::pack(&mut inputs, crate::MAX_TURNS)?;
+                let outputs = self.forward(&batch)?;
+                for (input, logits) in batch.into_iter().zip(outputs) {
+                    pending.push_back((
+                        input.text,
+                        logits.and_then(|scores| decode(input.text, &input.words, &scores)),
+                    ));
+                }
+            }
+            match pending.pop_front() {
+                Some((source, spans)) if source == text => spans,
+                _ => Err("alignment"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "openblas"))]
+    #[test]
+    fn concurrent_blas_calls_abstain_even_across_instances() {
+        let _run = crate::MODEL_TEST
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let guard = super::reserve_blas().unwrap();
+        assert!(matches!(super::reserve_blas(), Err("busy")));
+        drop(guard);
+        assert!(super::reserve_blas().is_ok());
+    }
+
+    #[test]
+    fn packed_turns_bound_lookahead_and_defer_later_errors() -> Checked<()> {
+        let count = std::cell::Cell::new(0);
+        let example = |n| {
+            Ok(Input {
+                text: "x",
+                ids: vec![2; n],
+                words: Vec::new(),
+            })
+        };
+        let mut stream = [
+            example(1),
+            example(MAX_TOKENS - 1),
+            example(3),
+            Err("alignment"),
+            example(2),
+        ]
+        .into_iter()
+        .inspect(|_| count.set(count.get() + 1))
+        .peekable();
+        let batch = Tagger::pack(&mut stream, 32)?;
+        assert_eq!(batch.len(), 2);
+        assert_eq!(count.get(), 3);
+        let next = Tagger::pack(&mut stream, 32)?;
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].ids.len(), 3);
+        assert_eq!(count.get(), 4);
+        assert!(matches!(Tagger::pack(&mut stream, 32), Err("alignment")));
+        assert_eq!(count.get(), 4);
+
+        let mut too_long = [example(MAX_TOKENS + 1)].into_iter().peekable();
+        assert!(matches!(Tagger::pack(&mut too_long, 32), Err("size")));
+        Ok(())
+    }
+
+    #[test]
+    fn python_character_semantics_for_every_admitted_scalar() {
+        use crate::{characters, schema::clean};
+        use sha2::{Digest, Sha256};
+        use unicode_normalization::is_nfkc;
+
+        let mut semantics = Sha256::new();
+        for &(lo, hi) in characters::ALLOWED {
+            for i in lo..=hi {
+                let ch = char::from_u32(i).unwrap();
+                let text = ch.to_string();
+                let stable = is_nfkc(&text);
+                semantics.update(i.to_le_bytes());
+                semantics.update([u8::from(stable)]);
+                if stable {
+                    semantics.update(clean(&text).as_bytes());
+                    let [upper, title, digit, alpha, start] = word_shape(&text, 0, text.len());
+                    assert!(start);
+                    semantics.update([is_word(ch), alpha, upper, title, digit].map(u8::from));
+                }
+            }
+        }
+        assert_eq!(crate::hex(&semantics.finalize()), characters::SEMANTICS);
+    }
+
+    #[test]
+    fn word_boundaries_are_bytes_with_shared_token_endpoints() {
+        let words = align("Åsa £8.", &[(0, 0), (0, 4), (4, 7), (7, 9)]).unwrap();
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0].shape, [false, true, false, true, true]);
+        assert_eq!(words[1].start, 5);
+        assert_eq!(words[2].column, words[3].column);
+        assert!(words[2].shape[2]);
+    }
+
+    #[test]
+    fn orphan_and_contiguous_bio_labels() {
+        let text = "A B x C D";
+        let words = align(text, &[(0, text.len())]).unwrap();
+        let mut scores = Array2::zeros((5, 31));
+        for (i, label) in [2, 2, 0, 2, 4].into_iter().enumerate() {
+            scores[(i, label)] = 1.;
+        }
+        let spans = decode(text, &words, &scores).unwrap();
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].source(text), "A B");
+        assert_eq!(spans[2].kind, "PLACE");
+    }
+
+    #[test]
+    #[ignore = "requires local checkpoints and a synthetic PyTorch fixture"]
+    fn compare_logits() {
+        let _run = crate::MODEL_TEST
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        #[derive(serde::Deserialize)]
+        struct Example {
+            text: String,
+            logits: Vec<Vec<f32>>,
+            ids: Vec<u32>,
+            columns: Vec<usize>,
+            spans: Vec<(usize, usize, String)>,
+        }
+        let read = |name| std::env::var_os(name).expect("missing fixture path");
+        let model = Tagger::load(
+            Path::new(&read("ANONYMINI_BASE")),
+            Path::new(&read("ANONYMINI_ADAPTER")),
+            crate::ADAPTER_SHA256,
+        )
+        .unwrap();
+        let examples: Vec<Example> =
+            serde_json::from_slice(&std::fs::read(read("ANONYMINI_TEST_LOGITS")).unwrap()).unwrap();
+        assert!(examples.len() >= 207);
+        for limit in [1, crate::MAX_TURNS] {
+            let mut worst: f32 = 0.;
+            let mut total = 0;
+            let mut calls = 0;
+            let mut remaining = examples.as_slice();
+            let mut inputs = examples.iter().map(|c| model.encode(&c.text)).peekable();
+            while !remaining.is_empty() {
+                let batch = Tagger::pack(&mut inputs, limit).unwrap();
+                calls += 1;
+                let outputs = model.forward(&batch).unwrap();
+                assert_eq!(batch.len(), outputs.len());
+                let (cases, next) = remaining.split_at(batch.len());
+                remaining = next;
+                for ((case, input), actual) in cases.iter().zip(batch).zip(outputs) {
+                    let actual = actual.unwrap();
+                    assert_eq!(case.ids, input.ids);
+                    let words = input.words;
+                    assert_eq!(
+                        case.columns,
+                        words.iter().map(|w| w.column).collect::<Vec<_>>()
+                    );
+                    let spans = decode(&case.text, &words, &actual).unwrap();
+                    let tuples = spans
+                        .iter()
+                        .map(|s| (s.start, s.end, s.kind.to_owned()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(case.spans, tuples);
+                    assert_eq!(case.logits.len(), actual.nrows());
+                    for (expected, row) in case.logits.iter().zip(actual.rows()) {
+                        assert_eq!(expected.len(), row.len());
+                        let best = |r: &[f32]| {
+                            (0..r.len())
+                                .reduce(|a, b| if r[a] < r[b] { b } else { a })
+                                .unwrap()
+                        };
+                        assert_eq!(best(expected), best(row.as_slice().unwrap()));
+                        for (a, b) in expected.iter().zip(row) {
+                            worst = worst.max((a - b).abs());
+                            total += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(calls == examples.len(), limit == 1);
+            eprintln!("{calls} encoder calls, {total} logits, maximum absolute error {worst}");
+            assert!(worst < 0.005);
+        }
+    }
+}
