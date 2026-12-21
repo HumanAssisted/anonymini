@@ -123,7 +123,7 @@ def export():
         ),
         (
             references,
-            "_SV_PRE_MODIFIER _MODIFIER _SECOND_GENDER _ELLIPSIS _REF _OWNER _QUOTED _AFTER _CONNECTOR _PRECEDING_OWNER _FEATURE_CUE _CLAUSE",
+            "_QUALIFIER _SV_PRE_MODIFIER _MODIFIER _SECOND_GENDER _ELLIPSIS _REF _OWNER _QUOTED _AFTER _CONNECTOR _PRECEDING_OWNER _FEATURE_CUE _CLAUSE",
         ),
         (
             pipeline,
@@ -165,7 +165,7 @@ def export():
     regex["MINOR_SHORT"] = rf"(?i),\s*{rules.LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]"
     regex["ORNAMENT"] = rf"\b(?:{descriptions._MATERIAL}) +(?:{descriptions._ANIMAL})$"
     regex["CURRENCY"] = _pattern(re.compile(amounts.CURRENCY, re.I))
-    localized["COLOR"] = {lang: rf"\b(?:{colors})\b" for lang, colors in references._COLORS.items()}
+    localized["COLOR"] = {lang: regex.pattern for lang, regex in references._COLOR_WORD.items()}
     localized["BRAND_TAIL"] = {
         lang: rf" +(?:(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)"
         for lang, colors in references._COLORS.items()

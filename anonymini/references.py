@@ -28,6 +28,10 @@ _COLORS = {
     "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|orangea|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
     "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada",
 }
+# Hyphenated product names such as Blue-Max supply no evidence of colour.
+_COLOR_WORD = {
+    lang: re.compile(rf"(?<![\w-])(?:{colors})(?![\w-])") for lang, colors in _COLORS.items()
+}
 # Only treat a lone colour as a reference at a phrase boundary. A following
 # noun may describe another item ("den gröna lampan", "la roja camisa").
 _ELLIPSIS = {
@@ -146,6 +150,16 @@ def _modifier(match, text, lang):
     )
 
 
+# A predicted noun immediately before an identifying modifier is a possible
+# incomplete description. Let the renderer check it before it can be returned.
+_QUALIFIER = re.compile(
+    r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|painted|decorated|"
+    r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
+    r"con|del?|que|hech[ao]s?|pintad[ao]|bordad[ao]|grabad[ao])\b",
+    re.I,
+)
+
+
 # An object mention is a relation to an earlier anchor, not a new anchor just
 # because the tagger marks only the noun. Only ignore a prediction wholly
 # inside an ordinary common phrase. Revisit it using the full conversation.
@@ -156,9 +170,7 @@ def ordinary_reference(text, prediction, language):
         if match.start() <= prediction.start and prediction.end <= match.end():
             if re.search(r"[A-ZÀ-ÖØ-Þ]", match[0][1:]):
                 return False
-            if re.match(
-                r" +(?:with|made|bearing|med|av|con|del?|que)\b", text[match.end() :], re.I
-            ):
+            if _QUALIFIER.match(text, match.end()):
                 return False
             return True
     return False
@@ -190,10 +202,10 @@ def spans_joined_by_relation(text, seeds, prediction, language):
 def _color(value, lang):
     # Look only in the head phrase, never at the color of a decoration.
     head = re.split(r"\b(?:with|med|con|que|bearing)\b", value, maxsplit=1)[0]
-    m = re.search(rf"\b({_COLORS[lang]})\b", head)
+    m = _COLOR_WORD[lang].search(head)
     if not m:
         return ""
-    color = m[1].replace("grey", "gray")
+    color = m[0].replace("grey", "gray")
     if lang == "sv" and color not in {"lila", "rosa"}:
         color = color.removesuffix("a")
     return color
@@ -400,7 +412,7 @@ def object_links(view, groups):
             if kind not in NOUNS and not (ellipsis or brand):
                 continue
             short = bool(brand or _REF[lang].fullmatch(value))
-            color = _color(value, lang)
+            color = "" if brand else _color(value, lang)
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)

@@ -31,6 +31,7 @@ class IdentityTests(unittest.TestCase):
         self.assertGreaterEqual(len(cases), 15)
         for i, case in enumerate(cases):
             with self.subTest(i=i):
+                self.assertIn(set(case), ({"input", "output"}, {"input", "reject"}))
                 view = parse(case["input"])
                 if "reject" in case:
                     with self.assertRaisesRegex(Reject, f"^{case['reject']}$"):
@@ -61,6 +62,41 @@ class IdentityTests(unittest.TestCase):
         place = Span(text.index("Madrid"), len(text), "PLACE")
         pred = Span(0, text.index(" Madrid"), "DETAIL")
         self.assertEqual(combine(text, [place], [pred]), [core, place])
+
+    def test_recognition_after_preserving_a_comma_or_preposition(self):
+        class Head:
+            def __init__(self, end):
+                self.end = end
+
+            def detect(self, text):
+                return [Span(0, self.end, "DETAIL")]
+
+        for language, prediction, tail, expected in (
+            ("en", "the table, with a broken leg", "", "[TABLE_1], with a broken leg"),
+            ("en", "the table", ", with a broken leg", "[TABLE_1], with a broken leg"),
+            ("en", "the table", ", with a brass owl", None),
+            ("en", "the table", ",with a brass owl", None),
+            ("es", "la mesa", ", grabada con una fecha", None),
+            ("en", "the table", " of blue resin", None),
+            ("en", "the table, in", " Madrid", "[TABLE_1], in a city"),
+            ("es", "la mesa, de", " Madrid", "[TABLE_1], de una ciudad"),
+            ("es", "la mesa de", " Madrid", "[TABLE_1] de una ciudad"),
+            ("es", "la mesa, de", " Södermalm", "[TABLE_1], de un barrio urbano"),
+            ("es", "la mesa", ", de una ciudad con siete campanas", None),
+            ("es", "la mesa", ", hecha de ámbar verde", None),
+            ("es", "la mesa", ", de ámbar verde", None),
+            ("es", "la mesa", " hecha de Madrid", None),
+        ):
+            with self.subTest(text=prediction + tail):
+                detector = Head(len(prediction))
+                if expected is None:
+                    with self.assertRaisesRegex(Reject, "^recognition$"):
+                        render(prediction + tail, language=language, detector=detector)
+                else:
+                    self.assertEqual(
+                        render(prediction + tail, language=language, detector=detector),
+                        [expected],
+                    )
 
     def test_polish_as_an_imperative_inside_a_paragraph(self):
         class Guess:

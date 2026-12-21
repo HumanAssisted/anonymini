@@ -311,6 +311,9 @@ class ContextTests(unittest.TestCase):
         for text, other in (
             ("meet Fallon-River", -3),
             ("we paid Fallon SA yesterday", -3),
+            ("we paid Fallon AB2 yesterday", -3),
+            ("we paid Fallon GmbH yesterday", -3),
+            ("we paid Fallon McDonald yesterday", -3),
             ("we need UK Fallon", -3),
             ("ask O'Fallon", -3),
             ("to Fallon", 1.6),

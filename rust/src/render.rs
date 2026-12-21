@@ -328,6 +328,7 @@ impl<'a> Renderer<'a> {
         let mut offset = 0;
         let mut leftover = false;
         let mut unsupported = false;
+        let mut destinations = HashSet::new();
         for &s in spans {
             let raw = s.source(text);
             if s.kind == "DETAIL" && p.regex["DANGLING"].has(raw)? {
@@ -358,6 +359,9 @@ impl<'a> Renderer<'a> {
                 self.replace(kind, raw)?
             };
             unsupported |= replacement.starts_with("[DETAIL_");
+            if s.kind == "PLACE" && self.lang == "es" {
+                destinations.insert(result.len());
+            }
             result.push_str(&replacement);
             offset = s.end;
         }
@@ -375,8 +379,13 @@ impl<'a> Renderer<'a> {
                 return Err("recognition");
             }
         }
-        if p.regex["PARTIAL_DESCRIPTION"].has(&result)? {
-            return Err("recognition");
+        // Only allow a Spanish origin followed by a generated place.
+        // The same words copied from an input are still a partial description.
+        for c in p.regex["PARTIAL_DESCRIPTION"].groups(&result)? {
+            if c.name("origin").is_none() || !destinations.contains(&field(&c, "initial")?.start())
+            {
+                return Err("recognition");
+            }
         }
         for cue in p.regex["STORY_CUE"].all(&result)? {
             if !p.regex["STORY_REPLACED"].begins(&result[cue.end()..])? {
@@ -521,6 +530,86 @@ mod tests {
         }
         assert_eq!(total, 6480);
         assert_eq!(mismatches, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn recognition_after_preserving_a_comma_or_preposition() -> Checked<()> {
+        let p = policy()?;
+        for (lang, prediction, tail, expected) in [
+            (
+                "en",
+                "the table, with a broken leg",
+                "",
+                Ok("[TABLE_1], with a broken leg"),
+            ),
+            (
+                "en",
+                "the table",
+                ", with a broken leg",
+                Ok("[TABLE_1], with a broken leg"),
+            ),
+            ("en", "the table", ", with a brass owl", Err("recognition")),
+            ("en", "the table", ",with a brass owl", Err("recognition")),
+            (
+                "es",
+                "la mesa",
+                ", grabada con una fecha",
+                Err("recognition"),
+            ),
+            ("en", "the table", " of blue resin", Err("recognition")),
+            ("en", "the table, in", " Madrid", Ok("[TABLE_1], in a city")),
+            (
+                "es",
+                "la mesa, de",
+                " Madrid",
+                Ok("[TABLE_1], de una ciudad"),
+            ),
+            ("es", "la mesa de", " Madrid", Ok("[TABLE_1] de una ciudad")),
+            (
+                "es",
+                "la mesa, de",
+                " Södermalm",
+                Ok("[TABLE_1], de un barrio urbano"),
+            ),
+            (
+                "es",
+                "la mesa",
+                ", de una ciudad con siete campanas",
+                Err("recognition"),
+            ),
+            (
+                "es",
+                "la mesa",
+                ", hecha de ámbar verde",
+                Err("recognition"),
+            ),
+            ("es", "la mesa", ", de ámbar verde", Err("recognition")),
+            ("es", "la mesa", " hecha de Madrid", Err("recognition")),
+        ] {
+            let view = View {
+                language: lang.into(),
+                view: "private".into(),
+                turns: vec![crate::Turn {
+                    speaker: "A".into(),
+                    text: format!("{prediction}{tail}"),
+                }],
+            };
+            view.validate()?;
+            screen_view(p, &view)?;
+            let mut groups = detect(p, &view, |_| {
+                Ok(vec![Span::new(0, prediction.len(), "DETAIL")])
+            })?;
+            let result = render(p, &view, &mut groups);
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|turns| turns[0].text.as_str())
+                    .map_err(|&why| why),
+                expected,
+                "{prediction}{tail}",
+            );
+        }
         Ok(())
     }
 

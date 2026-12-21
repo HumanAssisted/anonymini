@@ -14,5 +14,9 @@
   {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Dejé mi maleta Roja-Pro."},{"speaker":"B","text":"La Roja-Pro está aquí."}]},"output":["Dejé mi [SUITCASE_1].","[SUITCASE_1] está aquí."]},
   {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Dejé mi maleta roja con un búho en el asa."},{"speaker":"B","text":"La roja Y blanca mesa sigue allí."}]},"reject":"ambiguous"},
   {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min gröna resväska med ett silverlöv på locket försvann."},{"speaker":"B","text":"Jag gillar den gröna OCH blåa vasen."}]},"reject":"ambiguous"},
-  {"input":{"language":"en","view":"shared","turns":[{"speaker":"A","text":"All agreed. Polish the table."}]},"output":["All agreed. Polish the table."]}
+  {"input":{"language":"en","view":"shared","turns":[{"speaker":"A","text":"All agreed. Polish the table."}]},"output":["All agreed. Polish the table."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Dejé mi maleta Roja-Pro."},{"speaker":"B","text":"La roja está aquí."}]},"reject":"ambiguous"},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I bought my red Blue-Max suitcase."},{"speaker":"B","text":"The Blue-Max is here."}]},"output":["I bought my [SUITCASE_1].","[SUITCASE_1] is here."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I bought my red Blue-Max suitcase."},{"speaker":"B","text":"The red one is here."}]},"output":["I bought my [SUITCASE_1].","[SUITCASE_1] is here."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I bought my Max-Blue suitcase."},{"speaker":"B","text":"The blue one is here."}]},"reject":"ambiguous"}
 ]

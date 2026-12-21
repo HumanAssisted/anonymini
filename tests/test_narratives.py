@@ -6,10 +6,10 @@ import unittest
 from collections import Counter
 from unittest.mock import patch
 
-from anonymini.pipeline import draft
 from anonymini.schema import Span, clean
 from evaluation import narratives as suite
 from evaluation.contextual import counts
+from evaluation.decoding import observed
 
 
 class NarrativeTests(unittest.TestCase):
@@ -64,8 +64,11 @@ class NarrativeTests(unittest.TestCase):
                             case["marks"][0], row["mentions"], strict=True
                         )
                     ]
-                    output = draft(view, Gold(view.turns[0].text, spans))
-                    self.assertEqual([turn["text"] for turn in output["turns"]], target)
+                    audit = Counter()
+                    result = observed(view, Gold(view.turns[0].text, spans), case["marks"], audit)
+                    self.assertEqual(result, (target, None))
+                    self.assertEqual(audit["covered_marks"], len(spans))
+                    self.assertEqual(audit["uncovered_characters"], 0)
 
     def test_text_is_disjoint_from_training_and_validation(self):
         from research.corpus import paragraphs
@@ -75,8 +78,8 @@ class NarrativeTests(unittest.TestCase):
         def key(text):
             return tuple(re.findall(r"\w+", clean(text)))
 
-        def phrases(words):
-            return (words[i : i + 10] for i in range(len(words) - 9))
+        def phrases(words, width):
+            return (words[i : i + width] for i in range(len(words) - width + 1))
 
         passages = {
             key(sample[0].turns[0].text)
@@ -84,7 +87,10 @@ class NarrativeTests(unittest.TestCase):
             for sample in (short, long)
         }
         self.assertEqual(len(passages), 144)
-        substrings = {p for words in passages for p in phrases(words)}
+        substrings = {p for words in passages for p in phrases(words, 10)}
+        # Also catch complete short cores embedded inside training sentences.
+        shorter = {p for p in passages if len(p) < 10}
+        sizes = {len(p) for p in shorter}
 
         def training():
             for split in ("train", "validation"):
@@ -96,7 +102,9 @@ class NarrativeTests(unittest.TestCase):
         for text in training():
             words = key(text)
             self.assertNotIn(words, passages)
-            self.assertTrue(substrings.isdisjoint(phrases(words)))
+            self.assertTrue(substrings.isdisjoint(phrases(words, 10)))
+            for width in sizes:
+                self.assertTrue(shorter.isdisjoint(phrases(words, width)))
 
     def test_changed_reference_and_bad_offsets_fail(self):
         row = json.loads(suite.PATH.read_text().splitlines()[8])

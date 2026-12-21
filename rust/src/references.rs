@@ -48,8 +48,7 @@ pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) ->
         if m.start() <= s.start && s.end <= m.end() {
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
             if rx!(r"[A-ZÀ-ÖØ-Þ]").has(&after_initial)?
-                || rx!(r"(?i) +(?:with|made|bearing|med|av|con|del?|que)\b")
-                    .begins(&text[m.end()..])?
+                || p.regex["QUALIFIER"].begins(&text[m.end()..])?
             {
                 return Ok(false);
             }
@@ -364,7 +363,11 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 continue;
             }
             let short = brand.is_some() || common;
-            let tint = color(p, &value, lang)?;
+            let tint = if brand.is_some() {
+                String::new()
+            } else {
+                color(p, &value, lang)?
+            };
             if annotated
                 && p.local("BRANDED", lang)?.full(raw)?
                 && p.local("BRAND_TAIL", lang)?.begins(&text[s.end..])?

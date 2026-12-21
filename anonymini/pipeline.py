@@ -73,13 +73,14 @@ STORY_REPLACED = re.compile(
 # Abstain instead of guessing how far to extend the detected description.
 PARTIAL_DESCRIPTION = re.compile(
     rf"\[{DETAIL_LABEL}\](?:\s+|,\s*)"
-    r"(?:(?:made\s+)?of|(?:gjor(?:da?|t)\s+)?av|(?:hech[ao]s?\s+)?del?)\s+[^\W\d_]",
+    r"(?:(?:made\s+)?of|(?:gjor(?:da?|t)\s+)?av|hech[ao]s?\s+del?|(?P<origin>del?))"
+    r"\s+(?P<initial>[^\W\d_])",
     re.I,
 )
 # A tag ending at the noun can leave the most recognizable words exposed.
 # Preserve narrow ordinary continuations, including explicitly described damage.
 ATTACHED_DETAIL = re.compile(
-    rf"\[{DETAIL_LABEL}\](?P<tail>(?: +|, +)"
+    rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
     r"(?:(?:with|med|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
     r"(?:bearing|inlaid|engraved|embroidered|embroidered with|painted|decorated|"
     r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]|bordad[ao]|grabad[ao]) +)[^\W\d_])",
@@ -747,6 +748,10 @@ class Renderer:
         parts = []
         replacements = []
         copied = []
+        # A generated place after Spanish "de" expresses origin. Never exempt
+        # a matching phrase copied from the input or a composition cue.
+        destinations = set()
+        shift = 0
         offset = 0
         for s in checked(text, spans):
             if s.kind == "DETAIL" and _DANGLING.search(s.source(text)):
@@ -766,6 +771,9 @@ class Renderer:
                 replacement = self.replace(kind, s.source(text))
             elif protected(s.source(text), s.kind):
                 raise Reject("meaning")
+            if s.kind == "PLACE" and LANGUAGES[self.index] == "es":
+                destinations.add(s.start + shift)
+            shift += len(replacement) - (s.end - s.start)
             replacements.append(replacement)
             parts.extend((copied[-1], replacement))
             offset = s.end
@@ -776,7 +784,10 @@ class Renderer:
         result = "".join(parts)
         if (
             unfinished_object(result)
-            or PARTIAL_DESCRIPTION.search(result)
+            or any(
+                not m["origin"] or m.start("initial") not in destinations
+                for m in PARTIAL_DESCRIPTION.finditer(result)
+            )
             or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))
         ):
             raise Reject("recognition")
