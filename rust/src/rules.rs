@@ -321,12 +321,12 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 return Err("ambiguous");
             }
             if found.iter().any(|s| {
-                s.overlaps(candidate)
+                s.overlaps(&candidate)
                     && (s.kind != "PLACE" || s.start < candidate.start || s.end > candidate.end)
             }) {
                 return Err("ambiguous");
             }
-            found.retain(|s| !s.overlaps(candidate));
+            found.retain(|s| !s.overlaps(&candidate));
             found.push(candidate);
         }
     }

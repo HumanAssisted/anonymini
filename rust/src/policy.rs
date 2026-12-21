@@ -304,7 +304,16 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 61);
+        assert_eq!(p.seeds.len(), 71);
+        assert_eq!(
+            p.seeds
+                .iter()
+                .filter(|(kind, _, _)| KINDS[*kind] == "PLACE")
+                .count(),
+            10
+        );
+        assert!(p.regex["SV_GENITIVE"].has("Stockholms hamn")?);
+        assert!(!p.regex["SV_GENITIVE"].has("Anna Lunds bil")?);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));
