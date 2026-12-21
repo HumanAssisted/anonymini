@@ -353,7 +353,7 @@ def can_relabel(text, seed, proposal):
 _FACT_PREFIX = re.compile(r"(?:on|in|for|of|at|i|på|under|vid|en|de|por|durante) +", re.I)
 
 
-def combine(text, seeds, predictions):
+def combine(text, seeds, predictions, *, language=None):
     """A neural guess can add coverage, never cancel an existing detector."""
     merged = list(checked(text, seeds))
     for raw in checked(text, predictions):
@@ -372,7 +372,13 @@ def combine(text, seeds, predictions):
             and _FACT_PREFIX.fullmatch(text[pred.start : overlaps[0].start])
         ):
             continue
-        if protected(pred.source(text), pred.kind):
+        # The renderer verifies that any Swedish reflexive prefix is
+        # actually preserved. Screen the rest before combining proposals.
+        part = pred.source(text)
+        word, space, rest = part.partition(" ")
+        if language == "sv" and pred.kind == "DETAIL" and space and clean(word) == "sin":
+            part = rest
+        if protected(part, pred.kind):
             raise Reject("meaning")
         # A neural tag alone cannot establish a sensitive demographic attribute.
         if pred.kind == "ETHNICITY" and not any(s.kind == "ETHNICITY" for s in overlaps):
@@ -997,7 +1003,7 @@ def detect(view, detector):
                     and re.search(r"\b(?:som|vi|de|jag|han|hon) +$", clean(text[: s.start]))
                 )
             ]
-        spans = combine(text, seeds, extra)
+        spans = combine(text, seeds, extra, language=view.language)
         for seed in seeds:
             if seed.kind != "PERSON":
                 continue

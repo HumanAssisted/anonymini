@@ -190,7 +190,13 @@ fn relabel(p: &Policy, text: &str, seed: Span, pred: Span) -> Checked<bool> {
     }
 }
 
-fn combine(p: &Policy, text: &str, seeds: &[Span], predictions: &[Span]) -> Checked<Vec<Span>> {
+fn combine(
+    p: &Policy,
+    lang: &str,
+    text: &str,
+    seeds: &[Span],
+    predictions: &[Span],
+) -> Checked<Vec<Span>> {
     checked(text, seeds)?;
     checked(text, predictions)?;
     let mut merged = seeds.to_vec();
@@ -216,7 +222,17 @@ fn combine(p: &Policy, text: &str, seeds: &[Span], predictions: &[Span]) -> Chec
         {
             continue;
         }
-        if protected(p, pred.source(text), pred.kind)? {
+        // The renderer checks again against the actual linked replacement.
+        let source = pred.source(text);
+        let part = match source.split_once(' ') {
+            Some((word, rest))
+                if lang == "sv" && pred.kind == "DETAIL" && word.eq_ignore_ascii_case("sin") =>
+            {
+                rest
+            }
+            _ => source,
+        };
+        if protected(p, part, pred.kind)? {
             return Err("meaning");
         }
         if pred.kind == "ETHNICITY" && !hits.iter().any(|s| s.kind == "ETHNICITY") {
@@ -522,7 +538,7 @@ pub(crate) fn detect(
             }
             extra.push(s);
         }
-        let spans = combine(p, text, &seeds, &extra)?;
+        let spans = combine(p, lang, text, &seeds, &extra)?;
         for seed in seeds.iter().filter(|s| s.kind == "PERSON") {
             let cover = spans
                 .iter()
@@ -668,11 +684,11 @@ mod tests {
         }
         for text in ["if £567", "not £567", "to offer £567", "no £567"] {
             let seed = Span::new(text.len() - "£567".len(), text.len(), "MONEY");
-            assert!(combine(p, text, &[seed], &[Span::new(0, text.len(), "MONEY")]).is_err());
+            assert!(combine(p, "en", text, &[seed], &[Span::new(0, text.len(), "MONEY")]).is_err());
         }
         for (text, offset, kind) in [("of £567.", 3, "MONEY"), ("At 32,", 3, "AGE")] {
             let seed = Span::new(offset, text.len() - 1, kind);
-            assert!(combine(p, text, &[seed], &[Span::new(0, text.len(), kind)])? == [seed]);
+            assert!(combine(p, "en", text, &[seed], &[Span::new(0, text.len(), kind)])? == [seed]);
         }
         for (text, offset, kind) in [
             ("on May 12", 3, "DATE"),
@@ -680,7 +696,7 @@ mod tests {
             ("i tre dagar", 2, "DURATION"),
         ] {
             let seed = Span::new(offset, text.len(), kind);
-            assert!(combine(p, text, &[seed], &[Span::new(0, text.len(), kind)])? == [seed]);
+            assert!(combine(p, "en", text, &[seed], &[Span::new(0, text.len(), kind)])? == [seed]);
         }
         Ok(())
     }
@@ -718,7 +734,7 @@ mod tests {
         let text = "I am Basque. I want an apology, not a payment.";
         let seed = Span::new(5, 11, "ETHNICITY");
         let extra = Span::new(5, 12, "ETHNICITY");
-        let result = combine(p, text, &[seed], &[extra])?;
+        let result = combine(p, "en", text, &[seed], &[extra])?;
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].source(text), "Basque");
         for (value, kind, wanted) in [
@@ -738,16 +754,41 @@ mod tests {
     }
 
     #[test]
+    fn swedish_reflexive_guard_keeps_every_other_meaning_cue() -> Checked<()> {
+        let p = policy()?;
+        for (lang, text, allowed) in [
+            ("sv", "sin Cetrino resväska", true),
+            ("es", "sin Cetrino resväska", false),
+            ("sv", "sin jacka men vägrade", false),
+            ("sv", "sin jacka sin väska", false),
+        ] {
+            let result = combine(p, lang, text, &[], &[Span::new(0, text.len(), "DETAIL")]);
+            if allowed {
+                assert_eq!(result?.len(), 1);
+            } else {
+                assert!(matches!(result, Err("meaning")));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn proposals_cannot_erase_negation_or_fuse_actors() -> Checked<()> {
         let p = policy()?;
         let text = "I did not agree";
         assert!(matches!(
-            combine(p, text, &[], &[Span::new(2, text.len(), "DETAIL")]),
+            combine(p, "en", text, &[], &[Span::new(2, text.len(), "DETAIL")]),
             Err("meaning")
         ));
         let people = [Span::new(0, 4, "PERSON"), Span::new(9, 13, "PERSON")];
         assert!(matches!(
-            combine(p, "Mira and Nell", &people, &[Span::new(0, 13, "PERSON")]),
+            combine(
+                p,
+                "en",
+                "Mira and Nell",
+                &people,
+                &[Span::new(0, 13, "PERSON")]
+            ),
             Err("conflict")
         ));
         Ok(())
@@ -776,17 +817,17 @@ mod tests {
                 Span::new(a.len() + link.len(), text.len(), right),
             ];
             assert!(matches!(
-                combine(p, &text, &seeds, &[Span::new(0, text.len(), right)]),
+                combine(p, "en", &text, &seeds, &[Span::new(0, text.len(), right)]),
                 Err("conflict")
             ));
         }
         let text = "the table, with a broken leg";
         let core = Span::new(0, "the table".len(), "DETAIL");
-        assert!(combine(p, text, &[], &[Span::new(0, text.len(), "DETAIL")])? == [core]);
+        assert!(combine(p, "en", text, &[], &[Span::new(0, text.len(), "DETAIL")])? == [core]);
         let text = "the table, in Madrid";
         let place = Span::new("the table, in ".len(), text.len(), "PLACE");
         let pred = Span::new(0, "the table, in".len(), "DETAIL");
-        assert!(combine(p, text, &[place], &[pred])? == [core, place]);
+        assert!(combine(p, "en", text, &[place], &[pred])? == [core, place]);
         for before in ["", "All agreed. "] {
             let s = Span::new(before.len(), before.len() + 6, "ETHNICITY");
             assert!(grammatical_use(
@@ -816,7 +857,7 @@ mod tests {
         let p = policy()?;
         let text = "Mira@example.invalid";
         let seeds = [Span::new(0, text.len(), "CONTACT")];
-        let merged = combine(p, text, &seeds, &[Span::new(0, 4, "PERSON")])?;
+        let merged = combine(p, "en", text, &seeds, &[Span::new(0, 4, "PERSON")])?;
         assert!(merged == seeds);
         Ok(())
     }

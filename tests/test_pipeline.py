@@ -64,6 +64,23 @@ class IdentityTests(unittest.TestCase):
         pred = Span(0, text.index(" Madrid"), "DETAIL")
         self.assertEqual(combine(text, [place], [pred]), [core, place])
 
+    def test_swedish_reflexive_in_full_prediction_preserves_only_the_owner(self):
+        class Full:
+            def detect(self, text):
+                return [Span(text.index("sin "), text.index("."), "DETAIL")]
+
+        self.assertEqual(
+            render("Han lämnade sin Cetrino resväska.", language="sv", detector=Full()),
+            ["Han lämnade sin [SUITCASE_1]."],
+        )
+        for lang, t in (
+            ("es", "Lo hizo sin su mochila."),
+            ("sv", "Han lämnade sin jacka men vägrade."),
+            ("sv", "Han lämnade sin jacka sin väska."),
+        ):
+            with self.assertRaisesRegex(Reject, "meaning"):
+                render(t, language=lang, detector=Full())
+
     def test_recognition_after_preserving_a_comma_or_preposition(self):
         class Head:
             def __init__(self, end):
