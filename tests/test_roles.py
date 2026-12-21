@@ -1,0 +1,102 @@
+"""Synthetic role checks, grouped receipt replay and isolation tests."""
+
+import json
+import tempfile
+import unittest
+from collections import Counter
+from copy import deepcopy
+from pathlib import Path
+
+from anonymini.schema import Reject
+from evaluation import role_overlap
+from research import corpus, edge, privacy, roles, supplement
+
+
+class TestRoles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.split = roles.reviewed()
+
+    def test_exact_surface_takes_distinct_roles(self):
+        for name, expected in roles.SPLITS.items():
+            rows = self.split[name]
+            self.assertEqual(len(rows), expected)
+            for group in roles.siblings(rows):
+                self.assertEqual(len({roles.focus(r) for r in group}), 1)
+                self.assertEqual(len({r["text"] for r in group}), len(group))
+                self.assertEqual([r["role"] for r in group], list(roles.KINDS[group[0]["topic"]]))
+                for r in group:
+                    if r["role"] == "KEEP":
+                        self.assertEqual(r["spans"], [])
+                        self.assertEqual(r["focus"]["expected"], roles.focus(r))
+                    else:
+                        self.assertEqual(
+                            r["spans"],
+                            [
+                                {
+                                    "kind": r["role"],
+                                    "start": r["focus"]["start"],
+                                    "end": r["focus"]["end"],
+                                }
+                            ],
+                        )
+            for lang in ("en", "sv", "es"):
+                g = [r for r in rows if r["language"] == lang]
+                title = {roles.focus(r).lower() for r in g if r["topic"] == "surface"}
+                self.assertEqual(title, {roles.focus(r) for r in g if r["topic"] == "parcel"})
+                self.assertEqual(len(title), 16 if name == "train" else 4)
+                by_age = Counter(r["focus"]["expected"] for r in g if r["role"] == "AGE")
+                self.assertEqual(set(by_age), {f"[AGE_{a}]" for a in roles.AGE_BANDS})
+                self.assertEqual(len(set(by_age.values())), 1)
+
+    def test_all_frames_separate_from_prior_inputs(self):
+        a = list(corpus.paragraphs("train")) + [x for x, _ in supplement.proposals()]
+        b = list(corpus.paragraphs("validation"))
+        for line in edge.DATA.read_text(encoding="utf-8").splitlines():
+            a.extend(r for r, _ in edge.pair(json.loads(line)))
+        for row, _ in privacy.proposals():
+            (a if row["split"] == "train" else b).append(row)
+        info = role_overlap.audit(self.split, a, b)
+        self.assertEqual(info["prior"], 16425)
+        for k, n in roles.SPLITS.items():
+            self.assertEqual(info[k]["paragraphs"], n)
+            self.assertEqual(info["public"][k]["four_word_fragments_shared"], 0)
+        with self.assertRaises(ValueError):
+            role_overlap.audit(self.split, a[:-1], b)
+
+    def test_canonical_multiword_leaks(self):
+        r = {"text": "Someone wrote tréinta y dos.", "focus": {"start": 14, "end": 27}}
+        self.assertEqual(roles.focus(r), "tréinta y dos")
+        for bad in ("Treinta-y-dos!", "She wrote treinta y dos."):
+            with self.assertRaisesRegex(ValueError, "role focus|role context"):
+                role_overlap.separate([r], [bad])
+        with self.assertRaisesRegex(ValueError, "role context"):
+            role_overlap.separate([r], ["Someone, wrote TREINTA y something"])
+
+    def test_broken_group_or_focus(self):
+        batch = next(g for g in roles.siblings(self.split["train"]) if len(g) == 3)
+        altered = deepcopy(batch)
+        altered[1]["focus"]["end"] -= 1
+        for bad in (batch[:-1], list(reversed(batch)), altered):
+            with self.assertRaisesRegex(Reject, "role_siblings"):
+                list(roles.siblings(bad))
+
+    def test_no_unreviewed_substitutions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bad.jsonl"
+            path.write_bytes(roles.LEDGER.read_bytes() + b"\n")
+            with self.assertRaisesRegex(Reject, "review_digest"):
+                roles.reviewed(path)
+            data = roles.DATA.read_text(encoding="utf-8")
+            self.assertIn("was my age back", data)
+            path.write_text(
+                data.replace("was my age back", "was my own age back", 1), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(Reject, "role_review"):
+                roles.reviewed(data=path)
+            first, *others = data.splitlines()
+            v = json.loads(first)
+            v["frames"][0][1] = v["frames"][0][1].replace("@", "omitted")
+            path.write_text("\n".join([json.dumps(v), *others]), encoding="utf-8")
+            with self.assertRaisesRegex(Reject, "role_frame"):
+                roles.inventory(path)
