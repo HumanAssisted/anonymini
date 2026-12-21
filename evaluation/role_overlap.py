@@ -84,3 +84,33 @@ def audit(split, train, validation):
             for name, rows, other in (("train", a, b), ("validation", b, a))
         },
     }
+
+
+def complete(split, base, validation, items, prior):
+    """Check identities, older contrasts, objects, and newly paired alternatives."""
+    from . import fresh
+
+    train, held = prior["train"], prior["validation"]
+    if (len(base), len(validation), len(items), len(train), len(held)) != (
+        12906,
+        207,
+        192,
+        2880,
+        240,
+    ):
+        raise ValueError("incomplete source split")
+    report = audit(split, [*base, *items, *train], [*validation, *held])
+    original = [*validation, *split["validation"]]
+    privacy.separate(train, held, base=[*base, *items], original_validation=original)
+    privacy.separate(items, held, base=base, original_validation=original)
+    sources = {"objects": items, "prior": train, "prior_validation": held}
+    # Check original data against reserved input wording, never the answers.
+    turns = [t for case in fresh.cases() for t in case.turns]
+    return {
+        **report,
+        "source_sha256": {name: digest(rows) for name, rows in sources.items()},
+        "earlier_public": overlap.evidence(sources),
+        "earlier_reserved": {
+            name: overlap.screen(rows, turns, (), ()) for name, rows in sources.items()
+        },
+    }

@@ -224,7 +224,10 @@ def quantities(rows, model, check):
             "La muestra impresa tiene @ puntos.",
         ),
     }
-    totals = Counter()
+    rows = list(rows)
+    if any(r["split"] != "validation" for r in rows):
+        raise ValueError("cannot evaluate training examples")
+    languages = defaultdict(Counter)
     terms = {
         (r["language"], roles.focus(r))
         for r in rows
@@ -234,6 +237,7 @@ def quantities(rows, model, check):
         raise ValueError("missing quantity controls")
     for lang, value in sorted(terms):
         check()
+        totals = languages[lang]
         for pattern in forms[lang]:
             text = pattern.replace("@", value)
             view = parse(
@@ -251,20 +255,30 @@ def quantities(rows, model, check):
                     spans = Reject(str(exc))
                 else:
                     start = pattern.index("@")
+                    totals["raw_any_flagged"] += int(bool(spans))
+                    for kind in {s.kind for s in spans}:
+                        totals["raw_flagged_" + kind] += 1
                     totals["raw_number_flagged"] += int(
                         any(s.start < start + len(value) and start < s.end for s in spans)
                     )
                 detector = Replay({"turns": [text]}, [spans])
             try:
-                result, _, _ = _trace_draft(view, detector)
+                result, _ = _trace_draft(view, detector)
                 totals["returned"] += 1
-                totals["unchanged"] += int(result["turns"][0]["text"] == text)
+                unchanged = result["turns"][0]["text"] == text
+                totals["unchanged"] += int(unchanged)
+                totals["overedited"] += int(not unchanged)
             except Reject as exc:
                 if str(exc) not in REASONS:
                     raise
                 totals["refused"] += 1
                 totals["refused_" + str(exc)] += 1
-    return totals
+    combined = Counter(cases=0, returned=0, refused=0, overedited=0, unchanged=0)
+    for lang in forms:
+        if languages[lang]["cases"] != 12:
+            raise ValueError("unbalanced quantity controls")
+        combined.update(languages[lang])
+    return {**combined, "languages": dict(languages)}
 
 
 def role_scores(rows, model, check):
@@ -337,6 +351,10 @@ def code(rules):
                     "research/roles.py",
                     "research/role_training.py",
                     "evaluation/role_overlap.py",
+                    "evaluation/overlap.py",
+                    "research/edge.py",
+                    "research/edge-contrasts.jsonl",
+                    "research/edge-review.jsonl",
                 )
             ],
         ]
@@ -470,6 +488,7 @@ def run(args):
             python=sys.version.split()[0],
             limits=runtime_limits(),
         )
+        prior = None
         train = val = None
         if model is not None:
             from anonymini.model import runtime
@@ -485,9 +504,16 @@ def run(args):
             edition = roles.lineage()
             split = roles.reviewed()
             if model is not None:
-                privacy.separate(
-                    split["train"], split["validation"], base=train, original_validation=val
+                from research import edge
+
+                from .role_overlap import complete
+
+                prior = privacy.reviewed()
+                check()
+                report["input_audit_sha256"] = digest(
+                    complete(split, train, val, edge.reviewed_rows(), prior)
                 )
+                check()
             report.update(
                 role_edition=edition,
                 roles=role_scores(split["validation"], model, check),
@@ -507,7 +533,7 @@ def run(args):
             report.update(ownership=ownership.compare(model, check))
         if args.suite in {"pairs", "all", "roles"}:
             edition = privacy.lineage()
-            split = privacy.reviewed()
+            split = prior if prior is not None else privacy.reviewed()
             if model is not None:
                 privacy.separate(
                     split["train"], split["validation"], base=train, original_validation=val
@@ -528,6 +554,7 @@ def run(args):
         summary["pairs"] = report["pairs"]["all"]
     if "roles" in report:
         summary["roles"] = report["roles"]["all"]
+        summary["quantities"] = {k: v for k, v in report["quantities"].items() if k != "languages"}
     if "retired" in report:
         summary["retired"] = report["retired"]["counts"]["all"]
     print(json.dumps(summary, sort_keys=True))
@@ -541,6 +568,7 @@ def main():
         "--suite",
         required=True,
         choices=("standard", "pairs", "retired", "all", "roles"),
+        help="all combines standard, pairs and retired. roles adds the meaning groups and ordinary numbers to all.",
         action=_Once,
     )
     parser.add_argument("--output", type=Path, required=True, action=_Once)

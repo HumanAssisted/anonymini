@@ -1,10 +1,15 @@
 """Contrastive roles, replay allocation and separate context metrics."""
 
 import importlib.util
+import re
+import tempfile
 import unittest
+from argparse import Namespace
 from collections import Counter
+from pathlib import Path
 from unittest.mock import Mock
 
+from anonymini.schema import Span
 from evaluation import challengers
 from research import edge, privacy, role_training, roles
 from research.corpus import SEED, annotations, digest
@@ -45,6 +50,38 @@ class RoleMetrics(unittest.TestCase):
         self.assertEqual(clean["raw_number_flagged"], 0)
         self.assertGreater(clean["refused"], 0)
         self.assertEqual(m.detect.call_count, 36)
+        rules = challengers.quantities(rows, None, lambda: None)
+        # A separate age heuristic also abstains on one ordinary quantity.
+        self.assertEqual(
+            (rules["refused"], rules["refused_residual"], rules["refused_age"]), (36, 35, 1)
+        )
+        self.assertEqual(set(rules["languages"]), {"en", "sv", "es"})
+        with self.assertRaisesRegex(ValueError, "training examples"):
+            challengers.quantities([dict(rows[0], split="train"), *rows], None, lambda: None)
+
+        def number(text):
+            m = re.search(r"[0-9]+", text)
+            return [Span(m.start(), m.end(), "ID")]
+
+        m.detect.side_effect = number
+        bad = challengers.quantities(rows, m, lambda: None)
+        self.assertEqual(
+            (bad["raw_number_flagged"], bad["raw_flagged_ID"], bad["returned"], bad["overedited"]),
+            (36, 36, 35, 35),
+        )
+        self.assertEqual((bad["unchanged"], bad["refused"], bad["refused_age"]), (0, 1, 1))
+        for language, group in bad["languages"].items():
+            self.assertEqual(group["overedited"], 11 if language == "es" else 12)
+        m.detect.side_effect = lambda text: (
+            [Span(text.index("pages"), text.index("pages") + 5, "PERSON")]
+            if "pages" in text
+            else []
+        )
+        other = challengers.quantities(rows, m, lambda: None)
+        self.assertEqual(other["raw_any_flagged"], 4)
+        self.assertEqual(other["raw_number_flagged"], 0)
+        self.assertEqual(other["languages"]["en"]["raw_flagged_PERSON"], 4)
+        self.assertEqual(other["refused"], 36)
 
     def test_parent_and_objective_are_bound(self):
         if not importlib.util.find_spec("torch"):
@@ -85,7 +122,13 @@ class RoleTraining(unittest.TestCase):
         import torch
 
         group = [
-            {"group": "term", "role": kind, "labels": [0] * i + [k], "focus_word": i}
+            {
+                "group": "term",
+                "role": kind,
+                "labels": [0] * i + [k],
+                "focus_word": i,
+                "focus_stop": i + 1,
+            }
             for i, (kind, k) in enumerate(zip(("PERSON", "ID", "KEEP"), (2, 1, 0), strict=True))
         ]
         x = torch.zeros(4, 4, 4, requires_grad=True)
@@ -109,6 +152,129 @@ class RoleTraining(unittest.TestCase):
             role_training.context_loss(x, [dict(group[0], group="other"), *batch[1:]])
         self.assertEqual(role_training.context_loss(x, [{}] * 4).item(), 0)
 
+    def test_contrast_covers_all_age_tokens_and_normalizes_by_width(self):
+        import torch
+
+        batch = [
+            {"role": "AGE", "group": "a", "labels": [0, 1, 2, 2], "focus_word": 1, "focus_stop": 4},
+            {"role": "KEEP", "group": "a", "labels": [0, 0, 0], "focus_word": 0, "focus_stop": 3},
+        ]
+        x = torch.zeros(2, 5, 4, requires_grad=True)
+        loss = role_training.context_loss(x, batch)
+        self.assertAlmostEqual(loss.item(), 0.69314718, places=6)
+        loss.backward()
+        for offset in range(3):
+            self.assertLess(x.grad[0, 1 + offset, 1 if not offset else 2].item(), 0)
+            self.assertLess(x.grad[1, offset, 0].item(), 0)
+        self.assertEqual(torch.count_nonzero(x.grad[:, 4]).item(), 0)
+        self.assertEqual(torch.count_nonzero(x.grad[0, 0]).item(), 0)
+        with self.assertRaisesRegex(ValueError, "word count"):
+            role_training.context_loss(x, [batch[0], dict(batch[1], focus_stop=2)])
+        row = next(
+            r
+            for g in roles.proposals()
+            for r, _ in g
+            if r["topic"] == "age" and r["role"] == "KEEP" and r["language"] == "en"
+        )
+        bad = dict(row, focus=dict(row["focus"], end=row["focus"]["end"] - 1))
+        with self.assertRaises(ValueError):
+            role_training.tag(bad)
+
+    def test_role_arms_resume_bit_for_bit_and_record_each_objective(self):
+        import torch
+        from torch import nn
+
+        from anonymini.model import checksum
+        from research.adaptation import continuation
+        from research.resources import MemoryPressure
+
+        class Tiny(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = nn.Linear(1, 8)
+                self.head = nn.Sequential(nn.Dropout(0.2), nn.Linear(8, 3))
+
+            def forward(self, texts):
+                return self.head(self.encoder(torch.ones(len(texts), 2, 1)))
+
+            def adapter(self):
+                return dict(self.named_parameters())
+
+        self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(1)
+        batch = [
+            {
+                "text": "Word here",
+                "labels": [1, 0],
+                "role": "ID",
+                "id": "i",
+                "group": "g",
+                "focus_word": 0,
+                "focus_stop": 1,
+            },
+            {
+                "text": "Word only",
+                "labels": [0, 0],
+                "role": "KEEP",
+                "id": "k",
+                "group": "g",
+                "focus_word": 0,
+                "focus_stop": 1,
+            },
+        ]
+
+        def run(check):
+            torch.manual_seed(42)
+            model = Tiny()
+            report = continuation(
+                model,
+                [batch] * 10,
+                {"i": 1.0, "k": 1.0},
+                plan,
+                check,
+                args,
+                lambda: {"evaluated": True},
+            )
+            return report, model.state_dict()
+
+        for arm, objective in zip(
+            role_training.ARMS, ("bio_row", "bio_token", "bio_token_plus_context"), strict=True
+        ):
+            settings = {"arm": arm, "objective": role_training.objective(arm)}
+            plan = {
+                "seed": 1729,
+                "adapter_lr": 0.001,
+                "head_lr": 0.001,
+                "ordinary_weight": 0.45,
+                "max_grad_norm": 1.0,
+                "schedule": settings,
+            }
+            args = Namespace(on_pressure=None, resume_from=None, resume_sha256=None)
+            original, weights = run(lambda: None)
+            self.assertEqual(original["loss_objective"], objective)
+            self.assertTrue(original["evaluated"])
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "resume.safetensors"
+                args.on_pressure = path
+                checks = 0
+
+                def pause():
+                    nonlocal checks
+                    checks += 1
+                    if checks == 3:
+                        raise MemoryPressure("test")
+
+                with self.assertRaises(MemoryPressure):
+                    run(pause)
+                args = Namespace(on_pressure=None, resume_from=path, resume_sha256=checksum(path))
+                resumed, final = run(lambda: None)
+                self.assertEqual(resumed, original)
+                for key in weights:
+                    self.assertTrue(torch.equal(weights[key], final[key]))
+                settings["objective"] = {}
+                with self.assertRaisesRegex(ValueError, "inconsistent role"):
+                    run(lambda: None)
+
     def test_training_budgets_and_order_are_fixed(self):
         from research.review import TRAIN_REVIEW
         from research.train import prepare
@@ -121,6 +287,10 @@ class RoleTraining(unittest.TestCase):
         a, weights, plan = role_training.schedule(base, split["train"], items, prior)
         self.assertEqual(len(a), 1440)
         self.assertEqual(plan["replay"], 8352)
+        self.assertEqual(plan["role_batches"], 1056)
+        for batch in a:
+            widths = {r["focus_stop"] - r["focus_word"] for r in batch if "role" in r}
+            self.assertLessEqual(len(widths), 1)
         self.assertEqual(len(weights), 11520)
         self.assertEqual(Counter(r["language"] for b in a for r in b), expected)
         self.assertTrue(set(weights).isdisjoint(r["id"] for r in split["validation"]))

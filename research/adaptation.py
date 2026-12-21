@@ -336,8 +336,10 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         # reason heads when enabled. Compare systems on common validation metrics.
         result = {
             "mean_batch_loss": round(progress.loss_sum / len(batches), 7),
-            "loss_objective": "bio_plus_context"
+            "loss_objective": "bio_token_plus_context"
             if context_weight
+            else ("bio_row" if by_row else "bio_token")
+            if arm in role_training.ARMS
             else "bio_plus_weighted_reason"
             if reason is not None
             else "bio",

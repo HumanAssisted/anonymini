@@ -10,8 +10,8 @@ from collections import Counter, defaultdict
 
 from anonymini.schema import LANGUAGES, clean
 
-from . import edge, privacy, reasons, roles
-from .corpus import SEED, digest
+from . import edge, privacy, roles
+from .corpus import SEED, annotations, digest
 
 ARMS = ("roles_row", "roles_token", "roles_context")
 PRIOR_TOPICS = ("joint", "repeat", "item", "event", "origin", "job")
@@ -26,6 +26,7 @@ def objective(arm):
     return {
         "normalization": "row" if arm == "roles_row" else "token",
         "context_weight": CONTEXT_WEIGHT if arm == "roles_context" else 0.0,
+        "context_reduction": "mean_over_focus_words" if arm == "roles_context" else None,
     }
 
 
@@ -44,12 +45,21 @@ def prior_groups(rows, rng):
 
 
 def tag(row):
-    from anonymini.model import words
+    from anonymini.model import decode_labels, encode_labels, words
 
-    r = reasons.align(row, authored="reasons" in row)
+    text = row["text"]
+    spans = annotations(row)
+    labels = encode_labels(text, spans)
+    if ("labels" in row and row["labels"] != labels) or decode_labels(text, labels) != spans:
+        raise ValueError("invalid role alignment")
+    r = dict(row, labels=labels)
     if "role" in row:
-        a = row["focus"]["start"]
-        r["focus_word"] = [start for start, _ in words(row["text"])].index(a)
+        offsets = list(words(text))
+        first = [start for start, _ in offsets].index(row["focus"]["start"])
+        stop = [end for _, end in offsets].index(row["focus"]["end"]) + 1
+        if first >= stop:
+            raise ValueError("invalid role focus")
+        r.update(focus_word=first, focus_stop=stop)
     return r
 
 
@@ -105,7 +115,10 @@ def schedule(base, contrasts, items, earlier, *, seed=SEED):
             "replay": sum(map(len, replay_ids)),
             "order_sha256": digest(positions),
             "replay_sha256": digest(replay_ids),
-            "labels_sha256": digest([[r["labels"], r.get("focus_word")] for r in rows]),
+            "labels_sha256": digest(
+                [[r["labels"], r.get("focus_word"), r.get("focus_stop")] for r in rows]
+            ),
+            "role_batches": sum("role" in group[0] for group in groups),
             "words": sum(len(r["labels"]) for r in rows),
             "spans": dict(Counter(s["kind"] for r in rows for s in r["spans"])),
             "padded_words": sum(8 * max(len(r["labels"]) for r in b) for b in batches),
@@ -114,7 +127,7 @@ def schedule(base, contrasts, items, earlier, *, seed=SEED):
 
 
 def inputs(base, validation, arm, check):
-    from evaluation.role_overlap import audit
+    from evaluation.role_overlap import complete
 
     from .train import BATCH
 
@@ -124,7 +137,7 @@ def inputs(base, validation, arm, check):
     check()
     split = roles.reviewed()
     check()
-    screening = audit(split, [*base, *items, *prior["train"]], [*validation, *prior["validation"]])
+    screening = complete(split, base, validation, items, prior)
     check()
     batches, weights, design = schedule(base, split["train"], items, prior["train"])
     if BATCH != design["batch_size"] or SEED != 1729:
@@ -135,11 +148,12 @@ def inputs(base, validation, arm, check):
 
 
 def context_loss(logits, batch):
-    """Transposed cross entropy over sibling contexts at the first focus word.
+    """Contrast sibling contexts at every position of their common phrase.
 
-    E.g. one B-ID class has to prefer the lookup sentence over two other
-    sentences containing the same capitalized word. Regular BIO supervision
-    covers all other words, including every piece of a written age.
+    The B-ID tag must prefer the lookup sentence over the two other
+    sentences containing the same capitalized word. For a written age
+    compare I-AGE with O too. Average across words so that a hyphenated
+    age carries the same total auxiliary weight as a one-word number.
     """
     import torch
     from torch.nn import functional as F
@@ -152,16 +166,27 @@ def context_loss(logits, batch):
     counts = len(group)
     if counts not in (2, 3) or len({row["group"] for _, row in group}) != 1:
         raise ValueError("mixed role group")
-    keys = []
+    lengths = {r["focus_stop"] - r["focus_word"] for _, r in group}
+    if len(lengths) != 1 or min(lengths) <= 0:
+        raise ValueError("role word count")
+    width = next(iter(lengths))
     scores = []
+    keys = []
     for i, r in group:
-        column = r["focus_word"]
-        if not 0 <= column < len(r["labels"]) <= logits.shape[1]:
+        first, end = r["focus_word"], r["focus_stop"]
+        if not 0 <= first < end <= len(r["labels"]) <= logits.shape[1]:
             raise ValueError("role word")
-        keys.append(r["labels"][column])
-        scores.append(logits[i, column])
-    if len(set(keys)) != counts or min(keys) < 0 or max(keys) >= logits.shape[2]:
+        keys.append(r["labels"][first:end])
+        scores.append(logits[i, first:end])
+    columns = list(zip(*keys, strict=True))
+    if any(
+        len(set(tags)) != counts or min(tags) < 0 or max(tags) >= logits.shape[2]
+        for tags in columns
+    ):
         raise ValueError("non-contrasting labels")
-    log_probs = F.log_softmax(torch.stack(scores), dim=1)
-    matrix = log_probs[:, keys].transpose(0, 1)
-    return F.cross_entropy(matrix, torch.arange(counts, device=matrix.device))
+    # [word, sentence, tag] -> [word, target sentence, candidate sentence].
+    log_probs = F.log_softmax(torch.stack(scores, dim=1), dim=2)
+    indices = torch.tensor(columns, device=logits.device).unsqueeze(1).expand(width, counts, counts)
+    matrix = log_probs.gather(2, indices).transpose(1, 2)
+    correct = torch.arange(counts, device=matrix.device).repeat(width)
+    return F.cross_entropy(matrix.reshape(-1, counts), correct)
