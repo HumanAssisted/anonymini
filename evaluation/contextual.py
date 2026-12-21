@@ -1,0 +1,208 @@
+"""Paired development-only test. No external records, frontier cases or incoming user text."""
+
+import argparse
+import json
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from anonymini.audit import probe_hits
+from anonymini.schema import Reject, parse
+from research.corpus import digest
+from research.dialogues import LEDGER, view
+from research.dialogues import reviewed as dialogues
+from research.infer import model_arguments, validate_arguments
+from research.resources import runtime_limits
+from research.review import VALIDATION_REVIEW, reviewed, ticket
+
+from .diagnostics import development_model, vacant, write_new
+from .field import REASONS
+from .hardware import hardware, python_version
+from .score import fixtures, request, run, score
+from .utility import examples, labels_by_turn
+from .validation import _utility_probes, assessment
+
+
+def reference(source, target, probes):
+    """Keep unchanged wording and exclude literals intentionally kept by the gold target."""
+    if target is None:
+        return None
+    turns = [turn.text for turn in source.turns]
+    pattern = r"\[[^\[\]]+\]|(?:a larger city in|en större stad i|una ciudad grande de) [^\W\d_]+"
+    return {
+        "id": "development-reference",
+        "turns": turns,
+        "expect": "same" if target == turns else "rewrite",
+        "probes": [p for p in probes if not probe_hits(target, [p])],
+        "anchors": [[v for v in re.split(pattern, t) if v.strip()] for t in target],
+    }
+
+
+def cases():
+    for row in reviewed("validation", VALIDATION_REVIEW, require_all=True):
+        paragraph = parse(
+            {
+                "language": row["language"],
+                "view": "private",
+                "turns": [{"speaker": "A", "text": row["text"]}],
+            }
+        )
+        yield "paragraphs", paragraph, [ticket(row)["target"]], assessment(row), False
+    for split, records in dialogues().items():
+        for row in records:
+            target = [t["target"] for t in row["turns"]]
+            probes = []
+            ambiguous = False
+            for turn in row["turns"]:
+                for m in turn["mentions"]:
+                    if m["action"] == "preserve":
+                        ambiguous |= len(m["referents"]) > 1
+                        continue
+                    phrase = turn["text"][m["start"] : m["end"]]
+                    probes.append(phrase)
+            source = view(row)
+            gold = reference(source, target, probes)
+            yield "dialogues_" + split, source, target, gold, ambiguous
+    for row in examples():
+        source = request(row)
+        gold = reference(source, row["target"], _utility_probes(row))
+        yield "utility", source, row["target"], gold, row["group"] == "ambiguity"
+    for case, _ in fixtures("dev"):
+        yield "dev", request(case), None, case, False
+
+
+def outputs(source, model, check):
+    from research import contextual
+
+    try:
+        versions = contextual.strategies(source, model, check)
+    except Reject as exc:
+        if str(exc) not in REASONS:
+            raise
+        # An unsafe input is screened before either strategy reaches the tagger.
+        return dict.fromkeys(("greedy", "contextual"), (None, str(exc)))
+    return {name: run(source, contextual.Reader(source, spans)) for name, spans in versions.items()}
+
+
+def counts(out, target, case, ambiguous, reason=None):
+    expected = case["expect"] == "reject" if case is not None else target is None
+    raw = score(case, out) if case is not None else Counter()
+    exact = out == target if target is not None else False
+    if case is not None and target is None:
+        success = bool(raw["passed_probes_and_anchors"] or raw["correct_reject"])
+    else:
+        success = exact or (expected and out is None and reason == "ambiguous")
+    labels = (
+        out is not None and target is not None and labels_by_turn(out) == labels_by_turn(target)
+    )
+    exposed = bool(raw["exposed_cases"])
+    return Counter(
+        cases=1,
+        success=int(success),
+        abstained=int(out is None),
+        must_withhold=int(expected),
+        unsafe_return=int(expected and out is not None),
+        returned_eligible=int(not expected and out is not None),
+        probed_returns=int(not expected and out is not None and bool(case and case["probes"])),
+        unchanged=raw["unchanged"],
+        unchanged_returned=raw["unchanged_returned"],
+        alias_cases=raw["alias_cases"],
+        probe_cases=raw["probe_cases"],
+        alias_checks=raw["alias_checks"],
+        alias_error=raw["alias_error"],
+        consistent_aliases=raw["consistent_aliases"],
+        exposed=int(exposed),
+        lost_wording=raw["anchor_error"],
+        overedited=raw["overredacted"],
+        targets=int(target is not None),
+        exact=int(exact),
+        labels=int(labels),
+        ambiguous=int(ambiguous),
+        ambiguous_exact=int(ambiguous and exact),
+    )
+
+
+def compare(model, check):
+    totals = defaultdict(lambda: defaultdict(Counter))
+    for name, source, target, case, ambiguous in cases():
+        results = outputs(source, model, check)
+        values = {
+            k: counts(out, target, case, ambiguous, reason) for k, (out, reason) in results.items()
+        }
+        before, after = values["greedy"], values["contextual"]
+        changes = Counter()
+        for key in (
+            "success",
+            "unsafe_return",
+            "abstained",
+            "exposed",
+            "lost_wording",
+            "overedited",
+            "labels",
+            "alias_error",
+            "ambiguous_exact",
+            "probed_returns",
+            "returned_eligible",
+        ):
+            changes["new_" + key] = int(after[key] and not before[key])
+            changes["lost_" + key] = int(before[key] and not after[key])
+        for group in (name, name + "/" + source.language):
+            for method, value in values.items():
+                totals[group][method].update(value)
+                if reason := results[method][1]:
+                    totals[group][method + "_reasons"][reason] += 1
+            totals[group]["paired"].update(changes)
+    return {k: dict(v) for k, v in totals.items()}
+
+
+def revision():
+    from anonymini.model import checksum
+    from research import contextual
+
+    from .report import code_provenance
+
+    scripts = [
+        contextual.__file__,
+        __file__,
+        Path(__file__).with_name("decoding.py"),
+        Path(__file__).with_name("diagnostics.py"),
+        VALIDATION_REVIEW,
+        LEDGER,
+    ]
+    return digest([code_provenance()["sha256"], *[checksum(Path(p)) for p in scripts]])
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    model_arguments(parser)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    validate_arguments(args)
+    vacant(args.output)
+    with development_model(args) as (model, selection, check):
+        from research import contextual
+
+        initial = revision()
+        report = compare(model, check)
+        if revision() != initial:
+            raise ValueError("changed development inputs")
+        result = {
+            "base": model.base,
+            "base_revision": model.revision,
+            "hardware": hardware(),
+            "python": python_version(),
+            "limits": runtime_limits(),
+            "size": args.size,
+            "adapter": args.expected_sha256,
+            "selection": selection,
+            "peak_mib": check(),
+            "revision": initial,
+            "config": contextual.CONFIG,
+            "development": report,
+        }
+    write_new(args.output, result)
+    print(json.dumps({k: v["paired"] for k, v in report.items() if "/" not in k}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
