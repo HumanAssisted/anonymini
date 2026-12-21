@@ -117,6 +117,9 @@ class AttributionTests(unittest.TestCase):
             result = study.measure(probe, None)
             self.assertEqual(result["incomplete"], 1)
             self.assertEqual(result["exposed"], 1)
+            self.assertEqual(result["incomplete_without_probe_hit"], 0)
+            with patch("evaluation.attribution.probe_hits", return_value=[]):
+                self.assertEqual(study.measure(probe, None)["incomplete_without_probe_hit"], 1)
             self.assertGreater(result["unaligned"], 0)
             self.assertEqual(result["wrong_relation"], 0)
             _, full = study.proposals(probe)

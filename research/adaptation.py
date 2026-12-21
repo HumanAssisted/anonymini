@@ -15,7 +15,7 @@ from anonymini.__main__ import _Once
 from evaluation.diagnostics import budget, development_model, vacant, write_new
 from evaluation.hardware import hardware
 
-from . import blend, edge
+from . import blend, edge, privacy, reasons
 from .corpus import SEED, annotations, digest
 from .infer import model_arguments, validate_arguments
 from .resources import MemoryPressure, runtime_limits
@@ -37,6 +37,8 @@ def inputs(arm, selection, check):
     val, val_id = prepare("validation")
     if train_id != selection["train_sha256"] or val_id != selection["validation_sha256"]:
         raise ValueError("parent data changed")
+    if arm in reasons.ARMS:
+        return reasons.inputs(base, val, arm, check)
     extra = edge.reviewed_rows()
     extra_id = digest(extra)
     if len(extra) != 192 or len(base) != 12906 or len(val) != 207:
@@ -95,8 +97,10 @@ def recipe(args, selection, design):
             )
         ),
     ]
+    files.append(root / "reasons.py")
     return {
-        "scope": "development-continuation-v3",
+        "scope": "development-continuation-v4",
+        "context_edition": privacy.lineage() if args.arm in reasons.ARMS else None,
         "hardware": hardware(),
         "decoder": CONFIG,
         "limits": runtime_limits(),
@@ -124,6 +128,8 @@ def weighted_loss(logits, labels, weights, ordinary, *, by_row=False):
 
     if logits.ndim != 3 or len(labels) != len(weights) or logits.shape[0] != len(weights):
         raise ValueError("batch shape")
+    if any(type(i) is not int or not 0 <= i < logits.shape[2] for y in labels for i in y):
+        raise ValueError("invalid loss target")
     target = nn.utils.rnn.pad_sequence(
         [torch.tensor(y, dtype=torch.long) for y in labels], batch_first=True, padding_value=-100
     )
@@ -162,6 +168,14 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         != {id(p) for p in model.parameters() if p.requires_grad}
     ):
         raise ValueError("unexpected trainable parameters")
+    reason = None
+    if plan.get("schedule", {}).get("arm") in {"replay_reason", "pairs_reason"}:
+        reason = reasons.ReasonLoss(plan["seed"])
+        auxiliary = reason.parameters()
+        if auxiliary.keys() & params.keys():
+            raise ValueError("auxiliary parameter collision")
+        params = {**params, **auxiliary}
+        head.extend(auxiliary.values())
     opt = torch.optim.AdamW(
         [{"params": adapter, "lr": plan["adapter_lr"]}, {"params": head, "lr": plan["head_lr"]}]
     )
@@ -186,7 +200,13 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 check()
             batch = batches[i]
             opt.zero_grad(set_to_none=True)
-            logits = model([r["text"] for r in batch])
+            texts = [r["text"] for r in batch]
+            if reason is None:
+                logits, auxiliary_loss = model(texts), 0.0
+            else:
+                logits, auxiliary_loss = reason.forward(
+                    model, texts, batch, plan["ordinary_weight"], weighted_loss
+                )
             loss = weighted_loss(
                 logits,
                 [r["labels"] for r in batch],
@@ -194,6 +214,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 plan["ordinary_weight"],
                 by_row=True,
             )
+            loss = loss + auxiliary_loss
             if not torch.isfinite(loss):
                 raise ValueError("nonfinite loss")
             loss.backward()
@@ -275,7 +296,7 @@ def destinations(args):
         args.on_pressure is not None or args.resume_from is not None or args.arm
     ):
         raise ValueError("evaluation takes only a pinned adapter and fresh report path")
-    if not args.score_only and args.arm not in blend.ARMS:
+    if not args.score_only and args.arm not in (*blend.ARMS, *reasons.ARMS):
         raise ValueError("select an adaptation arm")
     targets = [args.output]
     if args.on_pressure:
@@ -343,6 +364,7 @@ def score_only(args):
                         checksum(Path(__file__).with_name(f))
                         for f in (
                             "adaptation.py",
+                            "reasons.py",
                             "train.py",
                             "infer.py",
                             "expanded.py",
@@ -445,7 +467,7 @@ def main():
         action="store_true",
         help="Only with --score-only after selection. Includes training and object probes.",
     )
-    parser.add_argument("--arm", action=_Once, choices=blend.ARMS)
+    parser.add_argument("--arm", action=_Once, choices=(*blend.ARMS, *reasons.ARMS))
     parser.add_argument("--output", action=_Once, type=Path, required=True)
     parser.add_argument("--on-pressure", action=_Once, type=Path)
     parser.add_argument("--resume-from", action=_Once, type=Path)

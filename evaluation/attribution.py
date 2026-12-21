@@ -131,6 +131,7 @@ def measure(probe, detector):
             probed_returns=int(bool(probe.clues)),
             exposed=int(bool(probe_hits(output, probe.clues))),
         )
+        stats["incomplete_without_probe_hit"] += int(stats["incomplete"] and not stats["exposed"])
         predicted = [
             (i, span.start, span.end, label)
             for i, group in enumerate(edits)
