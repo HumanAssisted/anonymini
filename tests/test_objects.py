@@ -149,7 +149,93 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual(set(seen), set(review._EXHIBITS))
         self.assertEqual(len(set(seen.values())), 6)
 
+    def test_actor_suggestions_keep_both_receipts_and_human_labels(self):
+        from collections import Counter
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import review
+        from research.corpus import digest
+
+        checked = set()
+        changes = Counter()
+        for split, source in (
+            ("train", review.TRAIN_REVIEW),
+            ("validation", review.VALIDATION_REVIEW),
+        ):
+            approvals = review.decisions(source)
+            previous = review._rechecks()
+            for row in review.paragraphs(split):
+                key = row["id"]
+                if key not in review._ACTOR_SEEDS and key not in review._PLACE_TARGETS:
+                    continue
+                checked.add(key)
+                approved = approvals[key]["binding"]
+                live = review.ticket(row, live=True)
+                if key in review._PLACE_TARGETS:
+                    self.assertIn("en Granada.", row["text"])
+                    self.assertIn("una ciudad grande de España", live["target"])
+                    before = live["target"].replace("una ciudad grande de España", "[PLACE_1]")
+                    self.assertEqual(digest([row, live["seed"], before]), approved)
+                    self.assertEqual(review._PLACE_TARGETS[key], (approved, live["binding"]))
+                    continue
+                index, old, new = review._ACTOR_SEEDS[key]
+                if key in previous:
+                    self.assertEqual(previous[key], (approved, old))
+                else:
+                    self.assertEqual(old, approved)
+                initial = review.ticket(row)
+                self.assertEqual((initial["binding"], live["binding"]), (old, new))
+                self.assertEqual(initial["target"], live["target"])
+                self.assertEqual(live["seed"][index]["kind"], "PERSON")
+                expected = initial["seed"][:]
+                expected.insert(index, live["seed"][index])
+                self.assertEqual(expected, live["seed"])
+                labels = [s["kind"] for s in row["spans"]]
+                changes[split, labels[index]] += 1
+                if "ORG" in labels:
+                    self.assertIn("[ORG_1]", live["target"])
+                else:
+                    self.assertIn("[PERSON_1]", live["target"])
+                with (
+                    patch.object(review, "deterministic", return_value=[]),
+                    self.assertRaisesRegex(Reject, "^review_stale$"),
+                ):
+                    review.ticket(row)
+        self.assertEqual(len(checked), 28)
+        from research import supplement
+
+        approvals = review.decisions(supplement.LEDGER)
+        for row, _ in supplement.proposals():
+            key = row["id"]
+            if key not in review._ACTOR_SEEDS:
+                continue
+            checked.add(key)
+            live = review.ticket(row, live=True)
+            first = review.ticket(row)
+            self.assertEqual(
+                review._ACTOR_SEEDS[key], (0, approvals[key]["binding"], live["binding"])
+            )
+            self.assertEqual(live["seed"][1:], first["seed"])
+            self.assertEqual(first["target"], live["target"])
+            self.assertEqual([s["kind"] for s in live["seed"]], ["PERSON", "PLACE"])
+            self.assertEqual([s["kind"] for s in row["spans"]], ["ORG", "PLACE"])
+            self.assertEqual(
+                live["target"], "El pedido de [ORG_1] llegó a un barrio urbano. Ya tenía daños."
+            )
+        self.assertEqual(checked, set(review._ACTOR_SEEDS) | set(review._PLACE_TARGETS))
+        self.assertEqual(len(checked), 60)
+        with (
+            patch.object(review, "_ACTOR_SHA256", "0" * 64),
+            self.assertRaisesRegex(Reject, "^review_stale$"),
+        ):
+            review._actor_rechecks()
+        self.assertEqual(
+            changes, {("train", "PERSON"): 17, ("train", "ORG"): 6, ("validation", "PERSON"): 4}
+        )
+
     def test_reapproved_locations_bind_both_exact_receipts(self):
+        import re
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
@@ -202,6 +288,25 @@ class ObjectTests(unittest.TestCase):
                             current["target"],
                             r"\b(?:a (?:larger )?city|en (?:större )?stad|una ciudad)\b",
                         )
+                        # Of fourteen Zaragoza cases, three originally
+                        # suggested PERSON, one missed the city entirely.
+                        prior = current["seed"]
+                        if key in {
+                            "a47424610f10bb2de0783280",
+                            "6b97a037c4d570db3480077c",
+                            "3a6f71d9d0086fea1d191466",
+                        }:
+                            prior = [
+                                dict(s, kind="PERSON") if s["kind"] == "PLACE" else s for s in prior
+                            ]
+                        elif key == "396966dd1f3b058bd5bfab82":
+                            prior = []
+                        original = re.sub(
+                            r"\b(?:a (?:larger )?city(?: in Spain)?|en (?:större )?stad(?: i Spanien)?|una ciudad(?: grande de España)?)\b",
+                            "[PLACE_1]",
+                            current["target"],
+                        )
+                        self.assertEqual(digest([row, prior, original]), old)
                         spanish_cities += 1
                     else:
                         self.assertEqual(row["language"], "sv")

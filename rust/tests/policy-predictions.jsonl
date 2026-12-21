@@ -123,4 +123,18 @@
 {"language":"sv","text":"Då lämnade jag Mira.","mark":"Då lämnade jag Mira","kind":"PERSON","reject":"meaning"}
 {"language":"es","text":"Ayer, vi a Mira.","mark":"Ayer, vi a Mira","kind":"PERSON","reject":"meaning"}
 {"language":"sv","text":"Då behöll jag min Samsonite-resväska.","mark":"Då behöll jag min Samsonite-resväska","kind":"DETAIL","output":"Då behöll jag min [SUITCASE_1]."}
-{"language":"en","text":"I left Mira’s suitcase with her.","mark":"I left Mira’s suitcase","kind":"DETAIL","reject":"recognition"}
+{"language":"en","text":"I left Mira’s suitcase with her.","mark":"I left Mira’s suitcase","kind":"DETAIL","reject":"conflict"}
+{"language":"en","text":"I stayed in Anna's flat.","mark":"Anna","kind":"PLACE","output":"I stayed in [PERSON_1]'s flat."}
+{"language":"en","text":"I waited outside Lund's door.","mark":"Lund","kind":"PLACE","output":"I waited outside [PERSON_1]'s door."}
+{"language":"en","text":"I stayed in Bristol's flat.","mark":"Bristol","kind":"PLACE","output":"I stayed in [PERSON_1]'s flat."}
+{"language":"sv","text":"Jag bor i Lunds lägenhet.","mark":"Lunds","kind":"PLACE","output":"Jag bor i [PERSON_1] lägenhet."}
+{"language":"sv","text":"Jag satt i Bristols bil.","mark":"Bristols","kind":"PLACE","output":"Jag satt i [PERSON_1] bil."}
+{"language":"sv","text":"Det var en Lund som ringde.","mark":"Lund","kind":"PLACE","output":"Det var en [PERSON_1] som ringde."}
+{"language":"sv","text":"Det var en Lind som ringde.","mark":"Lind","kind":"PLACE","output":"Det var en [PERSON_1] som ringde."}
+{"language":"en","text":"I ran into Mira Lind.","mark":"Mira Lind","kind":"ORG","output":"I ran into [PERSON_1]."}
+{"language":"en","text":"I stayed in Stockholm's flat.","mark":"Stockholm","kind":"PLACE","output":"I stayed in [PERSON_1]'s flat."}
+{"language":"es","text":"Ana vive en Zaragoza.","mark":"Ana","kind":"ORG","output":"[PERSON_1] vive en una ciudad grande de España."}
+{"language":"es","text":"Dijo Ana que fue a Zaragoza.","mark":"Ana","kind":"PLACE","output":"Dijo [PERSON_1] que fue a una ciudad grande de España."}
+{"language":"sv","text":"Jag bor i Lunds stora hus.","mark":"Lunds","kind":"PLACE","output":"Jag bor i [PERSON_1] stora hus."}
+{"language":"sv","text":"Jag bor i Lunds bästa lägenhet.","mark":"Lunds","kind":"PLACE","output":"Jag bor i [PERSON_1] bästa lägenhet."}
+{"language":"en","text":"I left my suitcase with her.","mark":"I left my suitcase","kind":"DETAIL","reject":"recognition"}

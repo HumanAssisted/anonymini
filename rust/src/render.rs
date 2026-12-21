@@ -234,7 +234,15 @@ impl<'a> Renderer<'a> {
         if let Some(parent) = self.p.district.get(&value)
             && !self.districts
         {
-            if broad || self.source.contains(&clean(parent)) {
+            let canonical = clean(parent);
+            if broad
+                || self.source.contains(&canonical)
+                || self
+                    .p
+                    .city_aliases
+                    .iter()
+                    .any(|(alias, city)| city == &canonical && self.source.contains(alias))
+            {
                 return (value, Some(phrase("area").clone()));
             }
             let parent = if self.lang == "es" {
@@ -835,7 +843,7 @@ mod tests {
         }
         let p = policy()?;
         let rows = include_str!("../tests/policy-predictions.jsonl");
-        assert_eq!(rows.lines().count(), 126);
+        assert_eq!(rows.lines().count(), 140);
         for (i, line) in rows.lines().enumerate() {
             let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
             let start = case.text.find(&case.mark).ok_or("offset")?;

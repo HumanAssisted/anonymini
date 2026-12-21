@@ -84,7 +84,7 @@ LOCAL_CITIES = {
     "uk": "Belfast|Bristol|Cardiff|Edinburgh|Edimburgo|Glasgow|Leeds|Liverpool|Sheffield".split(
         "|"
     ),
-    "spain": "Zaragoza|Bilbao|Málaga|Malaga|Murcia|Alicante".split("|"),
+    "spain": "Zaragoza|Bilbao|Málaga|Malaga|Murcia|Alicante|Granada".split("|"),
 }
 LOCAL_DISTRICTS = {
     "Stockholm": CONTEXT_DISTRICTS,
@@ -841,26 +841,51 @@ _NAMED_DISTRICT = "|".join(_place_pattern(s) for s in CONTEXT_DISTRICTS if " " i
 # A following title-cased word may be a family or company name. A day
 # or a first-person clause can follow a place without creating a name.
 _LOCAL_END = (
-    rf"\b(?![-'’]| +(?!(?:{DAY}|{MONTH}|{_KNOWN}|(?-i:I))\b)(?-i:[{UPPER}])"
+    rf"\b(?!-|['’](?=\w)| +(?!(?:{DAY}|{MONTH}|{_KNOWN}|(?-i:I))\b)(?-i:[{UPPER}])"
     r"| +(?:ab|ltd|inc|llc|sl|gmbh|services|verkstad|market)\b)"
 )
+LOCAL_TAIL = re.compile(_LOCAL_END.removeprefix(r"\b"), re.I)
+_EN_MOTION = r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight|walked|headed|been)"
+_SV_MOTION = r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|gick|promenerade|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen)"
+_ES_MOTION = r"(?:viajé|viajo|viajar|mudé|vengo|vine|vuelvo|fui|fue|fuimos|fueron|llegué|llegó|llegamos|voy|ir|vamos|regresé|volé|volví|autobús|tren)"
+# "en" is also a Swedish article and "I" an English pronoun. Require a
+# place cue in the current language even when the destination is abroad.
+_LOCAL_CONTEXT = {
+    "en": rf"in|near|outside|around|district of|neighbou?rhood of|city of|visit(?:ed|ing)?|{_EN_MOTION} +(?:from|to|into)",
+    "sv": rf"i|vid|nära|utanför|stadsdelen|staden|på|besök(?:te|er|t)?|{_SV_MOTION} +(?:från|till)|"
+    r"(?:gick|promenerade|åkte|reste) +från +(?:en |ett )?(?-i:[a-zåäö]{2,30}) +till",
+    "es": rf"en|desde|cerca de|barrio de|ciudad de|visit(?:é|ó|amos|aron|ar)(?: +a)?|{_ES_MOTION} +(?:de|a)",
+}
+LOCAL_CONTEXT = {lang: re.compile(rf"\b(?:{cue})$", re.I) for lang, cue in _LOCAL_CONTEXT.items()}
+PLACE_BEFORE = {
+    "en": re.compile(rf"\b(?:in|near|to the city of|outside|{_EN_MOTION} +into) +$"),
+    "sv": re.compile(r"\b(?:i|nära|utanför) +$"),
+    "es": re.compile(r"\b(?:en|cerca de|desde) +$"),
+}
 _LOCAL_PLACE = (
-    r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
-    r"i|vid|nära|utanför|stadsdelen|staden|på|en|desde|cerca de|barrio de|ciudad de|"
-    r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +(?:from|to)|"
-    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|gick|promenerade|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +(?:från|till)|"
-    r"(?:gick|promenerade|åkte|reste) +från +(?:en |ett )?(?-i:[a-zåäö]{2,30}) +till|"
-    r"(?:viajé|viajo|viajar|mudé|vengo|vine|vuelvo|fui|voy|ir|vamos|regresé|volé|volví|autobús|tren) +(?:de|a)) +"
+    rf"""\b(?P<local>{"|".join(_LOCAL_CONTEXT.values())}) +(?:["“”«‘'] *)?"""
     rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}"
 )
-
+EN_HOLDER = re.compile(
+    r"['’]s +(?:(?:new|old|own|former|other|spare|first|last|stolen|missing|damaged|red|blue|black|green) +){0,2}"
+    r"(?:house|flat|apartment|home|door|bedroom|room|car|van|bike|bag|backpack|suitcase|"
+    r"wallet|key|keys|phone|email|letter|address|account|payment|reply|claim|contract|signature|"
+    r"offer|proposal|coat|jacket|family|child|friend|dog|cat|desk|receipt|invoice|money|laptop)\b",
+    re.I,
+)
+ACTOR_CUE = {
+    "en": re.compile(r"\b(?:ran|bumped|run|bump) +into +$"),
+    "sv": re.compile(r"\b(?:träffade|mötte) +en +$"),
+    "es": re.compile(r"\b(?:dijo|preguntó|respondió|contestó|escribió) +$"),
+}
+ACTOR_TAIL = {
+    "en": re.compile(r" +(?:lives?|lived|resides?) +(?:in|near|outside) +", re.I),
+    "sv": re.compile(r" +(?:som +(?:ringde|sa|skrev|svarade)|(?:bor|bodde) +(?:i|nära))\b", re.I),
+    "es": re.compile(r" +(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +", re.I),
+}
 # In "travel from X to Y" an endpoint need not be listed in the
 # gazetteer. Keep the direction, and never guess its country or district.
-_ROUTE_ORIGIN = (
-    r"\b(?:(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +from|"
-    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +från|"
-    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|fui|voy|regresé|volé|volví|autobús|tren) +(?:de|desde)) +"
-)
+_ROUTE_ORIGIN = rf"\b(?:{_EN_MOTION} +from|{_SV_MOTION} +från|{_ES_MOTION} +(?:de|desde)) +"
 _ENDPOINT = rf"(?:{_ROUTE_END}|(?-i:{CAP}))"
 _ARRIVAL = r" +(?:to|till|a) +"
 _CONTINUE = (
@@ -1108,8 +1133,8 @@ PATTERNS = [
         "PLACE",
         rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
         r"(?= +(?:ligger i (?:Stockholm|Göteborg|Malmö|London)|är en stadsdel|"
-        r"is a district|is in (?:Stockholm|Göteborg|Gothenburg|Malmö|London)|es un barrio|"
-        r"se encuentra en (?:Estocolmo|Gotemburgo|Malmö|Londres))\b)",
+        r"is a (?:district|neighbou?rhood)|is in (?:Stockholm|Göteborg|Gothenburg|Malmö|London|(?:the )?UK|England|Sweden|Spain)|es un barrio|"
+        r"(?:está|se encuentra) en (?:Estocolmo|Gotemburgo|Malmö|Londres|Suecia|España|Reino Unido))\b)",
     ),
     ("PLACE", rf"\b(?:{_KNOWN})\b"),
     (
@@ -1270,6 +1295,7 @@ Keep Remind Then Later Next Finally Otherwise Inform Notify Thank Forward Consul
 Hos Före Under Inför Via Felet Kostnaden Skadan Bristen Problemet Förseningen Priset Åtgärden
 Be Meddela Kontakta Tacka Hälsa Därefter Sedan Annars Slutligen Besök Besökte Utforska
 Durante Entonces Luego Finalmente Avise Avisa Consulta Pregunte Dígale Comunica
+Visit Visited Visiting Visitamos Visité Viajé Llegué Vamos Fuimos Llegamos Viajamos Besöker
 Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
 """.split()
 )
@@ -1307,7 +1333,7 @@ DIRECT_ACTOR = {
     }.items()
 }
 SWEDISH_POSSESSION = re.compile(
-    r" +(?:(?:nya|gamla|första|senaste|mångåriga|nära|andra|tidigare|egen|eget|egna) +)?"
+    r" +(?:(?:nya|gamla|första|senaste|mångåriga|nära|stora|lilla|röda|blå|svarta|bästa|dyra|andra|tidigare|egen|eget|egna) +)?"
     r"(?:faktura|adress|hemadress|mejladress|bil|brev|mejl|post|jacka|företag|butik|kvitton|pengar|husdjur|förslag|ansvar|krav|svar|hus|lägenhet|"
     r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
     r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
@@ -1490,13 +1516,22 @@ def proper_names(text, found, language):
             yield s
         elif language == "es" and ES_POSSESSOR.search(before):
             yield s
-        elif re.search(
-            r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $", before
+        elif language == "en" and EN_HOLDER.match(text, s.end):
+            yield s
+        elif " ".join(parts) in CONTEXT_PLACES and (
+            not LOCAL_TAIL.match(text, s.end)
+            and LOCAL_CONTEXT[language].search(before.rstrip())
+            or language == "en"
+            and re.search(r"\b(?:annex|appendix|section|schedule|part) +[ivx]+ +$", before)
         ):
+            raise Reject("ambiguous")
+        elif PLACE_BEFORE[language].search(before):
             yield Span(s.start, s.end, "PLACE")
         elif (
             " " in s.source(text)
             or s.start in actors
+            or ACTOR_CUE[language].search(clean(prior))
+            or ACTOR_TAIL[language].match(text, s.end)
             or (
                 language == "en"
                 and re.search(r"\binclude +$", before)
@@ -1549,6 +1584,16 @@ def deterministic(text, language="en"):
     for kind, pattern in COMPILED:
         for match in pattern.finditer(text):
             a, b = match.span("value" if "value" in pattern.groupindex else 0)
+            if (
+                kind == "PLACE"
+                and "local" in pattern.groupindex
+                and not LOCAL_CONTEXT[language].fullmatch(match["local"])
+            ):
+                continue
+            if kind == "PLACE" and language == "en" and EN_HOLDER.match(text, b):
+                if not text[a].isupper():
+                    raise Reject("ambiguous")
+                continue
             if kind == "PLACE" and language == "es" and spanish_use(text, a, b):
                 continue
             if kind == "ORG":

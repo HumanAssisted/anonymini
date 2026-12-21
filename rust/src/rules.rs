@@ -200,7 +200,9 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             }
         }
         let prior = &text[..s.start];
-        let before = p.regex["NAME_QUOTE"].replace(&clean(prior), "")?;
+        let lead = clean(prior);
+        let before = p.regex["NAME_QUOTE"].replace(&lead, "")?;
+        let tail = &text[s.end..];
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
         if lang == "sv"
@@ -212,16 +214,30 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let hans =
             lang == "sv" && value == "hans" && p.regex["HANS_SUBJECT"].begins(&text[s.end..])?;
-        if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
-        else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
-        else if (lang=="sv" && parts.last().is_some_and(|term|term.ends_with('s') && !matches!(*term,"hans"|"sina")) && p.regex["SWEDISH_POSSESSION"].begins(&text[s.end..])?)
-          || (lang=="es" && p.regex["ES_POSSESSOR"].has(&before)?) {
+        if parts.len()>1 && p.events.contains(parts[parts.len()-1]) {
+            s.kind="EVENT";
+        } else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]) {
+            s.kind="ORG";
+        } else if (lang=="sv" && parts.last().is_some_and(|term| term.ends_with('s') && !matches!(*term, "hans"|"sina")) && p.regex["SWEDISH_POSSESSION"].begins(tail)?)
+            || (lang=="es" && p.regex["ES_POSSESSOR"].has(&before)?)
+            || (lang=="en" && p.regex["EN_HOLDER"].begins(tail)?) {
             result.push(s);
             continue;
-        }
-        else if rx!(r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
-        else if !(relative_subject || hans || actors.contains(&s.start) || (lang=="en" && rx!(r"\binclude +$").has(&before)? && (text[s.end..].starts_with("'s") || text[s.end..].starts_with("’s"))) || p.regex["QUOTED_ACTOR"].has(&before)? || (lang=="es" && p.regex["ES_USE_ACTOR"].begins(&text[s.end..])?) || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
-            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&clean(prior))?){
+        } else if p.context_places.contains(&parts.join(" ")) &&
+           ((!p.regex["LOCAL_TAIL"].begins(tail)? && p.local("LOCAL_CONTEXT",lang)?.has(before.trim_end())?)
+              || (lang=="en" && rx!(r"\b(?:annex|appendix|section|schedule|part) +[ivx]+ +$").has(&before)?)) {
+            return Err("ambiguous");
+        } else if p.local("PLACE_BEFORE",lang)?.has(&before)? {
+            s.kind="PLACE";
+        } else if !(relative_subject || hans || actors.contains(&s.start)
+                || p.local("ACTOR_CUE",lang)?.has(&lead)?
+                || p.local("ACTOR_TAIL",lang)?.begins(tail)?
+                || (lang=="en" && rx!(r"\binclude +$").has(&before)? && (tail.starts_with("'s") || tail.starts_with("’s")))
+                || p.regex["QUOTED_ACTOR"].has(&before)?
+                || (lang=="es" && p.regex["ES_USE_ACTOR"].begins(tail)?)
+                || s.source(text).contains(' ')
+                || p.regex["PERSON_VERB"].begins(tail)?
+                || rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&lead)?) {
             continue;
         }
         result.push(s);
@@ -287,6 +303,19 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             let term = m.name("value").unwrap_or(whole(&m)?);
             let (mut a, mut b) = (term.start(), term.end());
             let raw = term.as_str();
+            if kind == "PLACE" {
+                if let Some(cue) = m.name("local")
+                    && !p.local("LOCAL_CONTEXT", lang)?.full(cue.as_str())?
+                {
+                    continue;
+                }
+                if lang == "en" && p.regex["EN_HOLDER"].begins(&text[b..])? {
+                    if !raw.starts_with(char::is_uppercase) {
+                        return Err("ambiguous");
+                    }
+                    continue;
+                }
+            }
             match kind {
                 "ORG" => {
                     for prefix in rx!(r"\S+\s+").all(raw)? {

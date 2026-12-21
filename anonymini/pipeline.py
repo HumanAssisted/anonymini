@@ -20,6 +20,8 @@ from .descriptions import (
 )
 from .references import brands, object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
+    ACTOR_CUE,
+    ACTOR_TAIL,
     AFTER_OWNER,
     BUILD_FOR,
     CITY,
@@ -31,6 +33,7 @@ from .rules import (
     DISTRICT,
     DURATION_ID,
     DURATION_RANGE,
+    EN_HOLDER,
     EN_NAME,
     GROUP,
     HANS_OWNERS,
@@ -487,7 +490,16 @@ def can_relabel(text, seed, proposal, language=None):
     if seed.kind != "PERSON" or proposal.kind not in {"ORG", "PLACE", "EVENT", "JOB"}:
         return False
     before = clean(text[: seed.start])
-    if NAME_INTRO.search(before):
+    if (
+        NAME_INTRO.search(before)
+        or language
+        and (ACTOR_TAIL[language].match(text, seed.end) or ACTOR_CUE[language].search(before))
+        or language == "en"
+        and EN_HOLDER.match(text, seed.end)
+        or language == "sv"
+        and clean(value).endswith("s")
+        and SWEDISH_POSSESSION.match(text, seed.end)
+    ):
         return False
     return bool(
         AMBIGUOUS_PREPOSITION.search(before) or (" " in value and proposal.kind in {"ORG", "JOB"})
@@ -993,7 +1005,14 @@ class Renderer:
                 kind = "CITY"
             elif value in DISTRICT:
                 parent = DISTRICT[value]
-                if broaden or clean(parent) in self.source:
+                if (
+                    broaden
+                    or clean(parent) in self.source
+                    or any(
+                        city == clean(parent) and alias in self.source
+                        for alias, city in _CITY_ALIASES.items()
+                    )
+                ):
                     return lookup("area")
                 if LANGUAGES[self.index] == "es":
                     parent = SPANISH_CITY.get(parent, parent)

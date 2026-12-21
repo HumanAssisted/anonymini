@@ -68,6 +68,15 @@ def ticket(row, *, live=False):
             raise Reject("review_stale")
         if not live:
             seeds = first
+    if row["id"] in _ACTOR_SEEDS:
+        index, original, current = _ACTOR_SEEDS[row["id"]]
+        if not 0 <= index < len(seeds) or seeds[index]["kind"] != "PERSON":
+            raise Reject("review_stale")
+        first = seeds[:index] + seeds[index + 1 :]
+        if digest([row, seeds, target]) != current or digest([row, first, target]) != original:
+            raise Reject("review_stale")
+        if not live:
+            seeds = first
     return {
         "id": row["id"],
         "binding": digest([row, seeds, target]),
@@ -94,6 +103,51 @@ _SEED_REVIEWS = {
     "2319c58a022ce5b8c170539a": (
         "dfb3c83eb84c765ccd7cf98ca6ad7f9b9f95e493ef810b76d0f897e8ee909e16",
         "26d6d000dc11232b56f0f3bb51e27ce08317123f5b617ff923937fc6040aba1d",
+    ),
+}
+
+
+# The first pass now suggests a Spanish owner, signature or supplier,
+# or the English subject of "lives in". The 38 supplier names still need
+# correction to ORG. The reviewed sources, labels and targets are intact.
+_ACTOR_FILE = Path(__file__).with_name("actor-rechecks.jsonl")
+_ACTOR_SHA256 = "c5330b1b9b37db0d9f131d777f3de9de170c8991141c6d6b7c48d1a4cb30d723"
+
+
+def _actor_rechecks(path=_ACTOR_FILE):
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != _ACTOR_SHA256:
+        raise Reject("review_stale")
+    result = {}
+    for line in payload.splitlines():
+        r = strict_json(line)
+        if (
+            not isinstance(r, dict)
+            or r.keys() != {"id", "added", "previous", "binding", "reviewer", "decision"}
+            or not all(isinstance(v, str) for k, v in r.items() if k != "added")
+            or type(r["added"]) is not int
+            or r["added"] not in (0, 1)
+            or not re.fullmatch("[a-f0-9]{24}", r["id"])
+            or not all(re.fullmatch("[a-f0-9]{64}", r[k]) for k in ("previous", "binding"))
+            or r["previous"] == r["binding"]
+            or r["id"] in result
+            or r["decision"] != "approve"
+            or r["reviewer"] != "codex"
+        ):
+            raise Reject("review_schema")
+        result[r["id"]] = (r["added"], r["previous"], r["binding"])
+    return result
+
+
+_ACTOR_SEEDS = _actor_rechecks()
+
+
+# The place label was correct. The current target now generalizes
+# Granada to a larger city in Spain, consistently with Zaragoza.
+_PLACE_TARGETS = {
+    "ca9ca1a9b2ef4b3ec5f848d3": (
+        "808f4a1102709ba1bc5b519b8d2b636d17b1a1cfd5c949596e8853a03246edc9",
+        "9f723f2b1db34cfd48bfe3ae0e44b618cde3fd56bc221543fe213d8793c421be",
     ),
 }
 
@@ -260,7 +314,7 @@ def _rechecks(path=_RECHECKS):
 def reviewed(split, path=None, *, require_all=False):
     """Only generated row IDs and their exact offsets can enter a fit."""
     remaining = decisions(path)
-    rechecks = _rechecks() | _EXHIBITS
+    rechecks = _rechecks() | _EXHIBITS | _PLACE_TARGETS
     records = []
     for row in paragraphs(split):
         item = remaining.pop(row["id"], None)

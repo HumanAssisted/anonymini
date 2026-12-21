@@ -247,7 +247,14 @@ fn relabel(p: &Policy, lang: &str, text: &str, seed: Span, pred: Span) -> Checke
         }
         "PERSON" if matches!(pred.kind, "ORG" | "PLACE" | "EVENT" | "JOB") => {
             let before = clean(&text[..seed.start]);
+            let tail = &text[seed.end..];
             Ok(!p.regex["NAME_INTRO"].has(&before)?
+                && !p.local("ACTOR_TAIL", lang)?.begins(tail)?
+                && !p.local("ACTOR_CUE", lang)?.has(&before)?
+                && !(lang == "en" && p.regex["EN_HOLDER"].begins(tail)?)
+                && !(lang == "sv"
+                    && clean(raw).ends_with('s')
+                    && p.regex["SWEDISH_POSSESSION"].begins(tail)?)
                 && (p.regex["AMBIGUOUS_PREPOSITION"].has(&before)?
                     || raw.contains(' ') && matches!(pred.kind, "ORG" | "JOB")))
         }
