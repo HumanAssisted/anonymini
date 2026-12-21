@@ -68,6 +68,7 @@ def decisions(path: Path | None):
                 or not isinstance(item["reviewer"], str)
                 or item["decision"] not in DECISIONS
                 or item["reviewer"] not in REVIEWERS
+                or not isinstance(item["binding"], str)
                 or not isinstance(item["id"], str)
                 or item["id"] in result
                 or not isinstance(item["spans"], list)
@@ -78,21 +79,50 @@ def decisions(path: Path | None):
     return result
 
 
+def validate_policy(record, target):
+    """Even perfect labels must pass the real merge, alias and abstention logic."""
+    from anonymini.pipeline import draft
+    from anonymini.schema import parse
+
+    class Gold:
+        def detect(self, text):
+            if text != record["text"]:
+                raise Reject("slot_alignment")
+            return annotations(record)
+
+    view = parse(
+        {
+            "view": "private",
+            "language": record["language"],
+            "turns": [{"speaker": "A", "text": record["text"]}],
+        }
+    )
+    output = draft(view, Gold())["turns"]
+    if len(output) != 1 or output[0]["text"] != target:
+        raise Reject("policy_mismatch")
+
+
 def reviewed(split, path=None, *, require_all=False):
     """Only generated row IDs and their exact offsets can enter a fit."""
     remaining = decisions(path)
     records = []
     for row in paragraphs(split):
         item = remaining.pop(row["id"], None)
+        target = None
         if item is None:
             if require_all:
                 raise Reject("review_missing")
         else:
-            if item["binding"] != ticket(row)["binding"]:
+            proposal = ticket(row)
+            if item["binding"] != proposal["binding"]:
                 raise Reject("review_stale")
             if item["decision"] == "exclude":
                 continue
+            if item["decision"] == "approve":
+                target = proposal["target"]
             if item["decision"] == "correct":
+                if not item["spans"]:
+                    raise Reject("review_schema")
                 try:
                     new = checked(row["text"], [Span(**s) for s in item["spans"]])
                 except (TypeError, KeyError):
@@ -113,7 +143,9 @@ def reviewed(split, path=None, *, require_all=False):
                     if not any(s.start <= old.start and old.end <= s.end for s in new):
                         raise Reject("review_coverage")
                 row = dict(row, spans=[asdict(s) for s in new])
-        render(row)
+        # A correction can be renderable on its own yet conflict with the
+        # original rule seeds or a later abstention check. Test the real path.
+        validate_policy(row, target if target is not None else render(row))
         records.append(row)
     if remaining or not records:
         raise Reject("review_unmatched")

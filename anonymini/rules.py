@@ -13,14 +13,14 @@ from .amounts import (
     ranges,
 )
 from .descriptions import distinctive_objects
-from .schema import Reject, Span, checked, clean
+from .schema import Reject, Span, checked, clean, validate_view
 
 # Local language-aware descriptions. Do not infer a region for an unknown name.
 CITIES = {
-    "sweden": "Stockholm|Estocolmo|Göteborg|Gothenburg|Malmö|Uppsala",
+    "sweden": "Stockholm|Estocolmo|Göteborg|Gothenburg|Gotemburgo|Malmö|Uppsala",
     "spain": "Madrid|Barcelona|Sevilla|Valencia",
-    "uk": "London|Londres|Manchester|Birmingham",
-    "france": "Paris|París|Marseille|Lyon",
+    "uk": "London|Londres|Manchester|Mánchester|Birmingham",
+    "france": "Paris|París|Marseille|Marsella|Lyon",
     "germany": "Berlin|Hamburg|Munich",
     "norway": "Oslo|Bergen",
     "finland": "Helsinki",
@@ -251,6 +251,9 @@ OBFUSCATED = re.compile(
 
 
 def screen(text: str):
+    # Rich-text attachments and lossy decoding can hide part of a name.
+    if "\ufffc" in text or "\ufffd" in text:
+        raise Reject("unsafe_unicode")
     folded = clean(text)
     spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
     age_text = WRITTEN_AGE.sub(" adult ", folded)
@@ -276,6 +279,7 @@ def screen(text: str):
 
 def screen_view(view):
     """Reject split instructions and policy cues before processing any paragraph."""
+    validate_view(view)
     for turn in view.turns:
         screen(turn.text)
     if len(view.turns) > 1:
@@ -350,11 +354,19 @@ ORIGIN_ROLE = re.compile(
     re.I,
 )
 # Require a speaker or community cue for names that also occur in products.
+_NATIONAL_SUFFIX = r"(?:-(?:american|british|swedish|canadian|australian|french|german))?"
+_DECLARED_GROUP = (
+    r"(?:Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|"
+    r"Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya|"
+    r"Tibetan(?:[oa]|sk[at]?)?|Javanes[ae]?|Javanés|Javanesisk[at]?|Bereber)" + _NATIONAL_SUFFIX
+)
 _DECLARED = (
-    r"\b(?:i am|i['’]m|jag är|soy|my community is|mi comunidad|"
-    r"min folkgrupp är|i identify as|me identifico como) +"
-    r"(?P<value>Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|"
-    r"Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya)\b"
+    r"\b(?:(?:i am|i['’]m|i identify as|i described myself as) +(?:an? +)?|"
+    r"(?:jag är|(?:min|din|vår|hans|hennes|deras) (?:folkgrupp|bakgrund) är|"
+    r"(?:my|your|our|his|her|their) (?:community|background) is|"
+    r"jag identifierar mig som|soy|me identifico como|soy de origen|"
+    r"(?:mi|tu|su) (?:comunidad|origen)(?: +es)?) +)"
+    rf"(?P<value>{_DECLARED_GROUP})\b"
 )
 
 # A distinctive group or family relationship can link a story, even without a name.
@@ -382,6 +394,30 @@ TRADE_AT_WORKPLACE = re.compile(
     r"ceramista|ebanista|lutier|maquinista|orfebre|organista|tallista)"
     rf" +de +(?P<company>(?-i:{INSTITUTION} +(?:(?:El|La|Los|Las) +)?{NAME}))\b",
     re.I,
+)
+
+# A specialty has a noun head. A following word might be a condition,
+# exception or verb. Extend through modifiers we can recognize, never a
+# free-running word count. Only link "for" to identifiable equipment.
+_CRAFT_MODIFIER = (
+    r"(?:antique|ancient|old|vintage|historic|miniature|custom|handmade|"
+    r"mechanical|musical|clockwork|fairground|maritime|marine|theatre|theater|"
+    r"railway|tram|tide|shadow|leather|silk|glass|brass|copper|silver|wooden|"
+    r"metal|stone|porcelain|paper|ceramic|gold|stained|painted|wood|iron)"
+)
+_EQUIPMENT = (
+    r"(?:lifts?|elevators?|organs?|motors?|engines?|pianos?|clocks?|"
+    r"instruments?|machinery|equipment|machines?|trams?|vehicles?|puppets?)"
+)
+_SPECIALTY = (
+    rf"(?: +{_CRAFT_MODIFIER}){{0,2}} +"
+    r"(?!(?:the|our|your|their|his|her|these|those|all|this|that|what|"
+    r"any|some|none|many|few|whom|them|which|people|nothing|anyone|"
+    r"when|while|since|after|before|until|from|for|and|but|because|with|without|"
+    r"even|except|unless|perhaps|probably|may|might|can|cannot|not|never|"
+    r"was|were|are|had|has|will|would|could|should|does|did|ended|"
+    r"paid|pay|said|offered|agreed|refused|promised|today|now|again)\b)"
+    r"(?-i:[a-z]{3,}(?:-[a-z]+)*)"
 )
 
 # Captures named 'value' leave the surrounding cue untouched.
@@ -413,7 +449,7 @@ PATTERNS = [
         "ACCOUNT",
         r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
     ),
-    ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b(?:\d[ -]?){13,19}\b"),
+    ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b\d(?:[ -]?\d){12,18}\b"),
     (
         "ID",
         r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
@@ -470,7 +506,7 @@ PATTERNS = [
     ),
     (
         "ADDRESS",
-        rf"(?-i:\b\d{{1,5}} +(?:{CAP} +){{1,3}}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Drive)\b|\b(?:Calle|Plaza|Avenida) +{NAME} +\d+\b|\b{CAP}(?:gatan|vägen|gränd|torget) +\d+[A-Z]?\b)",
+        rf"(?-i:\b\d{{1,5}} +(?:{CAP} +){{1,3}}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Drive)\b|\b(?:[Cc]alle|[Pp]laza|[Aa]venida) +(?:(?:del|de la|de los|de las|de) +)?{NAME} +\d+[A-Za-z]?\b|\b{CAP}(?:gatan|vägen|gränd|torget) +\d+[A-Z]?\b)",
     ),
     (
         "CONTACT",
@@ -482,6 +518,15 @@ PATTERNS = [
         "ADDRESS",
         rf"\b(?:on|along|near|onto|off) +(?P<value>(?-i:(?:{CAP} +){{1,3}}"
         rf"(?:Street|Road|Avenue|Lane|Boulevard|Drive|Quay)))\b",
+    ),
+    # Take noun complements in an explicit job description, stopping before
+    # any following condition, location, denial or independent clause.
+    (
+        "JOB",
+        r"\b(?:work(?:s|ed|ing)? as|position as|employed as|i am|i['’]m) +"
+        r"(?P<value>an? +(?:restorer|maker|builder|designer|conservator|repairer|"
+        r"carver|illustrator|mechanic|engraver|tuner|weaver|appraiser|curator)"
+        rf"(?: +of{_SPECIALTY}| +for(?: +{_CRAFT_MODIFIER}){{0,2}} +{_EQUIPMENT}|(?= +for\b)))\b",
     ),
     # An employment qualifier plus a specialized trade is a recognition clue.
     # Keep relationship terms such as "former partner" and everyday roles.
@@ -523,12 +568,18 @@ PATTERNS = [
     ("ETHNICITY", _DECLARED),
     (
         "ETHNICITY",
+        rf"\b(?:my|your|our|his|her|their|min|din|vår|hans|hennes|deras) +(?P<value>{_DECLARED_GROUP})"
+        r"(?= +(?:background|bakgrund)\b)",
+    ),
+    ("ETHNICITY", rf"\b(?:de|mi|tu|su) +origen +(?P<value>{_DECLARED_GROUP})\b"),
+    (
+        "ETHNICITY",
         rf"\b(?:my ethnicity is|min etnicitet är|mi etnia es) +(?P<value>(?-i:{NAME}))\b",
     ),
     ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
     (
         "ETHNICITY",
-        rf"\b(?:{ETHNIC})(?:-(?:american|british|swedish|canadian|australian|french|german))?\b",
+        rf"\b(?:{ETHNIC}){_NATIONAL_SUFFIX}\b",
     ),
     # A self-description need not denote an ethnicity. Do not assign one.
     (
@@ -545,8 +596,8 @@ RARE = re.compile(
     r"den enda|stadens enda|öns enda|(?:la única|el único)) +"
     r"(?!(?:way|reason|time|thing|day|option|solution|request|issue|condition|change|"
     r"offer|payment|person|one|chance|förslag|sätt|opción|forma)\b)"
-    r"[^.,;!?:]{3,180}?(?= +(?:and|but|if|so|in|by|near|is|are|will|said|asked|offered|even though|because|until|"
-    r"och|men|om|i|är|har|y|pero|si|en|es|no)\b|[.,;!?:]|$)",
+    r"[^.,;!?:]{2,179}?[^\s.,;!?:](?= +(?:and|but|if|so|in|by|near|is|are|will|said|asked|offered|even though|because|until|"
+    r"och|men|om|i|är|har|y|pero|si|en|es|no)\b| *(?:[.,;!?:]|$))",
     re.I,
 )
 
@@ -566,19 +617,31 @@ TRADES = {
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:arbetar som|jobbar som|anställd som|till yrket|pensionerade?|utbildad|"
+        r"\b(?:arbetar som|arbetade som|jobbar som|jobbade som|arbete som|anställd som|till yrket|pensionerade?|utbildad|"
         r"som(?= +[a-zåäö]+ +(?:arbetar|jobbar|är|har|kan|får|måste|behöver) (?:jag|han|hon|vi)\b)) +"
         r"(?P<value>"
         r"[a-zåäö]{4,}(?:aren?|erskan?|ör(?:en)?|ist(?:en)?|"
-        r"smed(?:en)?|olog(?:en)?|ikern?|arkitekt(?:en)?))\b",
+        r"smed(?:en)?|olog(?:en)?|ikern?|atorn?|arkitekt(?:en)?)"
+        r"(?: +av +(?!(?:ingen|inget|inga|ingenting|varken|förslag\w*|misstag|"
+        r"egen|eget|egna|hela|alla|mina|dina|våra|deras|hans|hennes|min|din|vår|"
+        r"mitt|ditt|vårt|sin|sitt|sina|dem|oss|dig|mig|honom|henne|någon|något|"
+        r"några|andra|varandra|ett|den|det|denna|detta|dessa|er|ert|era)\b)"
+        r"(?:(?-i:[a-zåäö]{3,}(?:iska|ade|iga)) +)?(?-i:[a-zåäö]{3,})"
+        r"| +för +(?-i:[a-zåäö]*(?:hissar|maskiner|motorer|orglar|pianon|"
+        r"instrument|klockor|spårvagnar|fordon)))?)\b",
         re.I,
     ),
     "es": re.compile(
         r"\b(?:como|soy|el|la|un|una) +(?P<value>"
         r"(?:restauradora?|afinadora?|fabricante|tallista|artesan[oa]|"
         r"conservadora?|reparadora?|orfebre|tejedora?|"
-        r"grabadora?|perit[oa]|diseñadora?|constructora?)"
-        r" de [a-záéíóúñü]{3,})\b",
+        r"grabadora?|perit[oa]|diseñadora?|constructora?|ilustradora?|mecánic[oa])"
+        r"(?: +(?:del|de(?: +(?:la|los|las))?) +(?!(?:nuevo|día|noche|ayer|hoy|antes|"
+        r"acuerdo|vez|hecho|tod[oa]s?|nuestr[oa]s?|vuestr[oa]s?|est?(?:e|a|os|as)|"
+        r"nadie|usted(?:es)?|ell[ao]s?|nosotr[oa]s|vosotr[oa]s|alguien|"
+        r"momento|inmediato|verdad|siempre|gratis|repente|pronto|"
+        r"aquel\w*|aquí|allí|firma|borrador|nada|ning[uú]n[oa]?|las|los|mis|tus|sus|una?)\b)"
+        r"(?-i:[a-záéíóúñü]{3,})){1,2}(?: +(?-i:[a-záéíóúñü]{3,}ic[ao]s))?)\b",
         re.I,
     ),
 }
@@ -613,6 +676,8 @@ That The Their They This To We What When Where Who Why Will Would Yes You Your J
 April June July August September October November December Mr Mrs Ms Dr Monday Tuesday Wednesday
 Thursday Friday Saturday Sunday Jag Min Mitt Vi Det Den De En Ett Du Som Om Kan Mitt På Nej Ja
 Bad Nämnde Frågade Hörde Såg Först Pidió Mencionó Preguntó Vio
+Vem Vilka Vilken Vilket Man Vad Var Varför Hur Vart Vars Vems Hurdan
+Quién Quien Quiénes Quienes Qué Cuál Cuáles Cómo Dónde Cuándo Cuánto Cuántos
 Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
@@ -631,10 +696,10 @@ Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Si
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 PROPER = re.compile(rf"\b{CAP}\b")
 PERSON_VERB = re.compile(
-    r" +(?:asked|asks|agreed|agrees|said|says|did|will|wants|owes|offered|offers|propos\w*|"
+    r" +(?:asked|asks|agreed|agrees|said|says|knows|knew|did|will|wants|owes|offered|offers|propos\w*|"
     r"request\w*|called|confirmed|confirms|refused|declines|paid|signed|sent|pays|needs|disputes|"
-    r"vill|bad|bekräftade|sa|säger|har|kan|föreslog|accepterar|betalar|betalade|"
-    r"propuso|confirmó|solicita|quiere|pide|dijo|pagó|ofrece|acepta|puede)\b",
+    r"vill|bad|bekräftade|sa|säger|vet|visste|ringde|har|kan|föreslog|accepterar|betalar|betalade|"
+    r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
     re.I,
 )
 
@@ -662,14 +727,24 @@ SWEDISH_BUSINESS = re.compile(
 )
 
 
-def proper_names(text, found):
+def proper_names(text, found, language):
     available = []
     for m in PROPER.finditer(text):
         end = m.end() - 2 if clean(m.group()).endswith("'s") else m.end()
         s = Span(m.start(), end, "PERSON")
         value = clean(s.source(text))
+        if value.endswith("'s"):
+            raise Reject("ambiguous")
+        # A capitalized adverb at a sentence boundary may precede a name.
+        # Keep these words available for explicit names or known aliases.
+        opener = (language == "sv" and value in {"bara", "återbetalningen"}) or (
+            language == "es" and value in {"solo", "sólo", "se"}
+        )
         if (
             value in NON_NAME_KEYS
+            or opener
+            and text[end:].startswith(" ")
+            and (not text[: s.start].strip() or text[: s.start].rstrip()[-1] in ".!?¿¡")
             or re.search(r"(?:n't|'ve|'re|'d|'ll|'m)$", value)
             or any(s.overlaps(v) for v in found)
         ):
@@ -714,6 +789,8 @@ def deterministic(text, language="en"):
                 continue
             if kind == "PERSON" and clean(text[a:b]).endswith("'s"):
                 b -= 2
+                if b == a or clean(text[a:b]).endswith("'s"):
+                    raise Reject("ambiguous")
             if kind == "JOB" and clean(text[a:b]) == "manager":
                 continue
             if (
@@ -764,7 +841,7 @@ def deterministic(text, language="en"):
             candidate = Span(*match.span("company"), "ORG")
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
-    found.extend(proper_names(text, found))
+    found.extend(proper_names(text, found, language))
     for match in RARE.finditer(text):
         candidate = Span(*match.span(), "DETAIL")
         if not any(candidate.overlaps(s) for s in found):

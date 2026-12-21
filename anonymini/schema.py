@@ -3,7 +3,10 @@
 import json
 import re
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
+
+from .characters import BOUNDARIES
 
 KINDS = (
     "PERSON",
@@ -98,44 +101,64 @@ class View:
     turns: tuple[Turn, ...]
 
 
+def safe_char(c: str) -> bool:
+    """Use the same Unicode 14.0 admission table as the native runner."""
+    if c.isascii():
+        return " " <= c <= "~"
+    return bisect_right(BOUNDARIES, ord(c)) % 2 == 1
+
+
+def validate_view(view: View) -> None:
+    """Enforce the same admission contract on direct calls as on JSON input."""
+    if not isinstance(view, View):
+        raise Reject("schema")
+    if view.language not in LANGUAGES:
+        raise Reject("language")
+    if (
+        view.view not in ("private", "shared")
+        or not isinstance(view.turns, tuple)
+        or not 1 <= len(view.turns) <= MAX_TURNS
+    ):
+        raise Reject("schema")
+    total = 0
+    for turn in view.turns:
+        if not isinstance(turn, Turn):
+            raise Reject("schema")
+        speaker, text = turn.speaker, turn.text
+        if speaker not in ("A", "B") or not isinstance(text, str):
+            raise Reject("schema")
+        if len(text) > MAX_BYTES:
+            raise Reject("size")
+        if not text.strip():
+            raise Reject("schema")
+        if len(text) > MAX_CHARS:
+            raise Reject("size")
+        # One paragraph per turn. Invisible controls and mixed-script confusables
+        # are grounds to abstain, never silently stripped to change offsets.
+        if not all(map(safe_char, text)):
+            raise Reject("unsafe_unicode")
+        if re.search(r"[\[\]{}<>]", text) or unicodedata.normalize("NFKC", text) != text:
+            raise Reject("unsafe_markup")
+        total += len(text.encode())
+    if total > MAX_BYTES:
+        raise Reject("size")
+    if view.view == "private" and len({t.speaker for t in view.turns}) != 1:
+        raise Reject("mixed_views")
+
+
 def parse(value: object) -> View:
     if not isinstance(value, dict) or set(value) != {"language", "view", "turns"}:
         raise Reject("schema")
     if value["language"] not in LANGUAGES:
         raise Reject("language")
     items = value["turns"]
-    if (
-        value["view"] not in ("private", "shared")
-        or not isinstance(items, list)
-        or not 1 <= len(items) <= MAX_TURNS
-    ):
+    if not isinstance(items, list) or not 1 <= len(items) <= MAX_TURNS:
         raise Reject("schema")
     turns = []
-    total = 0
     for item in items:
         if not isinstance(item, dict) or set(item) != {"speaker", "text"}:
             raise Reject("schema")
-        speaker, text = item["speaker"], item["text"]
-        if speaker not in ("A", "B") or not isinstance(text, str) or not text.strip():
-            raise Reject("schema")
-        if len(text) > MAX_CHARS:
-            raise Reject("size")
-        # One paragraph per turn. Invisible controls and mixed-script confusables
-        # are grounds to abstain, never silently stripped to change offsets.
-        if any(
-            unicodedata.category(c)[0] == "C"
-            or c in "\u2028\u2029"
-            or len(c.casefold()) != 1
-            or (c.isalpha() and "LATIN" not in unicodedata.name(c, ""))
-            for c in text
-        ):
-            raise Reject("unsafe_unicode")
-        if re.search(r"[\[\]{}<>]", text) or unicodedata.normalize("NFKC", text) != text:
-            raise Reject("unsafe_markup")
-        total += len(text.encode())
-        turns.append(Turn(speaker, text))
-    if total > MAX_BYTES:
-        raise Reject("size")
-    if value["view"] == "private" and len({t.speaker for t in turns}) != 1:
-        raise Reject("mixed_views")
-    return View(value["language"], value["view"], tuple(turns))
+        turns.append(Turn(item["speaker"], item["text"]))
+    view = View(value["language"], value["view"], tuple(turns))
+    validate_view(view)
+    return view

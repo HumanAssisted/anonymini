@@ -23,7 +23,7 @@ from .readings import readings
 
 # Keep IDs and corresponding approvals stable for unchanged fictional rows.
 ID_NAMESPACE = "fiction-v4"
-EDITION = "fiction-v9"
+EDITION = "fiction-v10"
 SEED = 1729
 SPLITS = ("train", "validation")
 
@@ -34,6 +34,16 @@ def serialized(value) -> str:
 
 def digest(value) -> str:
     return hashlib.sha256(serialized(value).encode()).hexdigest()
+
+
+def slot_boundary(language, prefix, value):
+    """Keep Spanish al / del in the literal text, outside the marked noun."""
+    if language == "es" and value.startswith("el "):
+        # Authored slots use the lowercase article, never an El in a name.
+        before = prefix[:-1].rsplit(" ", 1)[-1] if prefix.endswith(" ") else ""
+        if before in {"a", "de", "A", "De"}:
+            return prefix[:-1] + "l ", value[3:]
+    return prefix, value
 
 
 def paragraphs(split: str):
@@ -87,7 +97,7 @@ def paragraphs(split: str):
                     cycle, position = divmod(sample, len(values))
                     rng = random.Random(digest([SEED, split, family, slot, cycle]))
                     rng.shuffle(values)
-                    value = values[position]
+                    text, value = slot_boundary(language, text, values[position])
                     if kind is not None:
                         spans.append(Span(len(text), len(text) + len(value), kind))
                     text += value

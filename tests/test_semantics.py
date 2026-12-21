@@ -14,7 +14,42 @@ from research.review import ticket
 from .test_pipeline import render, request
 
 
+class PossessionTests(unittest.TestCase):
+    def test_one_sided_addressee_and_returns(self):
+        for lang, first, second, label in (
+            (
+                "en",
+                "I found your blue suitcase with a brass clasp.",
+                "Please collect your bag.",
+                "your [SUITCASE_1]",
+            ),
+            ("sv", "Din Kalvo telefon är här.", "Din telefon återlämnades.", "Din [PHONE_1]"),
+            ("sv", "Din Kalvo dator är här.", "Din dator lämnades.", "Din [COMPUTER_1]"),
+            ("es", "Tu maleta Kalvo está aquí.", "Tu maleta volvió.", "Tu [SUITCASE_1]"),
+        ):
+            with self.subTest(lang=lang, label=label):
+                value = request(first, second, language=lang, scope="private")
+                value["turns"][1]["speaker"] = "A"
+                turns = draft(parse(value))["turns"]
+                self.assertIn(label, turns[0]["text"])
+                self.assertIn(label, turns[1]["text"])
+
+    def test_second_person_cannot_pick_up_my_item(self):
+        value = request(
+            "I found my blue suitcase with a brass clasp.",
+            "Please collect your bag.",
+            scope="private",
+        )
+        value["turns"][1]["speaker"] = "A"
+        self.assertEqual(draft(parse(value))["turns"][1]["text"], "Please collect your bag.")
+
+
 class MoneyTests(unittest.TestCase):
+    def test_spelled_money_cannot_end_or_start_with_a_separate_hyphen(self):
+        for raw in ("twenty- dollars", "--twenty dollars", "a -hundred dollars"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(Reject, "amount"):
+                amount(raw)
+
     def test_powers_of_ten_and_capped_upper_tail(self):
         for source, expected in (
             ("£0", "ZERO"),

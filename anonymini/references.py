@@ -19,9 +19,10 @@ _GENERAL = {
 # redaction. Keep ownership cues visible when part of a predicted span.
 _ALIASES = {
     "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
-    "sv": "fiolfodral(?:et)?|gitarrfodral(?:et)?|cellofodral(?:et)?|instrumentfodral(?:et)?|resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn",
-    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|ordenador",
+    "sv": "fiolfodral(?:et)?|gitarrfodral(?:et)?|cellofodral(?:et)?|instrumentfodral(?:et)?|resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen",
+    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador",
 }
+_SV_OWNED = "bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil"
 _COLORS = {
     "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold",
     "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
@@ -35,7 +36,9 @@ _REF = {
     ),
     "sv": re.compile(
         rf"\b(?:(?:den|det|min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
-        rf"(?:{_ALIASES['sv']})\b",
+        rf"(?:{_ALIASES['sv']})\b|"
+        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?"
+        rf"(?:{_SV_OWNED})\b",
         re.I,
     ),
     "es": re.compile(
@@ -50,7 +53,7 @@ _INDEFINITE = {"a", "an", "another", "other", "en", "ett", "un", "una", "otra", 
 _QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
 # A compound modifier does not establish an object mention ("the bag maker").
 _FOLLOWS = re.compile(
-    r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
+    r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|returned|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
     r"before|after|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
@@ -61,12 +64,12 @@ _FOLLOWS = re.compile(
 _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
-        r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|försvann|saknas|måste|har|hade|behöver|"
+        r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
         r"din|min|här|där|i|på|till|för|vid|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker)\b)",
         re.I,
     ),
     "es": re.compile(
-        r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
+        r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|volvió|regresó|devolvieron|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
         r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|en|a|al)\b)",
         re.I,
     ),
@@ -168,9 +171,9 @@ _FEATURE_CUE = {
     "es": re.compile(r"\b(?:el|la) (?:de|con|que (?:tiene|lleva)) +", re.I),
 }
 _CLAUSE = re.compile(
-    r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
-    r"är|var|kom|har|behöver|tillhör|ligger|låg|stod|stannade|försvann|saknas|snälla|själv|först|här|där|nu|om|men|och|eller|"
-    r"es|era|está|fue|llegó|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
+    r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|returned|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
+    r"är|var|kom|har|behöver|tillhör|ligger|låg|stod|stannade|återlämnades|lämnades|försvann|saknas|snälla|själv|först|här|där|nu|om|men|och|eller|"
+    r"es|era|está|fue|llegó|volvió|regresó|devolvieron|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
     re.I,
 )
 _ARTICLES = set("a an the en ett den det un una el la".split())
@@ -286,7 +289,6 @@ def object_links(view, groups):
     """Return offset-bound substitutions. No map or ID leaves this view."""
     if not any(s.kind == "DETAIL" for spans in groups for s in spans):
         return {}
-    speakers = {turn.speaker for turn in view.turns}
     lang = view.language
     objects = []
     counts = Counter()
@@ -296,7 +298,9 @@ def object_links(view, groups):
     mark_ref = _brand_pattern(view, groups)
     for i, (turn, spans) in enumerate(zip(view.turns, groups, strict=True)):
         text = turn.text
-        other = next(iter(speakers - {turn.speaker}), None)
+        # A one-sided transcript can still address "your bag". Keep that role
+        # separate from both "my bag" and an unknown third party.
+        other = "B" if turn.speaker == "A" else "A"
         quoted = bool(_QUOTED.search(text))
         candidates, brand_refs = _candidates(text, spans, lang, mark_ref, quoted)
         for s, annotated in sorted(candidates.items()):
@@ -312,7 +316,7 @@ def object_links(view, groups):
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)
-                and re.match(rf" +(?:{_COLORS[lang]}\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)", text[s.end :])
+                and re.match(rf" +(?:(?:{_COLORS[lang]})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)", text[s.end :])
             ):
                 raise Reject("recognition")
             if short and not annotated and (quoted or not _AFTER[lang].match(text[s.end :])):

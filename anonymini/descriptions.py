@@ -378,11 +378,13 @@ BRANDED = {
         + _MARK
         + r"[ -]"
         + _MOD
-        + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|cykel[n]?|bil(?:en)?|dator[n]?)\b"
+        + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|cykel[n]?|bil(?:en)?|dator[n]?|(?:mobil|telefon)(?:en)?)\b"
     ),
     "es": re.compile(
         r"\b(?i:mi|tu|su|la|el|esa|ese|una?) +"
-        r"(?:maleta|bolso|mochila|equipaje|bicicleta|coche|reloj) +" + _MARK + r"\b"
+        r"(?:maleta|bolso|mochila|equipaje|bicicleta|coche|reloj|móvil|teléfono|ordenador) +"
+        + _MARK
+        + r"\b"
     ),
 }
 # Model names need not be in a brand list. Limit the implicit noun to an

@@ -148,6 +148,57 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual(probe_hits([target], [name]), 0)
             self.assertEqual(probe_hits([target + " " + name.upper()], [name]), 1)
 
+    def test_spanish_prepositions_contract_outside_marked_nouns(self):
+        from research.corpus import slot_boundary
+
+        self.assertEqual(
+            slot_boundary("es", "Después de ", "el ensayo"), ("Después del ", "ensayo")
+        )
+        self.assertEqual(slot_boundary("es", "Voy a ", "el puerto"), ("Voy al ", "puerto"))
+        for text, value in (
+            ("La foto de ", "El Prado"),
+            ("La foto de ", "la casa"),
+            ("Pide ", "el coche"),
+        ):
+            self.assertEqual(slot_boundary("es", text, value), (text, value))
+        for row in paragraphs("train"):
+            if row["language"] == "es":
+                self.assertNotRegex(row["text"], r"\b(?:a|de) el\b")
+                if row["text"].startswith("Después del "):
+                    self.assertTrue(render(row).startswith("Después del [EVENT_"))
+
+    def test_corrections_must_work_with_the_actual_merge_and_policy(self):
+        from unittest.mock import patch
+
+        row = next(
+            r for r in paragraphs("train") if r["text"].startswith("To be clear, Ari Lund is")
+        )
+        negative = next(r for r in paragraphs("train") if not r["spans"])
+        conflict = [{"start": 13, "end": 24, "kind": "ORG"}]
+        self.assertIn("[ORG_1]", render(dict(row, spans=conflict)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.jsonl"
+            for record, spans, reason in (
+                (row, conflict, "conflict"),
+                (negative, [], "review_schema"),
+            ):
+                decision = {
+                    "id": record["id"],
+                    "binding": ticket(record)["binding"],
+                    "reviewer": "human",
+                    "decision": "correct",
+                    "spans": spans,
+                }
+                path.write_text(serialized(decision))
+                with (
+                    patch("research.review.paragraphs", return_value=[record]),
+                    self.assertRaisesRegex(Reject, reason),
+                ):
+                    reviewed("train", path)
+            path.write_text(serialized(dict(decision, binding=1, decision="approve")))
+            with self.assertRaisesRegex(Reject, "review_schema"):
+                reviewed("train", path)
+
     def test_content_bound_review(self):
         first = next(paragraphs("train"))
         queue = ticket(first)

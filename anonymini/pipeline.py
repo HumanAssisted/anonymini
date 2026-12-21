@@ -38,7 +38,7 @@ PROTECTED = re.compile(
     r"\b(?:nobody|nothing|none|no one|neither|nor|without|hardly|never|someone|"
     r"\w+n't|reject\w*|cancel\w*|revok\w*|disagree\w*|den(?:y|ied)|"
     r"not|no|never|cannot|can't|won't|don't|didn't|wouldn't|might|maybe|may|could|"
-    r"if|unless|but|refus\w*|propos\w*|offer\w*|consent\w*|agree\w*|sign\w*|approv\w*|"
+    r"if|unless|but|even|except|perhaps|probably|refus\w*|propos\w*|offer\w*|consent\w*|agree\w*|sign\w*|approv\w*|"
     r"accept\w*|withdr\w*|draft|review\w*|declin\w*|ow(?:e[ds]?|ing)|paid|pay|will|can|"
     r"promis(?:e[sd]?|ing)|lovar|lovat|lovades?|löften?|promet\w*|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
@@ -107,6 +107,9 @@ SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nuev
 _CITY_ALIASES = {
     "estocolmo": "stockholm",
     "gothenburg": "göteborg",
+    "gotemburgo": "göteborg",
+    "mánchester": "manchester",
+    "marsella": "marseille",
     "londres": "london",
     "parís": "paris",
     "köpenhamn": "copenhagen",
@@ -145,8 +148,6 @@ PREFIXES = {clean(word) for word in NON_NAMES} | FUNCTION_WORDS
 def refine(text, s):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
-    if s.kind == "PERSON" and clean(text[a:b]).endswith("'s"):
-        b -= 2
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
             if clean(part.group().strip().rstrip(".")) not in PREFIXES:
@@ -162,6 +163,10 @@ def refine(text, s):
             a += 1
         while a < b and text[b - 1] in ".,;:!?() \t":
             b -= 1
+    if s.kind == "PERSON" and clean(text[a:b]).endswith("'s"):
+        b -= 2
+        if b == a or text[b - 1] in ".,;:!?() \t" or clean(text[a:b]).endswith("'s"):
+            raise Reject("ambiguous")
     if s.kind == "DETAIL":
         if PRODUCT_HEAD.match(text[b:]) and (product := PRODUCT_MODIFIER.fullmatch(text[a:b])):
             a += product.start("mark")
@@ -201,7 +206,7 @@ def refine(text, s):
             r"\b(?:want|need|bring|take|send|give|get|return)\w*\b[^.!?]{0,48}$", text[:a], re.I
         )
     ):
-        b -= len(" back")
+        b = a + len(text[a : b - len(" back")].rstrip())
     value = text[a:b]
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
@@ -270,11 +275,16 @@ def refine(text, s):
     return Span(a, b, s.kind)
 
 
+# A day before "may" needs a year to distinguish it from "15 may refuse".
+# Do not relax the auxiliary-verb guard on ambiguous bare phrases.
+MAY_DATE = re.compile(
+    r"(?:may +(?:\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:,? +\d{4})?)|\d{1,2} +may +\d{4})"
+)
+
+
 def protected(value, kind):
-    # Only an actual calendar expression can exempt the auxiliary "may".
-    return PROTECTED.search(clean(value)) and not (
-        kind == "DATE" and re.fullmatch(r"may +\d{1,4}(?:,? +\d{4})?", clean(value))
-    )
+    normalized = clean(value)
+    return PROTECTED.search(normalized) and not (kind == "DATE" and MAY_DATE.fullmatch(normalized))
 
 
 # A proper noun after "from" or "to" may name a person, firm, event
@@ -412,7 +422,7 @@ def corroborate(view, groups):
             if any(start < span.end and span.start < stop for span in spans):
                 continue
             middle = bool(turn.text[:start].strip()) and not turn.text[:start].rstrip().endswith(
-                (".", "!", "?")
+                (".", "!", "?", "¿", "¡")
             )
             occurrences[word].append((i, start, stop, middle))
     for word, hits in occurrences.items():
@@ -458,6 +468,8 @@ def aliases(view, groups):
             if span.kind != "PERSON":
                 continue
             name = name_key(span.source(turn.text)).removesuffix("'s")
+            if not name or name.endswith("'s"):
+                raise Reject("ambiguous")
             values.add(name)
             if (
                 view.language == "sv"
@@ -648,10 +660,14 @@ class Renderer:
             kind = "GROUP"
         elif kind == "DETAIL":
             kind = detail_kind(value, LANGUAGES[self.index])
+        suffix = ""
         if kind == "PERSON":
             if value.endswith("'s"):
-                return self.replace("PERSON", original[:-2]) + original[-2:]
+                suffix = original[-2:]
+                original = original[:-2]
             value = name_key(original)
+            if not value or value.endswith("'s"):
+                raise Reject("ambiguous")
             names = self.people.get(value, set())
             if len(names) > 1:
                 raise Reject("ambiguous")
@@ -698,7 +714,7 @@ class Renderer:
             kind = "DURATION_" + duration(value)
         table = self.ids[kind]
         number = table.setdefault(value, len(table) + 1)
-        return f"[{kind}_{number}]"
+        return f"[{kind}_{number}]" + suffix
 
     def render(self, text, spans, turn_index=0):
         return self.render_with_replacements(text, spans, turn_index)[0]
@@ -921,19 +937,23 @@ def draft(view: View, detector=None):
     return _trace_draft(view, detector)[0]
 
 
-def _trace_draft(view, detector):
-    """Expose the final edited intervals to local evaluation only, after every check."""
+def _trace_draft(view, detector, *, include_replacements=False):
+    """Expose the final edits to local evaluation only, after every check."""
     groups = detect(view, detector)
+    values = []
     renderer = Renderer(view, groups)
     speakers = {}
     turns = []
     for index, (turn, spans) in enumerate(zip(view.turns, groups, strict=True)):
         if turn.speaker not in speakers:
             speakers[turn.speaker] = "Speaker " + secrets.token_hex(12)
-        turns.append(
-            {"speaker": speakers[turn.speaker], "text": renderer.render(turn.text, spans, index)}
-        )
+        text, replacements = renderer.render_with_replacements(turn.text, spans, index)
+        if include_replacements:
+            values.append(replacements)
+        turns.append({"speaker": speakers[turn.speaker], "text": text})
     result = {"status": "review", "turns": turns}
     if residual(validate_envelope(view, result)):
         raise Reject("residual")
+    if include_replacements:
+        return result, groups, values
     return result, groups
