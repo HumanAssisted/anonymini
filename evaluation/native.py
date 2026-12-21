@@ -6,15 +6,17 @@ Each invocation runs one child model. The parent keeps only metrics and hashes.
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 import platform
-import resource
 import shutil
 import statistics
 import subprocess
 import sys
+import threading
 import time
+import tomllib
 import unicodedata
 import uuid
 from collections import Counter
@@ -30,7 +32,7 @@ from .hardware import hardware, python_version
 # group names from local worker output into an aggregate.
 GROUPS = {
     "examples": {"examples": 13},
-    "latency": {"examples": 13, "transfer": 90},
+    "latency": {"examples": 13, "transfer": 90, "short": 72, "long": 27, "near_limit": 3},
     "authored": {
         "examples": 13,
         "validation": 207,
@@ -62,6 +64,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Let oversized fixtures reach the same front-door refusal on both backends.
 FRAME_LIMIT = 2 * MAX_BYTES
 ADAPTER = "48e253ee81d775fddbceaac9dbe703de20c7c621ffc4cbc3c2d35fcfad073a3b"
+LIBRARIES = ("torch", "transformers", "safetensors", "peft", "tokenizers")
 THREADS = (
     "RAYON_NUM_THREADS",
     "OMP_NUM_THREADS",
@@ -96,6 +99,33 @@ def examples():
         yield path.stem, strict_json(path.read_bytes())
 
 
+def single_turns():
+    """72 short, 27 longer, and 3 near-capacity single-paragraph requests."""
+    from .narratives import cases
+
+    counts = Counter()
+    controls = {}
+    for group, short, long in cases():
+        language = short[0].language
+        yield "short", private(short[0].turns[0].text, language)
+        if counts[language, group] < 3:
+            yield "long", private(long[0].turns[0].text, language)
+        counts[language, group] += 1
+        if group == "clean":
+            controls.setdefault(language, []).append(
+                (short[0].turns[0].text, long[0].turns[0].text)
+            )
+    for language, passages in sorted(controls.items()):
+        # Concatenate only clean synthetic controls. Swedish takes more tokens.
+        parts = [b for _, b in passages[:3]]
+        if language == "sv":
+            intro, core, _ = parts[-1].partition(passages[2][0])
+            parts[-1] = intro + core
+        elif language == "en":
+            parts.extend(a for a, _ in passages[3:5])
+        yield "near_limit", private(" ".join(parts), language)
+
+
 def requests(suite, data=None):
     from .score import SUITES, fixtures, request
 
@@ -109,6 +139,7 @@ def requests(suite, data=None):
             yield "examples", value
         for item, _ in fixtures("transfer"):
             yield "transfer", asdict(request(item))
+        yield from single_turns()
     elif suite == "field":
         from .field import paragraphs
         from .sources import documents
@@ -228,6 +259,14 @@ def review_wire(raw, model):
 
 def worker(adapter):
     """Same request boundary and timer placement as rust/examples/measure.rs."""
+    import logging
+
+    # Suppress a fixed import-time PyTorch warning about unsupported macOS
+    # training redirects. The supervisor rejects any other stderr output.
+    if sys.platform == "darwin":
+        logging.getLogger("torch.distributed.elastic.multiprocessing.redirects").addFilter(
+            lambda r: r.getMessage() != "NOTE: Redirects are currently not supported in MacOs."
+        )
     start = time.perf_counter_ns()
     model = python_model(adapter)
     header = {"backend": "python", "load_ns": time.perf_counter_ns() - start}
@@ -284,6 +323,8 @@ def fingerprint():
         for name in (
             "evaluation/native.py",
             "evaluation/performance.py",
+            "evaluation/narratives.py",
+            "evaluation/narratives.jsonl",
             "evaluation/hardware.py",
             "evaluation/field.py",
             "evaluation/sources.py",
@@ -301,6 +342,40 @@ def fingerprint():
         )
     )
     return {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in sorted(paths)}
+
+
+def rust_revision():
+    """Check the exact benchmark build, including the embedded policy and helpers."""
+    sha = hashlib.sha256()
+    for path, pin in sorted(fingerprint().items()):
+        if path.startswith("rust/"):
+            sha.update(path.encode() + b"\0")
+            sha.update(bytes.fromhex(pin))
+    return sha.hexdigest()
+
+
+def runtime_versions():
+    # Reading distribution metadata keeps the parent free of torch and CUDA.
+    return {name: importlib.metadata.version(name) for name in LIBRARIES}
+
+
+def wait_usage(child):
+    """Reap just this child. Other helpers (ps, vm_stat) must not affect CPU or RSS."""
+    deadline = time.monotonic() + 30
+    while True:
+        pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+        if pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            return usage
+        if time.monotonic() >= deadline:
+            raise ValueError("worker exit timeout")
+        time.sleep(0.002)
+
+
+def drain(stream, diagnostic):
+    # Drain without logging or storing arbitrary dependency diagnostics.
+    while stream.read(8192):
+        diagnostic.set()
 
 
 def rss_mib(pid):
@@ -382,7 +457,10 @@ def reference_run(path, protocol):
 
 
 def worker_header(intro, native, ready_ns):
-    keys = {"backend", "load_ns"} | ({"debug_assertions"} if native else set())
+    keys = {"backend", "load_ns"}
+    if native:
+        keys.update({"debug_assertions", "version", "default_sha256", "source_sha256"})
+        expected = tomllib.loads((ROOT / "rust/Cargo.toml").read_text())["package"]["version"]
     if (
         not isinstance(intro, dict)
         or set(intro) != keys
@@ -395,7 +473,12 @@ def worker_header(intro, native, ready_ns):
             else ("python",)
         )
         or native
-        and intro["debug_assertions"] is not False
+        and (
+            intro["debug_assertions"] is not False
+            or intro["default_sha256"] != ADAPTER
+            or intro["version"] != expected
+            or intro["source_sha256"] != rust_revision()
+        )
     ):
         raise ValueError("invalid worker startup")
     return intro["backend"]
@@ -436,8 +519,12 @@ def measure(args):
     else:
         passes = [(1, requests(args.suite, args.data))]
     check_resources(args.output.parent)
+    from research.resources import monitoring
+
     protocol = {
         "python": list(sys.version_info[:3]),
+        "libraries": runtime_versions(),
+        "monitor_swap": monitoring(),
         "unicode": unicodedata.unidata_version,
         "warmup": len(bench) if args.suite == "latency" else 0,
         "repeats": args.repeats if args.suite == "latency" else 1,
@@ -472,9 +559,12 @@ def measure(args):
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         env=os.environ.copy(),
     )
+    diagnostic = threading.Event()
+    reader = threading.Thread(target=drain, args=(child.stderr, diagnostic), daemon=True)
+    reader.start()
     try:
         intro = strict_json(child.stdout.readline(1024))
         ready_ns = time.perf_counter_ns() - cold
@@ -542,21 +632,28 @@ def measure(args):
                     )
             rss_samples.append(rss_mib(child.pid))
         child.stdin.close()
-        if child.wait(timeout=30) or child.stdout.read(1):
-            raise ValueError("invalid worker exit")
+        usage = wait_usage(child)
+        elapsed_ns = time.monotonic_ns() - process_start
+        reader.join(timeout=5)
+        if child.returncode or reader.is_alive() or diagnostic.is_set() or child.stdout.read(1):
+            raise ValueError("invalid worker exit or diagnostic")
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=30)
+        reader.join(timeout=5)
+        child.stderr.close()
         child.stdout.close()
         child.stdin.close()
-    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    peak = usage.ru_maxrss
     if before != fingerprint() or (args.runner and binary != digest(args.runner.read_bytes())):
         raise ValueError("implementation changed during benchmark")
     report = {
         "backend": backend,
         "runner_sha256": binary,
         "started_ns": process_start,
+        "worker_cpu_s": usage.ru_utime + usage.ru_stime,
+        "worker_wall_s": elapsed_ns / 1e9,
         "debug_assertions": intro.get("debug_assertions"),
         **protocol,
         "first_call_ms": first_call / 1e6,

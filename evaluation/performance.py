@@ -10,7 +10,17 @@ from pathlib import Path
 from anonymini.schema import strict_json
 
 from .field import REASONS
-from .native import ADAPTER, GROUPS, SUITES, THREADS, compare, digest, encoded, fingerprint
+from .native import (
+    ADAPTER,
+    GROUPS,
+    LIBRARIES,
+    SUITES,
+    THREADS,
+    compare,
+    digest,
+    encoded,
+    fingerprint,
+)
 
 SHA256 = re.compile("[a-f0-9]{64}")
 OUTCOMES = REASONS | {"review", "pattern_limit"}
@@ -28,12 +38,14 @@ PROTOCOL = (
     "warmup",
     "repeats",
     "thread_limits",
+    "libraries",
+    "monitor_swap",
     "python",
     "unicode",
 )
 REPORT_FIELDS = set(PROTOCOL) | set(
     "backend runner_sha256 started_ns debug_assertions implementation boot_sha256 "
-    "first_call_ms first_pass ready_ms load_ms peak_mib rss_mib review pipe groups "
+    "first_call_ms first_pass ready_ms load_ms peak_mib rss_mib review pipe groups worker_cpu_s worker_wall_s "
     "timing_by_outcome timing_by_turns outcomes rows".split()
 )
 
@@ -69,6 +81,11 @@ def clean(report, n):
     ):
         raise ValueError("invalid measurement shape")
     measurements = {k: positive(report[k]) for k in ("load_ms", "ready_ms", "peak_mib")}
+    for key in ("worker_cpu_s", "worker_wall_s"):
+        measurements[key] = positive(report[key])
+    measurements["cpu_per_wall"] = round(
+        measurements["worker_cpu_s"] / measurements["worker_wall_s"], 4
+    )
     samples = [positive(v) for v in report["rss_mib"]]
     if len(samples) < 2 or measurements["ready_ms"] < measurements["load_ms"]:
         raise ValueError("missing startup data")
@@ -115,6 +132,15 @@ def clean(report, n):
         raise ValueError("unknown turn group")
     for k, sample in parts.items():
         measurements[k + "_turn"] = timing(sample)
+    if report["suite"] == "latency" and (
+        {k: sample["count"] for k, sample in parts.items()}
+        != {
+            "single": 103 * report["repeats"],
+            "multiple": 102 * report["repeats"],
+        }
+        or len({r[1] for r in report["rows"]}) != SUITES["latency"]
+    ):
+        raise ValueError("unbalanced latency fixtures")
     if sum(sample["count"] for sample in parts.values()) != n:
         raise ValueError("invalid turn counts")
     return measurements
@@ -167,6 +193,17 @@ def validate(report, *, native):
     ):
         raise ValueError("expected a Python reference")
     version = report["python"]
+    libraries = report["libraries"]
+    if (
+        not isinstance(libraries, dict)
+        or set(libraries) != set(LIBRARIES)
+        or any(
+            not isinstance(v, str) or not re.fullmatch(r"\d+(?:\.\d+){1,4}(?:\+cpu)?", v)
+            for v in libraries.values()
+        )
+        or type(report["monitor_swap"]) is not bool
+    ):
+        raise ValueError("unknown runtime")
     if (
         system not in {"Darwin", "Linux"}
         or report["machine"] not in {"arm64", "aarch64", "x86_64"}
@@ -228,10 +265,26 @@ def trial(reference, native, implementation):
         ).get("count"):
             raise ValueError("mismatched turn counts")
         # Compare subgroups only when the same requests had the same dispositions.
-        if group in python and group in rust and (not differences or group.endswith("_turn")):
+        if group in python and group in rust and not differences:
             comparisons[group] = round(python[group]["p50_ms"] / rust[group]["p50_ms"], 3)
+    # Count a mismatching fixture once regardless of the number of passes.
+    # Both sides have identical, independently validated repeated rows.
+    size = SUITES[reference["suite"]]
+    transitions = Counter(
+        f"{kind}/{left}/{right}" for i, kind, left, right in differences if i < size
+    )
     return {
         **{k: native[k] for k in PROTOCOL if k != "python"},
+        "fixtures": size,
+        "mismatched_fixtures": sum(transitions.values()),
+        "transitions": dict(transitions),
+        "turn_fixtures": {
+            k: v["count"] // reference["repeats"] for k, v in reference["timing_by_turns"].items()
+        },
+        "start_gap_s": round(abs(reference["started_ns"] - native["started_ns"]) / 1e9, 3),
+        "reference_id": digest(
+            encoded([reference[k] for k in ("started_ns", "boot_sha256", "requests_sha256")])
+        ),
         "python_version": native["python"],
         "first": "python" if reference["started_ns"] < native["started_ns"] else "rust",
         "subgroup_median_ratio_python_over_rust": comparisons,
@@ -242,12 +295,12 @@ def trial(reference, native, implementation):
         "python_outcomes": outcomes(reference["rows"]),
         "rust_outcomes": outcomes(native["rows"]),
         "parity": parity,
-        "median_ratio_python_over_rust": round(
-            python["review"]["p50_ms"] / rust["review"]["p50_ms"], 3
-        ),
-        "throughput_ratio_rust_over_python": round(
-            rust["review"]["views_per_s"] / python["review"]["views_per_s"], 3
-        ),
+        "median_ratio_python_over_rust": None
+        if differences
+        else round(python["review"]["p50_ms"] / rust["review"]["p50_ms"], 3),
+        "throughput_ratio_rust_over_python": None
+        if differences
+        else round(rust["review"]["views_per_s"] / python["review"]["views_per_s"], 3),
     }
 
 
@@ -262,12 +315,16 @@ def main():
     results = []
     seen = set()
     for reference, rust in args.pair:
-        if rust.resolve() in seen:
+        native = strict_json(rust.read_bytes())
+        result = trial(strict_json(reference.read_bytes()), native, code)
+        identity = (native["boot_sha256"], native["started_ns"])
+        if identity in seen:
             raise ValueError("duplicate native run")
-        seen.add(rust.resolve())
-        results.append(
-            trial(strict_json(reference.read_bytes()), strict_json(rust.read_bytes()), code)
-        )
+        seen.add(identity)
+        results.append(result)
+    reuse = Counter(r["reference_id"] for r in results)
+    for result in results:
+        result["reference_uses"] = reuse[result["reference_id"]]
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(
             {"code_sha256": digest(encoded(dict(sorted(code.items())))), "trials": results},

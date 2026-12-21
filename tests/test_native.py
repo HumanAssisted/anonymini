@@ -10,7 +10,7 @@ from research.export_rust import CHARACTERS, DESTINATION, PY_CHARACTERS, charact
 
 
 def reference_sample():
-    from evaluation.native import ADAPTER, THREADS
+    from evaluation.native import ADAPTER, LIBRARIES, THREADS
 
     sample = summary([1000000] * 13)
     return {
@@ -18,6 +18,10 @@ def reference_sample():
         "runner_sha256": None,
         "debug_assertions": None,
         "started_ns": 10,
+        "libraries": dict.fromkeys(LIBRARIES, "1.2.3"),
+        "monitor_swap": True,
+        "worker_wall_s": 1.0,
+        "worker_cpu_s": 0.85,
         "boot_sha256": "4" * 64,
         "python": [3, 11, 12],
         "unicode": "14.0.0",
@@ -147,12 +151,56 @@ class NativeTests(unittest.TestCase):
                 self.assertTrue(output.parent.is_dir())
                 self.assertFalse(output.parent.stat().st_mode & 0o077)
 
+    def test_fresh_process_priming_and_time_order(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from evaluation import startup
+
+        calls = []
+
+        def measurement(command, raw, expected):
+            calls.append(("rust" if command[0].endswith("runner") else "python", expected))
+            return 1000000 * len(calls), [expected, "digest"], 234, 0.24
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("evaluation.startup.runtime_versions", return_value={}),
+            patch("evaluation.startup.build_info", return_value={}),
+            patch("evaluation.startup.isolated", side_effect=measurement),
+            patch("evaluation.startup.check_resources"),
+            patch("evaluation.startup.hardware", return_value={"cpu_sha256": "b" * 64}),
+            patch("evaluation.startup.os.environ", dict.fromkeys(startup.THREADS, "1")),
+            patch("builtins.print"),
+        ):
+            runner, output = Path(tmp) / "runner", Path(tmp) / "test.json"
+            runner.write_bytes(b"test")
+            startup.measure(runner, Path("adapter"), output, 2)
+            data = strict_json(output.read_bytes())
+        self.assertEqual(data["priming_passes"], 1)
+        self.assertEqual(data["first"], ["python", "rust"])
+        self.assertEqual(len(calls), 6 * len(startup.FIXTURES))
+        self.assertEqual(
+            [c[0] for c in calls[:6]], ["rust", "python", "python", "rust", "rust", "python"]
+        )
+        self.assertEqual(data["trials"]["city"]["python"]["count"], 2)
+        self.assertEqual([v["wall_ms"] for v in data["trials"]["city"]["passes"]["rust"]], [4, 5])
+        self.assertEqual(data["trials"]["token_limit"]["outcome"], "size")
+        self.assertNotIn("digest", str(data))
+
     def test_reference_protocol_and_worker_identity_are_checked_early(self):
         import tempfile
         from pathlib import Path
         from unittest.mock import patch
 
-        from evaluation.native import boot_digest, reference_run, worker_header
+        from evaluation.native import (
+            ADAPTER,
+            boot_digest,
+            reference_run,
+            rust_revision,
+            worker_header,
+        )
 
         with (
             patch("evaluation.native.sys.platform", "linux"),
@@ -194,7 +242,14 @@ class NativeTests(unittest.TestCase):
                 f.write_bytes(encoded({**sample, **replacement}))
                 with self.assertRaisesRegex(ValueError, "protocol"):
                     reference_run(f, protocol)
-        valid = {"backend": "portable", "debug_assertions": False, "load_ns": 100}
+        valid = {
+            "backend": "portable",
+            "debug_assertions": False,
+            "load_ns": 100,
+            "version": "0.2.0",
+            "default_sha256": ADAPTER,
+            "source_sha256": rust_revision(),
+        }
         self.assertEqual(worker_header(valid, True, 101), "portable")
         with patch("evaluation.native.sys.platform", "linux"), self.assertRaises(ValueError):
             worker_header({**valid, "backend": "accelerate"}, True, 101)
@@ -203,6 +258,9 @@ class NativeTests(unittest.TestCase):
             [],
             {},
             {**valid, "load_ns": True},
+            {**valid, "source_sha256": "0" * 64},
+            {**valid, "default_sha256": "0" * 64},
+            {**valid, "version": "0.1.0"},
             {**valid, "load_ns": 102},
             {**valid, "load_ns": 0},
             {**valid, "debug_assertions": True},
@@ -294,6 +352,10 @@ class NativeTests(unittest.TestCase):
             {"parity": {"exact": 12}},
             {"rows": native["rows"][:-1]},
             {"peak_mib": float("nan")},
+            {"worker_cpu_s": 0},
+            {"worker_wall_s": False},
+            {"libraries": {"extra": "1.2"}},
+            {"monitor_swap": 1},
             {"timing_by_outcome": {"PII": sample}},
             {"groups": ["examples"]},
             {"groups": {"examples": []}},
@@ -339,21 +401,34 @@ class NativeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trial({**python, "nice": 20}, {**native, "nice": 20}, {})
 
-        timed = summary([2345678] * 515)
-        rows = (python["rows"] + [["transfer", "b" * 64, "review", "c" * 64]] * 90) * 5
+        import hashlib
+
+        from evaluation.native import GROUPS
+
+        fixtures = list(requests("latency"))
+        self.assertEqual(len(fixtures), 205)
+        self.assertEqual(sum(len(v["turns"]) == 1 for _, v in fixtures), 103)
+        rows = [
+            [group, hashlib.sha256(encoded(v)).hexdigest(), "review", "c" * 64]
+            for group, v in fixtures
+        ] * 5
+        timed = summary([2345678] * len(rows))
         warm = {
             **python,
             "suite": "latency",
-            "warmup": 103,
+            "warmup": len(fixtures),
             "repeats": 5,
             "rows": rows,
-            "first_pass": summary([3456789] * 103),
-            "outcomes": {"review": 515},
+            "first_pass": summary([3456789] * len(fixtures)),
+            "outcomes": {"review": len(rows)},
             "review": timed,
             "pipe": timed,
-            "timing_by_turns": {"single": timed},
+            "timing_by_turns": {
+                "single": summary([2345678] * 515),
+                "multiple": summary([2345678] * 510),
+            },
             "timing_by_outcome": {"review": timed},
-            "groups": {"examples": summary([2345678] * 65), "transfer": summary([2345678] * 450)},
+            "groups": {name: summary([2345678] * (n * 5)) for name, n in GROUPS["latency"].items()},
         }
         other = {
             **warm,
@@ -365,7 +440,27 @@ class NativeTests(unittest.TestCase):
         }
         replay = trial(warm, other, {})
         self.assertEqual(replay["rust"]["groups"]["transfer"]["count"], 450)
-        self.assertEqual(replay["python"]["first_pass"]["count"], 103)
+        self.assertEqual(replay["python"]["first_pass"]["count"], 205)
+        self.assertEqual(replay["turn_fixtures"], {"single": 103, "multiple": 102})
+        with self.assertRaises(ValueError):
+            trial(warm, {**other, "timing_by_turns": {"single": timed}}, {})
+        mismatched = deepcopy(other)
+        for i in range(0, len(rows), 205):
+            mismatched["rows"][i][3] = "a" * 64
+            mismatched["rows"][i + 1][2:] = ["meaning", None]
+        mismatched["outcomes"] = {"review": len(rows) - 5, "meaning": 5}
+        mismatched["timing_by_outcome"] = {
+            "review": summary([2345678] * (len(rows) - 5)),
+            "abstain": summary([2345678] * 5),
+        }
+        diff = trial(warm, mismatched, {})
+        self.assertEqual(diff["mismatched_fixtures"], 2)
+        self.assertEqual(diff["parity"]["extra_abstention"], 5)
+        self.assertEqual(diff["transitions"]["extra_abstention/review/meaning"], 1)
+        self.assertEqual(diff["transitions"]["different_text/review/review"], 1)
+        self.assertEqual(diff["subgroup_median_ratio_python_over_rust"], {})
+        self.assertIsNone(diff["median_ratio_python_over_rust"])
+        self.assertIsNone(diff["throughput_ratio_rust_over_python"])
         self.assertEqual(replay["first"], "rust")
         with self.assertRaises(ValueError):
             trial(warm, {**other, "first_pass": sample}, {})
@@ -376,6 +471,100 @@ class NativeTests(unittest.TestCase):
         for reply in (None, [], {"status": "abstain", "reason": ["private"]}):
             with self.assertRaisesRegex(ValueError, "invalid worker response"):
                 normalized({}, reply)
+
+    def test_worker_pipe_uses_child_only_and_rejects_stderr(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from evaluation import native
+
+        original = subprocess.Popen
+        stub = (
+            "from evaluation import native;"
+            "native.python_model = lambda adapter: None;"
+            "native.worker(None)"
+        )
+        for warning in ("", "import sys; print('private',file=sys.stderr);"):
+            with (
+                self.subTest(warning=bool(warning)),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(native, "rss_mib", return_value=24),
+                patch.object(native, "runtime_versions", return_value={}),
+                patch.object(native, "check_resources"),
+                patch.object(native, "boot_digest", return_value="a" * 64),
+                patch.object(native, "hardware", return_value={"cpu_sha256": "b" * 64}),
+                patch.dict(native.os.environ, dict.fromkeys(native.THREADS, "1")),
+                patch("builtins.print"),
+                patch(
+                    "subprocess.Popen",
+                    side_effect=lambda _command, warning=warning, **kw: original(
+                        [sys.executable, "-B", "-S", "-c", warning + stub], cwd=native.ROOT, **kw
+                    ),
+                ),
+            ):
+                output = Path(tmp) / "output"
+                args = SimpleNamespace(
+                    runner=None,
+                    adapter=Path("fake"),
+                    suite="examples",
+                    data=None,
+                    reference=None,
+                    output=output,
+                )
+                if warning:
+                    with self.assertRaisesRegex(ValueError, "invalid worker exit"):
+                        native.measure(args)
+                    self.assertFalse(output.exists())
+                else:
+                    native.measure(args)
+                    data = strict_json(output.read_bytes())
+                    self.assertEqual(len(data["rows"]), 13)
+                    self.assertGreater(data["worker_cpu_s"], 0)
+                    self.assertGreater(data["worker_wall_s"], 0)
+                    self.assertGreater(data["peak_mib"], 0)
+
+    def test_reused_references_and_duplicate_native_runs(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from evaluation import performance
+
+        reference = reference_sample()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(performance, "fingerprint", return_value={}),
+        ):
+            source = Path(tmp) / "reference"
+            output = Path(tmp) / "aggregate"
+            source.write_bytes(encoded(reference))
+            cli = ["performance", "--output", str(output)]
+            for i in range(2):
+                path = Path(tmp) / f"rust{i}"
+                native = {
+                    **reference,
+                    "backend": "openblas",
+                    "started_ns": 13 + i,
+                    "runner_sha256": "0" * 64,
+                    "debug_assertions": False,
+                    "deferred": True,
+                }
+                path.write_bytes(encoded(native))
+                cli.extend(["--pair", str(source), str(path)])
+            with patch("sys.argv", cli):
+                performance.main()
+            data = strict_json(output.read_bytes())
+            self.assertEqual([t["reference_uses"] for t in data["trials"]], [2, 2])
+            self.assertEqual(data["trials"][0]["python"]["cpu_per_wall"], 0.85)
+            with (
+                patch("sys.argv", cli + cli[-3:]),
+                self.assertRaisesRegex(ValueError, "duplicate native"),
+            ):
+                performance.main()
 
     def test_export_matches_checked_in_policy(self):
         self.assertEqual(DESTINATION.read_text(encoding="utf-8"), export())
@@ -427,7 +616,13 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(review_wire(raw, None), {"status": "abstain", "reason": "size"})
 
     def test_performance_samples_and_refusal_accounting(self):
-        self.assertEqual(len(list(requests("latency"))), 103)
+        latency = list(requests("latency"))
+        self.assertEqual(len(latency), 205)
+        self.assertEqual(sum(k in {"examples", "transfer"} for k, _ in latency), 103)
+        longer = [v for k, v in latency if k == "near_limit"]
+        self.assertEqual({v["language"] for v in longer}, {"en", "es", "sv"})
+        for request in longer:
+            self.assertGreaterEqual(len(parse(request).turns[0].text.split()), 160)
         self.assertEqual(len(list(requests("authored"))), 1933)
         self.assertEqual(summary([1_000_000 * n for n in range(1, 21)])["p95_ms"], 19)
         left = [["example", "abc", "review", "result"]]

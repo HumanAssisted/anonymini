@@ -1,13 +1,14 @@
 """Compare new CLI processes, including verification, model loading and process exit.
 
 The operating system can cache files. Only the process is cold. Use release
-binaries and the two pinned local fictional examples on the same machine.
+binaries and the same fixed inputs on one machine. Prime each backend once.
 """
 
 import argparse
 import json
 import os
 import platform
+import resource
 import subprocess
 import sys
 import time
@@ -16,8 +17,8 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
-from anonymini.schema import strict_json
-from research.resources import single_job
+from anonymini.schema import MAX_BYTES, strict_json
+from research.resources import monitoring, single_job
 
 from .hardware import hardware
 from .native import (
@@ -30,10 +31,19 @@ from .native import (
     fingerprint,
     normalized,
     output_directory,
+    private,
+    runtime_versions,
     summary,
 )
 
-FIXTURES = {"city": "review", "decline": "instruction"}
+FIXTURES = {"city": "review", "district": "review", "token_limit": "size", "decline": "instruction"}
+
+
+def fixture_bytes(name):
+    # A valid single paragraph reaches both model paths but exceeds 256 words.
+    if name == "token_limit":
+        return encoded(private("yes " * 300))
+    return (ROOT / "examples" / f"{name}.json").read_bytes()
 
 
 def order(pass_number):
@@ -85,6 +95,37 @@ def invoke(command, raw, expected):
     return elapsed, result
 
 
+def sample():
+    # Measure just one subprocess in this interpreter, so RUSAGE_CHILDREN
+    # tracks the actual CLI peak independently of any preceding CLI.
+    duration, result = invoke(sys.argv[2:], sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
+    print(json.dumps([duration, result, peak, usage.ru_utime + usage.ru_stime]))
+
+
+def isolated(command, raw, expected):
+    # The extra interpreter and IPC are outside the child-process timer.
+    p = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from evaluation.startup import sample; sample()",
+            expected,
+            *command,
+        ],
+        input=raw,
+        capture_output=True,
+        timeout=150,
+    )
+    if p.returncode or p.stderr:
+        raise ValueError("unexpected CLI measurement failure")
+    duration, result, peak, cpu = strict_json(p.stdout)
+    if peak <= 0 or cpu <= 0:
+        raise ValueError("missing CLI usage")
+    return duration, result, round(peak, 1), round(cpu, 6)
+
+
 def measure(runner, adapter, output, passes):
     args = ["--adapter", str(adapter), "--expected-sha256", ADAPTER]
     commands = {
@@ -97,20 +138,27 @@ def measure(runner, adapter, output, passes):
     build = build_info(runner)
     trials = {}
     for fixture, expected in FIXTURES.items():
-        raw = (ROOT / "examples" / f"{fixture}.json").read_bytes()
+        raw = fixture_bytes(fixture)
+        usage = defaultdict(list)
         times = defaultdict(list)
         reference = None
-        for i in range(passes):
+        # Prime both paths with an untimed fresh process before alternating.
+        for i in range(-1, passes):
             for backend in order(i):
                 check_resources(output.parent)
-                elapsed, result = invoke(commands[backend], raw, expected)
+                elapsed, result, peak, cpu = isolated(commands[backend], raw, expected)
                 if reference is None:
                     reference = result
                 elif reference != result:
                     raise ValueError("different CLI outputs")
-                times[backend].append(elapsed)
+                if i >= 0:
+                    times[backend].append(elapsed)
+                    usage[backend].append(
+                        {"wall_ms": round(elapsed / 1e6, 3), "peak_mib": peak, "cpu_s": cpu}
+                    )
         trials[fixture] = {
             "outcome": expected,
+            "passes": dict(usage),
             "input_sha256": digest(raw),
             "python": summary(times["python"]),
             "rust": summary(times["rust"]),
@@ -121,6 +169,9 @@ def measure(runner, adapter, output, passes):
         raise ValueError("benchmark implementation changed")
     report = {
         "build": build,
+        "priming_passes": 1,
+        "monitor_swap": monitoring(),
+        "libraries": runtime_versions(),
         "python_version": list(sys.version_info[:3]),
         "unicode": unicodedata.unidata_version,
         "cpu_sha256": hardware()["cpu_sha256"],
