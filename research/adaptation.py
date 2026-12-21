@@ -15,13 +15,14 @@ from anonymini.__main__ import _Once
 from evaluation.diagnostics import budget, development_model, vacant, write_new
 from evaluation.hardware import hardware
 
-from . import blend, edge, privacy, reasons, role_training, roles
+from . import binding_training, bindings, blend, edge, privacy, reasons, role_training, roles
 from .corpus import SEED, annotations, digest
 from .infer import model_arguments, validate_arguments
 from .resources import MemoryPressure, runtime_limits
 from .review import _RECHECKS, TRAIN_REVIEW, VALIDATION_REVIEW
 
-ARMS = (*blend.ARMS, *reasons.ARMS, *role_training.ARMS)
+CONTEXT_ARMS = (*role_training.ARMS, *binding_training.ARMS)
+ARMS = (*blend.ARMS, *reasons.ARMS, *CONTEXT_ARMS)
 
 
 def inputs(arm, selection, check):
@@ -39,6 +40,8 @@ def inputs(arm, selection, check):
     val, val_id = prepare("validation")
     if train_id != selection["train_sha256"] or val_id != selection["validation_sha256"]:
         raise ValueError("parent data changed")
+    if arm in binding_training.ARMS:
+        return binding_training.inputs(base, val, arm, check)
     if arm in role_training.ARMS:
         return role_training.inputs(base, val, arm, check)
     if arm in reasons.ARMS:
@@ -133,7 +136,18 @@ def recipe(args, selection, design):
     )
     if args.size == "mbert":
         files.append(root / "mbert.py")
-    is_role = args.arm in role_training.ARMS
+    paired = args.arm in binding_training.ARMS
+    if paired:
+        files.extend(
+            [
+                root / "bindings.py",
+                root / "binding_training.py",
+                bindings.DATA,
+                bindings.LEDGER,
+                root.parent / "evaluation" / "binding_overlap.py",
+            ]
+        )
+    is_role = args.arm in CONTEXT_ARMS
     if is_role:
         files.extend(
             [
@@ -147,7 +161,11 @@ def recipe(args, selection, design):
             ]
         )
     return {
-        "scope": "development-roles-v1" if is_role else "development-continuation-v5",
+        "scope": "development-bindings-v1"
+        if paired
+        else "development-roles-v1"
+        if is_role
+        else "development-continuation-v5",
         "context_edition": privacy.lineage() if is_role or args.arm in reasons.ARMS else None,
         "hardware": hardware(),
         "decoder": CONFIG,
@@ -225,8 +243,9 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     arm = plan.get("schedule", {}).get("arm")
     by_row = True
     context_weight = 0.0
-    if arm in role_training.ARMS:
-        settings = role_training.objective(arm)
+    if arm in CONTEXT_ARMS:
+        trial = binding_training if arm in binding_training.ARMS else role_training
+        settings = trial.objective(arm)
         if plan["schedule"].get("objective") != settings:
             raise ValueError("inconsistent role objective")
         by_row = settings["normalization"] == "row"
@@ -289,7 +308,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 by_row=by_row,
             )
             if context_weight:
-                auxiliary_loss = context_weight * role_training.context_loss(logits, batch)
+                auxiliary_loss = context_weight * trial.context_loss(logits, batch)
             bio_loss = loss
             loss = bio_loss + auxiliary_loss
             if not torch.isfinite(loss):
@@ -315,7 +334,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                             "bio_loss": round(bio_loss.item(), 6),
                             (
                                 "weighted_context_loss"
-                                if arm in role_training.ARMS
+                                if arm in CONTEXT_ARMS
                                 else "weighted_reason_loss"
                             ): round(
                                 float(auxiliary_loss.detach())
@@ -339,7 +358,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
             "loss_objective": "bio_token_plus_context"
             if context_weight
             else ("bio_row" if by_row else "bio_token")
-            if arm in role_training.ARMS
+            if arm in CONTEXT_ARMS
             else "bio_plus_weighted_reason"
             if reason is not None
             else "bio",

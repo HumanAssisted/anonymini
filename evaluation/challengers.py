@@ -17,7 +17,7 @@ from anonymini.__main__ import _Once
 from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, checked, parse
-from research import privacy, role_training, roles
+from research import binding_training, bindings, privacy, role_training, roles
 from research.corpus import SEED, annotations, digest
 from research.infer import CONTINUATIONS, DISK_BACKED, model_arguments, validate_arguments
 from research.resources import runtime_limits, single_job
@@ -350,6 +350,10 @@ def code(rules):
                     "research/privacy.py",
                     "research/roles.py",
                     "research/role_training.py",
+                    "research/bindings.py",
+                    "research/binding_training.py",
+                    "evaluation/binding_overlap.py",
+                    "evaluation/binding_scores.py",
                     "evaluation/role_overlap.py",
                     "evaluation/overlap.py",
                     "research/edge.py",
@@ -370,14 +374,22 @@ def continuation_binding(meta, expected, size):
     if not isinstance(plan, dict) or not isinstance(plan.get("schedule"), dict):
         raise ValueError("invalid development continuation")
     arm = plan["schedule"].get("arm")
-    is_role = arm in role_training.ARMS
+    paired = arm in binding_training.ARMS
+    is_role = paired or arm in role_training.ARMS
+    module = binding_training if paired else role_training
     if (
         not isinstance(expected, str)
         or not re.fullmatch("[0-9a-f]{64}", expected)
         or expected != digest(plan)
         or exp.get("binding") != expected
         or plan.get("scope")
-        != ("development-roles-v1" if is_role else "development-continuation-v5")
+        != (
+            "development-bindings-v1"
+            if paired
+            else "development-roles-v1"
+            if is_role
+            else "development-continuation-v5"
+        )
         or plan.get("decoder") != CONTEXT_CONFIG
         or not isinstance(plan.get("parent_sha256"), str)
         or not re.fullmatch("[0-9a-f]{64}", plan["parent_sha256"])
@@ -385,12 +397,13 @@ def continuation_binding(meta, expected, size):
         or plan.get("size") != size
         or size not in CONTINUATIONS
         or plan.get("seed") != SEED
-        or arm not in (*ARMS, *legacy, *role_training.ARMS)
+        or arm not in (*ARMS, *legacy, *role_training.ARMS, *binding_training.ARMS)
+        or (paired and plan["schedule"].get("binding_edition") != bindings.lineage())
         or (
             is_role
             and (
                 plan["schedule"].get("edition") != roles.lineage()
-                or plan["schedule"].get("objective") != role_training.objective(arm)
+                or plan["schedule"].get("objective") != module.objective(arm)
             )
         )
         or plan.get("context_edition") != (privacy.lineage() if is_role or arm in ARMS else None)
@@ -500,7 +513,7 @@ def run(args):
                 selection=selection,
                 runtime=runtime(),
             )
-        if args.suite == "roles":
+        if args.suite in {"roles", "bindings"}:
             edition = roles.lineage()
             split = roles.reviewed()
             if model is not None:
@@ -510,9 +523,8 @@ def run(args):
 
                 prior = privacy.reviewed()
                 check()
-                report["input_audit_sha256"] = digest(
-                    complete(split, train, val, edge.reviewed_rows(), prior)
-                )
+                items = edge.reviewed_rows()
+                report["input_audit_sha256"] = digest(complete(split, train, val, items, prior))
                 check()
             report.update(
                 role_edition=edition,
@@ -521,7 +533,27 @@ def run(args):
             )
             if edition != roles.lineage() or report["roles"]["all"]["groups"] != 192:
                 raise ValueError("invalid role edition")
-        if args.suite in {"standard", "all", "roles"}:
+            if args.suite == "bindings":
+                from . import binding_overlap, binding_scores
+
+                edition = bindings.lineage()
+                added = bindings.reviewed()
+                check()
+                if model is not None:
+                    earlier = {
+                        "train": [*train, *items, *prior["train"]],
+                        "validation": [*val, *prior["validation"]],
+                    }
+                    report["binding_audit_sha256"] = digest(
+                        binding_overlap.audit(added, earlier, split)
+                    )
+                report.update(
+                    binding_edition=edition,
+                    bindings=binding_scores.score(added["validation"], model, check),
+                )
+                if edition != bindings.lineage():
+                    raise ValueError("changed binding evidence")
+        if args.suite in {"standard", "all", "roles", "bindings"}:
             if model is not None:
                 from research.adaptation import score
 
@@ -531,7 +563,7 @@ def run(args):
                     None, check, validation_only=True
                 )
             report.update(ownership=ownership.compare(model, check))
-        if args.suite in {"pairs", "all", "roles"}:
+        if args.suite in {"pairs", "all", "roles", "bindings"}:
             edition = privacy.lineage()
             split = prior if prior is not None else privacy.reviewed()
             if model is not None:
@@ -541,7 +573,7 @@ def run(args):
             report.update(edition=edition, pairs=context_scores(split["validation"], model, check))
             if edition != privacy.lineage() or report["pairs"]["all"]["pairs"] != 120:
                 raise ValueError("invalid validation edition")
-        if args.suite in {"retired", "all", "roles"}:
+        if args.suite in {"retired", "all", "roles", "bindings"}:
             report["retired"] = retired(model, check)
         report.update(peak_mib=check())
         if before != code(model is None):
@@ -555,6 +587,8 @@ def run(args):
     if "roles" in report:
         summary["roles"] = report["roles"]["all"]
         summary["quantities"] = {k: v for k, v in report["quantities"].items() if k != "languages"}
+    if "bindings" in report:
+        summary["bindings"] = report["bindings"]["counts"]["all"]
     if "retired" in report:
         summary["retired"] = report["retired"]["counts"]["all"]
     print(json.dumps(summary, sort_keys=True))
@@ -567,8 +601,8 @@ def main():
     parser.add_argument(
         "--suite",
         required=True,
-        choices=("standard", "pairs", "retired", "all", "roles"),
-        help="all combines standard, pairs and retired. roles adds the meaning groups and ordinary numbers to all.",
+        choices=("standard", "pairs", "retired", "all", "roles", "bindings"),
+        help="all combines standard, pairs and retired. roles adds the meaning groups and ordinary numbers to all. bindings also requires assigning two values in context.",
         action=_Once,
     )
     parser.add_argument("--output", type=Path, required=True, action=_Once)

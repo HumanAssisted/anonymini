@@ -1,6 +1,7 @@
 """Compare complete CPU development runs. Export aggregate counts and digests only.
 
-Use --suite roles to audit the matched meaning groups, or the default all
+Use --suite bindings for two-value role reversals and their controls,
+--suite roles to audit the matched meaning groups, or the default all
 for earlier context studies. Use --parent once per unadapted run (including rules), then --fit RUN REPORT
 for each continuation. Each REPORT is produced alongside the adapter. Inputs
 are local experiment records. Checks catch stale or mixed experiments but
@@ -14,11 +15,11 @@ from collections import Counter
 from pathlib import Path
 
 from anonymini.schema import KINDS, LANGUAGES, strict_json
-from research import privacy, reasons, role_training, roles
+from research import binding_training, bindings, privacy, reasons, role_training, roles
 from research.corpus import SEED, digest
 from research.infer import CONTINUATIONS, MODELS
 
-from . import challengers, frontier, ownership
+from . import binding_overlap, binding_scores, challengers, frontier, ownership
 from .decoding import CONTEXT_CONFIG
 from .diagnostics import vacant, write_new
 from .validation import check_validation
@@ -300,13 +301,21 @@ def expected_base(size):
     return module.BASE, module.REVISION
 
 
+def arms(suite):
+    if suite == "bindings":
+        return (*role_training.ARMS, *binding_training.ARMS)
+    if suite == "roles":
+        return role_training.ARMS
+    return reasons.ARMS
+
+
 def verified_fit(r, parent, fit, designs, check):
     from research import adaptation
 
     size = r["size"]
     choice = r["selection"]
     arm = choice["arm"]
-    expected_arms = role_training.ARMS if r.get("suite") == "roles" else reasons.ARMS
+    expected_arms = arms(r.get("suite"))
     require(arm in expected_arms and size in CONTINUATIONS)
     require(
         isinstance(fit, dict)
@@ -325,8 +334,16 @@ def verified_fit(r, parent, fit, designs, check):
     if arm not in designs:
         designs[arm] = adaptation.inputs(arm, selection, check)[3]
     args = argparse.Namespace(size=size, arm=arm, expected_sha256=choice["parent"])
-    if arm in role_training.ARMS:
+    if arm in binding_training.ARMS:
+        require(
+            digest(designs[arm]["binding_overlap"])
+            == r["binding_audit_sha256"]
+            == parent["binding_audit_sha256"]
+        )
+    if arm in adaptation.CONTEXT_ARMS:
         objective = {
+            "bindings_context": "bio_token_plus_context",
+            "bindings_token": "bio_token",
             "roles_token": "bio_token",
             "roles_row": "bio_row",
             "roles_context": "bio_token_plus_context",
@@ -370,7 +387,10 @@ def selection_id(choice):
 def compare(parents, fits, check, *, suite="all"):
     from research.pack import clean_limits
 
-    require(suite in {"all", "roles"})
+    require(suite in {"all", "roles", "bindings"})
+    with_roles = suite in {"roles", "bindings"}
+    added = bindings.reviewed() if suite == "bindings" else None
+    binding_id = None
     runs = {}
     designs = {}
     ids = None
@@ -395,8 +415,15 @@ def compare(parents, fits, check, *, suite="all"):
             "implementation": r["implementation"],
             **results(r, rules),
         }
-        if suite == "roles":
+        if with_roles:
             record.update(role_results(r, rules))
+        if added is not None:
+            require(r["binding_edition"] == bindings.lineage())
+            stats = r["bindings"]
+            require(isinstance(stats, dict) and isinstance(stats.get("groups"), dict))
+            verified = binding_scores.summary(added["validation"], stats["groups"], rules)
+            require(digest(verified) == digest(stats))
+            record["bindings"] = verified
         key = size
         if rules:
             require(fit is None and r["adapter_sha256"] is None)
@@ -407,19 +434,26 @@ def compare(parents, fits, check, *, suite="all"):
             source = selection_id(choice)
             if ids is None:
                 train, val = challengers.validation(choice, check)
-                if suite == "roles":
+                if with_roles:
                     from research import edge
 
                     from .role_overlap import complete
 
-                    audit_id = digest(
-                        complete(
-                            roles.reviewed(), train, val, edge.reviewed_rows(), privacy.reviewed()
-                        )
-                    )
+                    split = roles.reviewed()
+                    items = edge.reviewed_rows()
+                    prior = privacy.reviewed()
+                    audit_id = digest(complete(split, train, val, items, prior))
+                    if added is not None:
+                        earlier = {
+                            "train": [*train, *items, *prior["train"]],
+                            "validation": [*val, *prior["validation"]],
+                        }
+                        binding_id = digest(binding_overlap.audit(added, earlier, split))
                 ids = source
-            if suite == "roles":
+            if with_roles:
                 require(r["input_audit_sha256"] == audit_id)
+            if added is not None:
+                require(r["binding_audit_sha256"] == binding_id)
             require(source == ids)
             check_validation(r["validation"])
             record.update(
@@ -442,7 +476,32 @@ def compare(parents, fits, check, *, suite="all"):
     require("rules" in runs and ids is not None)
     for rules, initial in digest_by_kind.items():
         require(initial == challengers.code(rules))
+    extra = {}
+    if added is not None:
+        paired = {}
+        for key, r in runs.items():
+            if "/" not in key:
+                continue
+            size, arm = key.split("/")
+            control = size + "/roles_token"
+            for baseline in (size, control, size + "/bindings_token"):
+                if baseline == key or baseline not in runs:
+                    continue
+                if baseline.endswith("/bindings_token") and arm != "bindings_context":
+                    continue
+                check()
+                paired[key + " minus " + baseline] = binding_scores.paired(
+                    added["validation"],
+                    r["bindings"]["groups"],
+                    runs[baseline]["bindings"]["groups"],
+                )
+        extra = {
+            "binding_edition": bindings.lineage(),
+            "binding_audit_sha256": binding_id,
+            "paired_bindings": paired,
+        }
     return {
+        **extra,
         "scope": "development-only",
         "seed": SEED,
         "comparison_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -450,8 +509,8 @@ def compare(parents, fits, check, *, suite="all"):
         "ownership_sha256": ownership.PIN,
         "retired_sha256": frontier.DATA_SHA,
         **(
-            {"role_edition": roles.lineage(), "suite": "roles", "input_audit_sha256": audit_id}
-            if suite == "roles"
+            {"role_edition": roles.lineage(), "suite": suite, "input_audit_sha256": audit_id}
+            if with_roles
             else {}
         ),
         "inputs": ids,
@@ -465,7 +524,7 @@ def main():
     from research.resources import check_pressure, single_job
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--suite", choices=("all", "roles"), default="all")
+    parser.add_argument("--suite", choices=("all", "roles", "bindings"), default="all")
     parser.add_argument("--parent", action="append", type=Path, required=True)
     parser.add_argument(
         "--fit", action="append", nargs=2, metavar=("RUN", "REPORT"), type=Path, default=[]
@@ -473,8 +532,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     vacant(args.output)
-    arms = role_training.ARMS if args.suite == "roles" else reasons.ARMS
-    if len(args.parent) > 1 + len(MODELS) or len(args.fit) > len(CONTINUATIONS) * len(arms):
+    if len(args.parent) > 1 + len(MODELS) or len(args.fit) > len(CONTINUATIONS) * len(
+        arms(args.suite)
+    ):
         parser.error("too many comparisons")
     with single_job():
         offline()

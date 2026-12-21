@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 from anonymini.schema import Span
 from evaluation import challengers
-from research import edge, privacy, role_training, roles
+from research import binding_training, bindings, edge, privacy, role_training, roles
 from research.corpus import SEED, annotations, digest
 
 
@@ -112,6 +112,17 @@ class RoleMetrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             select(pin)
         plan["schedule"]["objective"]["context_weight"] = 0
+        with self.assertRaises(ValueError):
+            select(digest(plan))
+
+        plan["scope"] = "development-bindings-v1"
+        plan["schedule"].update(
+            arm="bindings_context",
+            objective=binding_training.objective("bindings_context"),
+            binding_edition=bindings.lineage(),
+        )
+        self.assertEqual(select(digest(plan))["arm"], "bindings_context")
+        plan["schedule"]["binding_edition"] = {}
         with self.assertRaises(ValueError):
             select(digest(plan))
 
@@ -284,9 +295,37 @@ class RoleTraining(unittest.TestCase):
 
         outcomes = {}
         for arm, objective in zip(
-            role_training.ARMS, ("bio_row", "bio_token", "bio_token_plus_context"), strict=True
+            (*role_training.ARMS, *binding_training.ARMS),
+            (
+                "bio_row",
+                "bio_token",
+                "bio_token_plus_context",
+                "bio_token",
+                "bio_token_plus_context",
+            ),
+            strict=True,
         ):
-            settings = {"arm": arm, "objective": role_training.objective(arm)}
+            if arm in binding_training.ARMS:
+                batch = [
+                    {
+                        "id": key,
+                        "text": text,
+                        "labels": labels,
+                        "binding_words": [[0, 1], [1, 2]],
+                        "pair": "same",
+                        "focuses": [
+                            {"start": 0, "end": 4, "kind": first},
+                            {"start": 5, "end": 9, "kind": second},
+                        ],
+                    }
+                    for key, text, labels, first, second in (
+                        ("i", "Word here for collection and as a colour", [1, 0], "ID", "KEEP"),
+                        ("k", "Word here as a colour and for collection", [0, 1], "KEEP", "ID"),
+                    )
+                ]
+                settings = {"arm": arm, "objective": binding_training.objective(arm)}
+            else:
+                settings = {"arm": arm, "objective": role_training.objective(arm)}
             plan = {
                 "seed": 1729,
                 "adapter_lr": 0.001,
@@ -307,7 +346,7 @@ class RoleTraining(unittest.TestCase):
             self.assertEqual((event["batches"], event["of"]), (10, 10))
             self.assertIn("bio_loss", event)
             self.assertNotIn("weighted_reason_loss", event)
-            if arm == "roles_context":
+            if arm in ("roles_context", "bindings_context"):
                 self.assertGreater(event["weighted_context_loss"], 0.0)
             else:
                 self.assertEqual(event["weighted_context_loss"], 0.0)
