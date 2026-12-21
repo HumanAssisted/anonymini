@@ -1,6 +1,7 @@
 """Factorial development experiment on disclosure cues. No model inputs beyond text."""
 
 import random
+import re
 from collections import Counter, defaultdict
 
 from anonymini.schema import LANGUAGES, clean
@@ -10,24 +11,39 @@ from .corpus import SEED, annotations, digest
 
 ARMS = ("replay", "replay_reason", "pairs", "pairs_reason")
 AUXILIARY_WEIGHT = 0.2
+WARMUP = 48
 SLOTS = 2
 
 
 def project(row):
     """Approximate reason codes for legacy controls without reading test outcomes.
 
-    Use literal repeated object mentions only. This does not infer alias links.
+    For legacy DETAIL annotations, use the reviewed renderer to recover
+    links such as a marked suitcase followed by 'the bag'.
     """
     from anonymini.pipeline import DESCRIPTIONS, place_key
 
     spans = annotations(row)
     risks = {s.kind for s in spans} & (DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"})
     places = {place_key(clean(s.source(row["text"]))) for s in spans if s.kind == "PLACE"}
-    seen = set()
+    repeated = set()
+    if sum(s.kind == "DETAIL" for s in spans) > 1:
+        from .review import render_with_replacements
+
+        _, labels = render_with_replacements(row)
+        seen = set()
+        for s, label in zip(spans, labels, strict=True):
+            if s.kind != "DETAIL":
+                continue
+            ref = re.search(r"\[[A-Z_]+_[1-9][0-9]*\]", label)
+            if not ref:
+                raise ValueError("missing object identity")
+            if ref[0] in seen:
+                repeated.add(s)
+            seen.add(ref[0])
     result = []
     for s in spans:
-        value = clean(s.source(row["text"]))
-        if s.kind == "DETAIL" and value in seen:
+        if s in repeated:
             reason = "REPEATED_CLUE"
         elif (s.kind == "PLACE" and (risks or len(places) > 1)) or (
             s.kind == "AGE" and len(risks) > 1
@@ -41,8 +57,6 @@ def project(row):
             reason = "DISTINCTIVE_CLUE"
         else:
             raise ValueError("unmapped kind")
-        if s.kind == "DETAIL":
-            seen.add(value)
         result.append(reason)
     return result
 
@@ -70,7 +84,8 @@ def align(row, *, authored):
 
 
 def profile(row):
-    return len(row["labels"]), len(row["spans"]), sum(bool(y) for y in row["labels"])
+    kinds = tuple(sorted(s["kind"] for s in row["spans"]))
+    return len(row["labels"]), len(row["spans"]), sum(bool(y) for y in row["labels"]), kinds
 
 
 def schedule(base, extra, arm, *, seed=SEED):
@@ -108,10 +123,19 @@ def schedule(base, extra, arm, *, seed=SEED):
         available = groups[key(item)]
         if not available:
             raise ValueError("insufficient controls")
-        n, s, k = profile(item)
+        n, s, k, kinds = profile(item)
+        family = frozenset(kinds)
 
         def discrepancy(t):
-            return abs(n - t[0]) + 2 * abs(s - t[1]) + abs(k - t[2])
+            # Prefer the same span families at a similar length. An exact
+            # kind match can be impossible when a type is rare in the parent.
+            return (
+                abs(n - t[0])
+                + 2 * abs(s - t[1])
+                + abs(k - t[2])
+                + 3 * len(family.symmetric_difference(t[3])),
+                t[3] != kinds,
+            )
 
         bucket = min(available, key=discrepancy)
         r = available[bucket].pop()
@@ -140,7 +164,7 @@ def schedule(base, extra, arm, *, seed=SEED):
             name: sum(vals)
             for name, vals in zip(
                 ("words", "spans", "tagged_words"),
-                zip(*(profile(r) for pair in swap for r in pair), strict=True),
+                zip(*(profile(r)[:3] for pair in swap for r in pair), strict=True),
                 strict=True,
             )
         }
@@ -153,6 +177,12 @@ def schedule(base, extra, arm, *, seed=SEED):
         "new_paragraphs": len(extra) if chosen is pairs else 0,
         "auxiliary_weight": AUXILIARY_WEIGHT if arm.endswith("_reason") else 0.0,
         "matching": ["language", "any_span"],
+        "matched_kinds": sum(
+            profile(a)[3] == profile(b)[3]
+            for x, y in zip(pairs, controls, strict=True)
+            for a, b in zip(x, y, strict=True)
+        ),
+        "warmup_batches": min(WARMUP, len(batches) // 10) if arm.endswith("_reason") else 0,
         "pairs": totals(pairs),
         "controls": totals(controls),
         "replay_sha256": digest([b[SLOTS:] for b in order]),
@@ -162,6 +192,8 @@ def schedule(base, extra, arm, *, seed=SEED):
 
 
 def inputs(base, validation, arm, check):
+    from evaluation.overlap import evidence
+
     from .train import BATCH
 
     split = privacy.reviewed()
@@ -175,15 +207,34 @@ def inputs(base, validation, arm, check):
         raise ValueError("incomplete context edition")
     privacy.separate(extra, split["validation"], base=base, original_validation=validation)
     check()
+    audit = evidence(split)
+    check()
     authored = [align(row, authored=True) for row in extra]
     batches, weights, design = schedule(base, authored, arm)
     if design["batch_size"] != BATCH or len(weights) != 11520 or len(batches) != 1440:
         raise ValueError("inconsistent training schedule")
-    if arm.startswith("replay"):
-        for b in batches:
-            b[:SLOTS] = [align(r, authored=False) for r in b[:SLOTS]]
-    labels = [[r["why"] for r in b[:SLOTS]] for b in batches]
-    design.update(reasons_sha256=digest(labels), train_pairs_sha256=digest(extra))
+    # All eight paragraphs get the auxiliary label, including shared replay.
+    # Construct them in all four arms so the only changes are data and loss.
+    kinds = Counter()
+    counts = Counter()
+    for i, batch in enumerate(batches):
+        if i % 128 == 0:
+            check()
+        start = SLOTS if arm.startswith("pairs") else 0
+        batch[start:] = [align(r, authored=False) for r in batch[start:]]
+        for row in batch:
+            counts.update(privacy.REASONS[n] for n in row["why"])
+            kinds.update(s["kind"] for s in row["spans"])
+    if set(counts) != set(privacy.REASONS):
+        raise ValueError("missing reason class")
+    labels = [[r["why"] for r in b] for b in batches]
+    design.update(
+        reasons_sha256=digest(labels),
+        train_pairs_sha256=digest(extra),
+        overlap=audit,
+        reason_words=dict(counts),
+        spans_by_kind=dict(kinds),
+    )
     check()
     return batches, weights, validation, design
 
@@ -201,11 +252,18 @@ class ReasonLoss:
         with torch.random.fork_rng(devices=[]):
             torch.default_generator.manual_seed(seed)
             self.head = torch.nn.Linear(192, len(privacy.REASONS))
+            self.paragraph = torch.nn.Linear(192, len(privacy.REASONS))
 
     def parameters(self):
-        return {"reason." + k: p for k, p in self.head.named_parameters()}
+        return {
+            "reason." + level + "." + k: p
+            for level, module in (("word", self.head), ("paragraph", self.paragraph))
+            for k, p in module.named_parameters()
+        }
 
-    def forward(self, model, texts, batch, ordinary, loss):
+    def forward(self, model, texts, batch, ordinary, loss, *, warmup=False):
+        import torch
+
         values = []
 
         def capture(_module, args):
@@ -218,12 +276,20 @@ class ReasonLoss:
             handle.remove()
         if len(values) != 1 or values[0].shape != (*logits.shape[:2], self.head.in_features):
             raise ValueError("unexpected shared representation")
-        labels = [r["why"] for r in batch[:SLOTS]]
-        if len(labels) != SLOTS or any(
-            len(r["labels"]) != len(y) for r, y in zip(batch[:SLOTS], labels, strict=True)
+        labels = [r["why"] for r in batch]
+        if not labels or any(
+            len(r["labels"]) != len(y) or not y for r, y in zip(batch, labels, strict=True)
         ):
             raise ValueError("missing reason targets")
-        # Slice both rows and padding. In particular the longest row may be a replay.
-        hidden = values[0][:SLOTS, : max(map(len, labels))]
-        aux = loss(self.head(hidden), labels, [1.0] * SLOTS, ordinary, by_row=True)
-        return logits, AUXILIARY_WEIGHT * aux
+        hidden = values[0].detach() if warmup else values[0]
+        token_loss = loss(self.head(hidden), labels, [1.0] * len(labels), ordinary, by_row=True)
+        # Predict the set of disclosure reasons for each *whole* paragraph.
+        # A row with no private information is the only positive KEEP example
+        # here. Pool all real words so context away from an edit gets a signal.
+        pooled = torch.stack([h[: len(y)].mean(dim=0) for h, y in zip(hidden, labels, strict=True)])
+        output = self.paragraph(pooled)
+        target = output.new_tensor(
+            [[not any(y), *(k in y for k in range(1, len(privacy.REASONS)))] for y in labels]
+        )
+        context_loss = torch.nn.functional.binary_cross_entropy_with_logits(output, target)
+        return logits, (token_loss + context_loss) * 0.5

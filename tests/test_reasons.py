@@ -25,7 +25,7 @@ class Matched(unittest.TestCase):
                 "id": lang + str(i),
                 "language": lang,
                 "labels": [i % 2],
-                "spans": [{}] if i % 2 else [],
+                "spans": [{"kind": "ID"}] if i % 2 else [],
             }
             for lang in LANGUAGES
             for i in range(8)
@@ -96,7 +96,11 @@ class Matched(unittest.TestCase):
                 return self.head(self.hidden)
 
         model = Demo()
-        b = [{"labels": [0, 1], "why": [0, 5]}, {"labels": [1], "why": [2]}, {"labels": [0] * 4}]
+        b = [
+            {"labels": [0, 1], "why": [0, 5]},
+            {"labels": [1], "why": [2]},
+            {"labels": [0] * 4, "why": [0] * 4},
+        ]
         texts = ["the case", "payment", "it is due soon"]
         logits, loss = objective.forward(model, texts, b, 0.45, weighted_loss)
         self.assertEqual(model.seen, texts)
@@ -105,10 +109,36 @@ class Matched(unittest.TestCase):
         self.assertTrue(model.hidden.grad[0, 1].abs().max() > 0)
         self.assertEqual(model.hidden.grad[0, 2:].abs().max(), 0)
         self.assertEqual(model.hidden.grad[1, 1:].abs().max(), 0)
-        self.assertEqual(model.hidden.grad[2].abs().max(), 0)
+        self.assertGreater(model.hidden.grad[2].abs().max(), 0)
+        self.assertTrue(all(x.abs().max() > 0 for x in model.hidden.grad[2]))
         self.assertFalse(model.head._forward_pre_hooks)
         self.assertTrue(all(p.grad is not None for p in objective.parameters().values()))
         self.assertTrue(all(p.grad is None for p in model.head.parameters()))
+
+        model.zero_grad(set_to_none=True)
+        objective.head.zero_grad(set_to_none=True)
+        objective.paragraph.zero_grad(set_to_none=True)
+        _, warm = objective.forward(model, texts, b, 0.45, weighted_loss, warmup=True)
+        warm.backward()
+        self.assertIsNone(model.hidden.grad)
+        self.assertTrue(all(p.grad is not None for p in objective.parameters().values()))
+
+    def test_short_references_match_reviewer_assigned_object_identities(self):
+        from research.review import render_with_replacements
+
+        table = privacy.inventory()
+        for lang in LANGUAGES:
+            table["repeat", lang, "train"]["values"][0][1] = {
+                "en": "the suitcase",
+                "sv": "min resväska",
+                "es": "la maleta",
+            }[lang]
+            r, _ = privacy.generate(table, ("repeat", lang, "train"), 0, 0, True)
+            _, labels = render_with_replacements(r)
+            self.assertEqual(labels[0], labels[1])
+            spans = [r["text"][s["start"] : s["end"]] for s in r["spans"]]
+            self.assertNotEqual(*spans)
+            self.assertEqual(reasons.project(r), ["DISTINCTIVE_CLUE", "REPEATED_CLUE"])
 
     def test_bitwise_resume_including_reason_weights_but_excluding_them_from_release(self):
         import torch
@@ -138,7 +168,7 @@ class Matched(unittest.TestCase):
             "head_lr": 0.001,
             "ordinary_weight": 0.45,
             "max_grad_norm": 1.0,
-            "schedule": {"arm": "pairs_reason"},
+            "schedule": {"arm": "pairs_reason", "auxiliary_weight": 0.2, "warmup_batches": 3},
         }
         args = Namespace(on_pressure=None, resume_from=None, resume_sha256=None)
         batch = [

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from research.resources import check_pressure, disk_reserve, single_job
+from research.resources import check_pressure, disk_reserve, monitoring, single_job
 
 
 def budget(volume, size):
@@ -55,6 +55,8 @@ def development_model(args, *, training=False):
 
     if training and args.size not in CONTINUATIONS:
         raise ValueError("unsupported continuation backbone")
+    if training and sys.platform == "darwin" and not monitoring():
+        raise SystemExit("Set ANONYMINI_MONITOR_SWAP=1 before training on macOS.")
 
     def check():
         if training:

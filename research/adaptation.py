@@ -76,8 +76,6 @@ def recipe(args, selection, design):
         TRAIN_REVIEW,
         VALIDATION_REVIEW,
         _RECHECKS,
-        edge.LEDGER,
-        edge.DATA,
         LEDGER,
         *(
             root / name
@@ -97,11 +95,21 @@ def recipe(args, selection, design):
             )
         ),
     ]
-    files.extend([root / "reasons.py", root.parent / "evaluation" / "diagnostics.py"])
+    if args.arm in blend.ARMS:
+        files.extend([edge.LEDGER, edge.DATA])
+    files.extend(
+        [
+            root / "reasons.py",
+            *(
+                root.parent / "evaluation" / f
+                for f in ("diagnostics.py", "report.py", "overlap.py")
+            ),
+        ]
+    )
     if args.size == "mbert":
         files.append(root / "mbert.py")
     return {
-        "scope": "development-continuation-v4",
+        "scope": "development-continuation-v5",
         "context_edition": privacy.lineage() if args.arm in reasons.ARMS else None,
         "hardware": hardware(),
         "decoder": CONFIG,
@@ -171,7 +179,18 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     ):
         raise ValueError("unexpected trainable parameters")
     reason = None
+    main_parameters = list(params.values())
     if plan.get("schedule", {}).get("arm") in {"replay_reason", "pairs_reason"}:
+        settings = plan["schedule"]
+        coefficient = settings["auxiliary_weight"]
+        warmup = settings["warmup_batches"]
+        if (
+            type(coefficient) is not float
+            or not 0.0 < coefficient <= 1.0
+            or type(warmup) is not int
+            or not 0 <= warmup < len(batches)
+        ):
+            raise ValueError("invalid reason schedule")
         reason = reasons.ReasonLoss(plan["seed"])
         auxiliary = reason.parameters()
         if auxiliary.keys() & params.keys():
@@ -207,8 +226,9 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 logits, auxiliary_loss = model(texts), 0.0
             else:
                 logits, auxiliary_loss = reason.forward(
-                    model, texts, batch, plan["ordinary_weight"], weighted_loss
+                    model, texts, batch, plan["ordinary_weight"], weighted_loss, warmup=i < warmup
                 )
+                auxiliary_loss = auxiliary_loss * coefficient
             loss = weighted_loss(
                 logits,
                 [r["labels"] for r in batch],
@@ -216,19 +236,36 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 plan["ordinary_weight"],
                 by_row=True,
             )
-            loss = loss + auxiliary_loss
+            bio_loss = loss
+            loss = bio_loss + auxiliary_loss
             if not torch.isfinite(loss):
                 raise ValueError("nonfinite loss")
             loss.backward()
             torch.nn.utils.clip_grad_norm_(
-                params.values(), plan["max_grad_norm"], error_if_nonfinite=True
+                main_parameters, plan["max_grad_norm"], error_if_nonfinite=True
             )
+            if reason is not None:
+                torch.nn.utils.clip_grad_norm_(
+                    auxiliary.values(), plan["max_grad_norm"], error_if_nonfinite=True
+                )
             opt.step()
             schedule.step()
             progress.loss_sum += loss.item()
             progress.next_batch = i + 1
             if progress.next_batch % 48 == 0 or progress.next_batch == len(batches):
-                print(json.dumps({"batches": progress.next_batch, "of": len(batches)}), flush=True)
+                print(
+                    json.dumps(
+                        {
+                            "batches": progress.next_batch,
+                            "of": len(batches),
+                            "bio_loss": round(bio_loss.item(), 6),
+                            "weighted_reason_loss": round(
+                                float(auxiliary_loss.detach()) if reason is not None else 0.0, 6
+                            ),
+                        }
+                    ),
+                    flush=True,
+                )
         opt.zero_grad(set_to_none=True)
         check()
         model.eval()
