@@ -57,6 +57,60 @@ class LoaderTests(unittest.TestCase):
             with self.assertRaisesRegex(Reject, "base_checkpoint"):
                 layer(inputs)
 
+    def test_streamed_frozen_projection_uses_only_verified_descriptor(self):
+        import torch
+
+        from research import gemma4
+
+        data = torch.randn(50, 100).bfloat16()
+        field = gemma4.Tensor(6, data.shape)
+        x = torch.randn(8, 100)
+        with tempfile.TemporaryFile() as stream:
+            stream.write(b"prefix" + data.view(torch.uint8).numpy().tobytes())
+            stream.flush()
+            projection = gemma4.FrozenProjection(stream, gemma4.fingerprint(stream), field)
+            self.assertFalse(list(projection.parameters()))
+            for _ in range(2):
+                torch.testing.assert_close(
+                    projection(x), torch.nn.functional.linear(x, data.float()), rtol=0, atol=0
+                )
+            stream.truncate(42)
+            with self.assertRaisesRegex(Reject, "base_checkpoint"):
+                projection(x)
+            invalid = gemma4.FrozenProjection(stream, gemma4.fingerprint(stream), field)
+            with self.assertRaisesRegex(Reject, "base_checkpoint"):
+                invalid(x)
+        with self.assertRaisesRegex(Reject, "base_checkpoint"):
+            projection(x)
+
+    def test_stream_errors_and_unexpected_gradients_are_closed(self):
+        import torch
+
+        from research import gemma4
+
+        with tempfile.TemporaryFile() as stream, patch.object(gemma4, "check_pressure"):
+            stream.write(b"0" * 24)
+            stream.flush()
+            field = gemma4.Tensor(0, (4, 3))
+            layer = gemma4.FrozenProjection(stream, gemma4.fingerprint(stream), field)
+            for x in (
+                torch.randn(8, 3, requires_grad=True),
+                torch.randn(8, 3).double(),
+                torch.empty(8, 2),
+            ):
+                with self.assertRaisesRegex(Reject, "model"):
+                    layer(x)
+            original = stream.readinto
+            with patch.object(stream, "readinto", side_effect=lambda b: original(b[:3])):
+                gemma4.verify_stream(stream, hashlib.sha256(b"0" * 24).hexdigest())
+                self.assertTrue(torch.isfinite(layer(torch.ones(2, 3))).all())
+            with patch.object(stream, "readinto", side_effect=OSError("private")):
+                with self.assertRaisesRegex(Reject, "^base_checkpoint$"):
+                    gemma4.verify_stream(stream, "0" * 64)
+            lookup = gemma4.RowLookup(stream, gemma4.fingerprint(stream), field, 1.0)
+        with self.assertRaisesRegex(Reject, "base_checkpoint"):
+            lookup(torch.tensor([[1, 2]]))
+
     def test_missing_base_has_a_closed_error(self):
         from research import gemma4
 
@@ -180,14 +234,14 @@ class LoaderTests(unittest.TestCase):
             vocab_size_per_layer_input=64,
             hidden_size=32,
             hidden_size_per_layer_input=8,
-            num_hidden_layers=4,
-            layer_types=["sliding_attention", "full_attention"] * 2,
+            num_hidden_layers=6,
+            layer_types=["sliding_attention", "full_attention"] * 3,
             intermediate_size=64,
             num_attention_heads=2,
             head_dim=16,
             global_head_dim=16,
             num_key_value_heads=1,
-            num_kv_shared_layers=2,
+            num_kv_shared_layers=4,
             use_double_wide_mlp=True,
             use_cache=False,
         )
@@ -197,12 +251,12 @@ class LoaderTests(unittest.TestCase):
         source.load_state_dict(original)
         data = {gemma4.PREFIX + k: v for k, v in original.items()}
         shared = set()
-        for i in (2, 3):
+        for i in (2, 3, 4, 5):
             for key in ("k_proj", "v_proj", "k_norm"):
                 name = f"layers.{i}.self_attn.{key}.weight"
                 shared.add(name)
                 data[gemma4.PREFIX + name] = torch.zeros_like(
-                    original[name.replace(f".{i}.", f".{i - 2}.")]
+                    original[name.replace(f".{i}.", f".{i % 2}.")]
                 )
         dense = sum(v.numel() for k, v in original.items() if not k.startswith("embed_tokens"))
         inputs = torch.tensor([[0, 2, 4], [2, 9, 9]])
@@ -216,7 +270,7 @@ class LoaderTests(unittest.TestCase):
             patch.object(gemma4, "GROUPS", {"model.language_model": len(data)}),
             patch.object(gemma4, "SHARED", shared),
             patch.object(
-                gemma4, "TABLES", {"embed_tokens": (64, 32), "embed_tokens_per_layer": (64, 32)}
+                gemma4, "TABLES", {"embed_tokens": (64, 32), "embed_tokens_per_layer": (64, 48)}
             ),
             patch.object(gemma4, "DENSE_ELEMENTS", dense),
             patch.object(gemma4, "check_pressure"),
@@ -240,17 +294,85 @@ class LoaderTests(unittest.TestCase):
                         identity,
                         {k: v for k, v in fields.items() if k != "embed_tokens.weight"},
                     )
-                clone = gemma4.decoder(config, stream, identity, fields).eval()
+                clone = gemma4.decoder(config, stream, identity, fields, stream_prefix=False).eval()
                 self.assertFalse(any(p.requires_grad for p in clone.parameters()))
                 self.assertFalse(any(p.is_meta for p in clone.buffers()))
                 expected = source(**args)
                 actual = clone(**args)
-                self.assertEqual(len(actual.hidden_states), 5)
+                compact = gemma4.decoder(config, stream, identity, fields).eval()
+                self.assertFalse(
+                    any(isinstance(m, torch.nn.Linear) for m in compact.layers[:-3].modules())
+                )
+                removed = sum(
+                    m.weight.numel()
+                    for m in clone.layers[:-3].modules()
+                    if type(m) is torch.nn.Linear
+                )
+                self.assertEqual(
+                    sum(p.numel() for p in compact.state_dict().values()), dense - removed
+                )
+                self.assertFalse(any(p.requires_grad for p in compact.parameters()))
+                self.assertIsInstance(compact.layers[0].self_attn.q_proj, gemma4.FrozenProjection)
+                for layer in compact.layers[-3:]:
+                    self.assertIsInstance(layer.self_attn.q_proj, torch.nn.Linear)
+                streamed = compact(**args)
+                for x, y in zip(actual.hidden_states, streamed.hidden_states, strict=True):
+                    torch.testing.assert_close(x, y, atol=0, rtol=0)
+                torch.testing.assert_close(
+                    actual.last_hidden_state, streamed.last_hidden_state, atol=0, rtol=0
+                )
+                self.check_training_parity(clone, compact, args)
+                self.assertEqual(len(actual.hidden_states), 7)
                 for x, y in zip(expected.hidden_states, actual.hidden_states, strict=True):
                     torch.testing.assert_close(x, y, atol=0, rtol=0)
                 torch.testing.assert_close(
                     expected.last_hidden_state, actual.last_hidden_state, atol=0, rtol=0
                 )
+
+    @staticmethod
+    def check_training_parity(clone, compact, args):
+        import torch
+
+        from anonymini.model import Tagger
+
+        class Tiny(Tagger):
+            width = 32
+            tap = 2
+            targets = r"layers\.(3|4|5)\.self_attn\.[qo]_proj"
+
+            @staticmethod
+            def tokenizer(texts, **kwargs):
+                return {
+                    "input_ids": args["input_ids"],
+                    "attention_mask": args["attention_mask"],
+                    "offset_mapping": torch.tensor(
+                        [[[0, 0], [0, 0], [0, 3]], [[0, 0], [0, 3], [4, 7]]]
+                    ),
+                }
+
+            def __init__(self, backbone):
+                torch.nn.Module.__init__(self)
+                self._attach(backbone)
+
+        def step(backbone):
+            torch.manual_seed(123)
+            model = Tiny(backbone).train()
+            params = model.adapter()
+            opt = torch.optim.AdamW(params.values())
+            out = model(["one", "two six"])
+            out.square().mean().backward()
+            opt.step()
+            return {k: (p.detach(), p.grad) for k, p in params.items()}
+
+        with torch.enable_grad():
+            left, right = step(clone), step(compact)
+        torch.testing.assert_close(left, right, rtol=0, atol=0)
+        if sum(k.startswith("encoder.") for k in left) != 12 or any(
+            g is None or not torch.isfinite(g).all() or not g.abs().max() > 0
+            for k, (_, g) in left.items()
+            if "lora_B" in k or k.startswith("head.")
+        ):
+            raise AssertionError("expected finite LoRA gradients")
 
     @unittest.skipUnless(
         os.getenv("ANONYMINI_TEST_E2B"), "opt in to the real, cached Gemma 4 E2B checkpoint"

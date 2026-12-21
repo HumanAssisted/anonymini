@@ -5,10 +5,12 @@ embedding tables alone occupy 5.125 GiB in BF16. Load only requested rows
 and the text decoder. Never initialize the other modalities or a generator.
 """
 
+import fcntl
 import hashlib
 import math
 import os
 import sys
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,15 +76,47 @@ def fingerprint(stream):
 
 def verify_stream(stream, expected):
     """Hash the same descriptor that serves frozen weights and embedding rows."""
+    try:
+        return _verify_stream(stream, expected)
+    except (OSError, ValueError):
+        raise Reject("base_checkpoint") from None
+
+
+def _verify_stream(stream, expected):
     initial = fingerprint(stream)
     stream.seek(0)
     digest = hashlib.sha256()
     buffer = bytearray(4 * 2**20)
-    for index in range(1 + initial[2] // len(buffer)):
-        if index % 64 == 0:
-            check_pressure()
-        count = stream.readinto(buffer)
-        digest.update(memoryview(buffer)[:count])
+    # Sequentially hashing 9.54 GiB on every guarded restart should not
+    # displace the host's hot file cache. Enable caching again for training.
+    uncached = sys.platform == "darwin" and hasattr(fcntl, "F_NOCACHE")
+    # Prefer a non-evicting hint over purging pages another reader could use.
+    hint = (
+        sys.platform == "linux"
+        and hasattr(os, "posix_fadvise")
+        and hasattr(os, "POSIX_FADV_NOREUSE")
+    )
+    if hint:
+        os.posix_fadvise(stream.fileno(), 0, initial[2], os.POSIX_FADV_NOREUSE)
+    if uncached:
+        fcntl.fcntl(stream, fcntl.F_NOCACHE, 1)
+    try:
+        remaining = initial[2]
+        next_check = 0
+        while remaining:
+            if initial[2] - remaining >= next_check:
+                check_pressure()
+                next_check += 256 * 2**20
+            count = stream.readinto(memoryview(buffer)[:remaining])
+            if not count:
+                raise Reject("base_checkpoint")
+            digest.update(memoryview(buffer)[:count])
+            remaining -= count
+    finally:
+        if uncached and not stream.closed:
+            fcntl.fcntl(stream, fcntl.F_NOCACHE, 0)
+        if hint and not stream.closed:
+            os.posix_fadvise(stream.fileno(), 0, initial[2], os.POSIX_FADV_NORMAL)
     if digest.hexdigest() != expected or initial != fingerprint(stream):
         raise Reject("base_checkpoint")
     return initial
@@ -139,14 +173,55 @@ def text_header(stream):
 
 
 def read_dense(stream, field):
-    """One small tensor at a time, with no whole-file mmap or BF16 model copy."""
-    if field.size > 40 * 2**20:
+    """One small exact tensor at a time, with no second checkpoint or mmap."""
+    if not 0 < field.size <= 40 * 2**20:
         raise Reject("base_checkpoint")
-    raw = bytearray(field.size)
-    stream.seek(field.offset)
-    if stream.readinto(raw) != len(raw):
-        raise Reject("base_checkpoint")
-    return torch.frombuffer(raw, dtype=torch.bfloat16).reshape(field.shape).float()
+    raw = torch.empty(field.size, dtype=torch.uint8, device="cpu")
+    dest = memoryview(raw.numpy())
+    try:
+        stream.seek(field.offset)
+        while dest:
+            n = stream.readinto(dest)
+            if not n:
+                raise Reject("base_checkpoint")
+            dest = dest[n:]
+    except (OSError, ValueError):
+        raise Reject("base_checkpoint") from None
+    return raw.view(torch.bfloat16).view(field.shape).float()
+
+
+class FrozenProjection(nn.Module):
+    """Upcast a frozen matrix per use. No disk copy or untrusted memory mapping."""
+
+    def __init__(self, stream, identity, field, lock=None):
+        super().__init__()
+        if len(field.shape) != 2 or min(field.shape) <= 0 or field.size > 40 * 2**20:
+            raise Reject("base_checkpoint")
+        self.stream, self.identity, self.field = stream, identity, field
+        self.lock = lock or threading.Lock()
+        self.out_features, self.in_features = field.shape
+
+    def forward(self, x):
+        # Retaining matrices for gradients defeats streaming. Only a frozen
+        # prefix with no incoming gradient can use these modules.
+        if (
+            x.requires_grad
+            or x.device.type != "cpu"
+            or x.dtype != torch.float32
+            or x.ndim < 2
+            or x.size(-1) != self.in_features
+        ):
+            raise Reject("model")
+        try:
+            with self.lock:
+                if fingerprint(self.stream) != self.identity:
+                    raise Reject("base_checkpoint")
+                weight = read_dense(self.stream, self.field)
+                if fingerprint(self.stream) != self.identity:
+                    raise Reject("base_checkpoint")
+        except (OSError, ValueError):
+            raise Reject("base_checkpoint") from None
+        return nn.functional.linear(x, weight)
 
 
 class RowLookup(nn.Module):
@@ -161,6 +236,14 @@ class RowLookup(nn.Module):
         self.scale = scale
 
     def forward(self, input_ids):
+        try:
+            return self._load_rows(input_ids)
+        except Reject:
+            raise
+        except (OSError, ValueError):
+            raise Reject("base_checkpoint") from None
+
+    def _load_rows(self, input_ids):
         if (
             input_ids.device.type != "cpu"
             or input_ids.dtype != torch.long
@@ -204,7 +287,8 @@ def blueprint(config):
     return model
 
 
-def decoder(config, stream, identity, fields):
+def decoder(config, stream, identity, fields, *, stream_prefix=True):
+    """All E2B runs use the streamed prefix. The dense path is a tiny test oracle."""
     model = blueprint(config)
     for name, shape in TABLES.items():
         embedding = getattr(model, name)
@@ -219,6 +303,20 @@ def decoder(config, stream, identity, fields):
         or sum(t.numel() for t in shapes.values()) != DENSE_ELEMENTS
     ):
         raise Reject("base_checkpoint")
+    # The final three layers contain all LoRA targets. Keep them resident
+    # and leave PEFT's parameter layout, precision and gradients untouched.
+    if stream_prefix:
+        if len(model.layers) <= 3:
+            raise Reject("base_checkpoint")
+        lock = threading.Lock()
+        for i, layer in enumerate(model.layers[:-3]):
+            for name, module in list(layer.named_modules()):
+                if type(module) is nn.Linear and module.bias is None:
+                    key = f"layers.{i}.{name}.weight"
+                    layer.set_submodule(
+                        name, FrozenProjection(stream, identity, fields[key], lock), strict=True
+                    )
+                    del shapes[key]
     loaded = {}
     for i, name in enumerate(shapes):
         if i % 16 == 0:
@@ -308,7 +406,13 @@ class E2B(Tagger):
             fields = text_header(stream)
             if sum(f.size for f in fields.values()) != 2 * self.parameter_count:
                 raise Reject("base_checkpoint")
-            self._attach(decoder(config, stream, identity, fields))
+            backbone = decoder(config, stream, identity, fields)
+            if (
+                len(backbone.layers) != 35
+                or sum(p.numel() for p in backbone.parameters()) > 260_000_000
+            ):
+                raise Reject("base_checkpoint")
+            self._attach(backbone)
             self._stream = stream
         except BaseException:
             stream.close()
