@@ -599,7 +599,7 @@ def literal_use(allowed, span):
 NAME_FIELD = (
     r"(?:\b(?:surname|last name|family name|given name|first name)(?: +is +| *: *)|"
     r"\b(?:förnamn|efternamn)(?: +är +| *: *)|"
-    r"\b(?:apellido(?: +(?:paterno|materno))?|primer nombre)(?: +es +| *: *))"
+    r"\b(?:apellido(?: +(?:paterno|materno))?|primer nombre|mi nombre|su nombre)(?: +es +| *: *))"
 )
 
 ETHNIC = (
@@ -1237,18 +1237,29 @@ NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 # A small set of name parts collides with Swedish or Spanish function
 # words. The English name detector still needs a separate person cue.
 EN_NAME = re.compile(r"hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den")
-# Spanish "usa" is also a verb. Require both its left grammatical
-# context and a following object cue. "en usa el ..." is still a place.
+# Spanish "usa" is also a verb. An object alone is insufficient. Retain
+# geographic prepositions, explicit name fields, and uppercase country codes.
 ES_USE_LEAD = re.compile(
-    r"(?:^|[.!?¡¿] *|\b(?:él|ella|usted|alguien|nadie|qui[eé]n|"
-    r"(?:el|un) +(?:empleado|cliente|propietario|conductor)|"
-    r"(?:la|una) +(?:empleada|clienta|propietaria|conductora)) +)$",
+    r"(?:^|[.!?¡¿] *|\bpor +favor, *|"
+    r"\b(?:él|ella|usted|alguien|nadie|qui[eé]n|se|no|nunca|siempre|también|"
+    r"que|si|pero|y|cuando|ya|a veces|hoy|mañana|lo|la|los|las|le|me|te|nos|"
+    r"(?:el|un|la|una|mi|tu|su|nuestr[oa]) +(?:"
+    r"emplead[oa]|client[ea]|propietari[oa]|conductor(?:a)?|empresa|tienda|"
+    r"vecin[oa]|compañer[oa]|soci[oa]|arrendatari[oa]|usuari[oa]|taller|"
+    r"firma|persona|madre|padre|herman[oa]|hij[oa]|pareja|jefe|jefa)|"
+    rf"(?!(?:desde|en|a|hacia|de|entre|para|por|con|del|hasta|según|sobre|al|como|es)\b)(?-i:{CAP})) +)$",
     re.I,
 )
 ES_USE = re.compile(
-    r" +(?:el|los|la|las|un|una|su|mis?|tus?|este|esta|ese|esa|eso|solo|siempre|también|para)\b",
+    r" +(?:(?:también|solo|siempre) +)?(?:el|los|las?|un[ao]?s?|sus?|mis?|tus?|"
+    r"est[ao]s?|este|ese|es[ao]s?|nuestr[oa]s?|vuestr[oa]s?|otr[oa]s?|"
+    r"para|como|dos|tres|amb[oa]s|efectivo|dinero|plata|tinta|papel|tarjeta|llaves|"
+    r"él|ella|usted|(?-i:USA))\b",
     re.I,
 )
+# Require a plausible name as well as the use of "usa" as a verb.
+ES_USE_ACTOR = re.compile(rf" +(?:(?:no|nunca) +)?(?-i:usa){ES_USE.pattern}", re.I)
+ES_USE_PRONOUN = re.compile(r"\b(?:lo|la|los|las) +$", re.I)
 PROPER = re.compile(rf"\b{CAP}\b")
 _POSSESSIVES = {
     "sv": r"min|mitt|mina|dina|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt",
@@ -1256,7 +1267,7 @@ _POSSESSIVES = {
 }
 OPENERS = {
     "sv": re.compile(rf"bara|återbetalningen|{_POSSESSIVES['sv']}"),
-    "es": re.compile(rf"solo|sólo|se|{_POSSESSIVES['es']}"),
+    "es": re.compile(rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}"),
 }
 # "Min TV" and "Mi Toyota" alone do not establish a new person.
 # Require a predicate, with the name intact, including after negation.
@@ -1390,6 +1401,7 @@ def proper_names(text, found, language):
         elif (
             " " in s.source(text)
             or PERSON_VERB.match(text[s.end :])
+            or (language == "es" and ES_USE_ACTOR.match(text[s.end :]))
             or (language == "sv" and parts == ["hans"] and HANS_SUBJECT.match(text[s.end :]))
             or (
                 RELATIVE_VERB.match(text[s.end :])
@@ -1412,8 +1424,15 @@ def proper_names(text, found, language):
 def spanish_use(text, start, end):
     return (
         text[start:end] in ("usa", "Usa")
-        and ES_USE.match(text[end:]) is not None
         and ES_USE_LEAD.search(text[:start]) is not None
+        and (
+            ES_USE.match(text[end:]) is not None
+            or (
+                text[start:end] == "usa"
+                and ES_USE_PRONOUN.search(text[:start]) is not None
+                and text[end:].strip() in ("", ".", "?", "!")
+            )
+        )
     )
 
 

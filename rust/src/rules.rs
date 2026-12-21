@@ -196,7 +196,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
-        else if !(relative_subject || hans || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
+        else if !(relative_subject || hans || (lang=="es" && p.regex["ES_USE_ACTOR"].begins(&text[s.end..])?) || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
             rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
         }
@@ -239,8 +239,11 @@ fn declared_trait(
 
 pub(crate) fn spanish_use(p: &Policy, text: &str, a: usize, b: usize) -> Checked<bool> {
     Ok(matches!(&text[a..b], "Usa" | "usa")
-        && p.regex["ES_USE"].begins(&text[b..])?
-        && p.regex["ES_USE_LEAD"].has(&text[..a])?)
+        && p.regex["ES_USE_LEAD"].has(&text[..a])?
+        && (p.regex["ES_USE"].begins(&text[b..])?
+            || (&text[a..b] == "usa"
+                && p.regex["ES_USE_PRONOUN"].has(&text[..a])?
+                && matches!(text[b..].trim(), "" | "." | "?" | "!"))))
 }
 
 pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Span>> {
