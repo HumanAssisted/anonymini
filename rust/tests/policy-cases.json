@@ -81,5 +81,9 @@
   {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Den ljusgröna resväskan med ett målat spänne stod där."},{"speaker":"B","text":"Ta den gröna efter lunch."}]},"output":["[SUITCASE_1] stod där.","Ta [SUITCASE_1] efter lunch."]},
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I kept my suitcase with an engraved clasp without permission."}]},"output":["I kept my [SUITCASE_1] without permission."]},
   {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Guardé mi maleta con una hebilla grabada sin permiso."}]},"output":["Guardé mi [SUITCASE_1] sin permiso."]},
-  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"The bright-red suitcase with a silver clasp arrived."},{"speaker":"B","text":"Where is the red one?"}]},"output":["[SUITCASE_1] arrived.","Where is [SUITCASE_1]?"]}
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"The bright-red suitcase with a silver clasp arrived."},{"speaker":"B","text":"Where is the red one?"}]},"output":["[SUITCASE_1] arrived.","Where is [SUITCASE_1]?"]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I left the suitcase with a stiff handle by the door."}]},"output":["I left the suitcase with a stiff handle by the door."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Vendí mi maleta con una hebilla grabada desde la mudanza."}]},"output":["Vendí mi [SUITCASE_1] desde la mudanza."]},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag tog väskan med ett målat handtag av misstag."}]},"output":["Jag tog [BAG_1] av misstag."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I returned my bag with a painted handle by the desk."}]},"output":["I returned my [BAG_1] by the desk."]}
 ]

@@ -166,7 +166,7 @@ def _modifier(match, text, lang):
 # A predicted noun immediately before an identifying modifier is a possible
 # incomplete description. Let the renderer check it before it can be returned.
 _QUALIFIER = re.compile(
-    r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|painted|decorated|"
+    r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|lined with|crowned with|painted|decorated|"
     r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
     r"con|del?|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
     re.I,

@@ -183,6 +183,12 @@ mod tests {
                 "SUITCASE",
             ),
             ("the piano tuner", "en", "JOB"),
+            ("the violin maker", "en", "JOB"),
+            (
+                "the coffee maker with a carved fin",
+                "en",
+                "KITCHEN_EQUIPMENT",
+            ),
             ("min gröna resväska med en kompass", "sv", "SUITCASE"),
             ("mi maleta verde con una brújula", "es", "SUITCASE"),
             ("that brass owl", "en", "ORNAMENT"),

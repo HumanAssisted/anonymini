@@ -80,7 +80,7 @@ STORY_REPLACED = re.compile(
 # Abstain instead of guessing how far to extend the detected description.
 PARTIAL_DESCRIPTION = re.compile(
     rf"\[{DETAIL_LABEL}\](?:\s+|,\s*)"
-    r"(?:of|made\s+(?:of|from|with)|av|gjor(?:da?|t)\s+(?:av|med|i)|"
+    r"(?:of|made\s+(?:of|from|with)|av(?! +misstag(?=[.,!?;:]|$))|gjor(?:da?|t)\s+(?:av|med|i)|"
     r"hech[ao]s?\s+(?:del?|con|a|en)|(?P<origin>del?))"
     r"\s+(?P<initial>[^\W\d_])",
     re.I,
@@ -90,7 +90,7 @@ PARTIAL_DESCRIPTION = re.compile(
 ATTACHED_DETAIL = re.compile(
     rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
     r"(?:(?:with|med|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
-    r"(?:bearing|inlaid|engraved|embroidered|embroidered with|painted|decorated|"
+    r"(?:bearing|inlaid|engraved|embroidered|embroidered with|lined with|crowned with|painted|decorated|"
     r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?|"
     r"que +(?:tienen?|llevan?)) +)[^\W\d_])",
     re.I,

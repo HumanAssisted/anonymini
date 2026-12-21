@@ -538,6 +538,52 @@ mod tests {
     }
 
     #[test]
+    fn everyday_nouns_do_not_erase_the_complaint() -> Checked<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pair {
+            language: String,
+            category: String,
+            described: String,
+            plain: String,
+        }
+        let p = policy()?;
+        let mut total = 0;
+        for (index, line) in include_str!("../../research/edge-contrasts.jsonl")
+            .lines()
+            .enumerate()
+        {
+            let pair: Pair = serde_json::from_str(line).map_err(|_| "fixture")?;
+            let (prefix, rest) = pair.described.split_once('{').ok_or("markup")?;
+            let (object, suffix) = rest.split_once('}').ok_or("markup")?;
+            let expected = format!("{prefix}[{}_1]{suffix}", pair.category);
+            let described = format!("{prefix}{object}{suffix}");
+            let mark = Span::new(prefix.len(), prefix.len() + object.len(), "DETAIL");
+            for (text, target, spans) in [
+                (described, expected, vec![mark]),
+                (pair.plain.clone(), pair.plain, vec![]),
+            ] {
+                let view = View {
+                    language: pair.language.clone(),
+                    view: "private".into(),
+                    turns: vec![crate::Turn {
+                        speaker: "A".into(),
+                        text,
+                    }],
+                };
+                view.validate()?;
+                screen_view(p, &view)?;
+                let mut groups = detect(p, &view, |_| Ok(spans.clone()))?;
+                let output = render(p, &view, &mut groups)?;
+                assert_eq!(output[0].text, target, "contrast {index}");
+                total += 1;
+            }
+        }
+        assert_eq!(total, 192);
+        Ok(())
+    }
+
+    #[test]
     fn recognition_after_preserving_a_comma_or_preposition() -> Checked<()> {
         let p = policy()?;
         for (lang, prediction, tail, expected) in [
@@ -554,6 +600,19 @@ mod tests {
                 Ok("[TABLE_1], with a broken leg"),
             ),
             ("en", "the table", ", with a brass owl", Err("recognition")),
+            ("en", "the clock", " lined with silver", Err("recognition")),
+            (
+                "en",
+                "the piano",
+                " crowned with clay figures",
+                Err("recognition"),
+            ),
+            (
+                "en",
+                "the bicycle",
+                " painted like a sunset",
+                Err("recognition"),
+            ),
             ("en", "the table", ",with a brass owl", Err("recognition")),
             (
                 "es",

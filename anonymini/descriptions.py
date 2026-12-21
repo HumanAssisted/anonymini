@@ -111,7 +111,7 @@ _NON_OBJECT = {
 # Explicit role nouns in a rare description can stand for an actor. Don't
 # misclassify the person as the object they work with ("a piano tuner").
 _ROLE = re.compile(
-    r"(?:[\w'-]+ +){0,5}(?:tuner|restorer|maker|engraver|bookbinder|"
+    r"(?:[\w'-]+ +){0,5}(?:tuner|restorer|(?<!coffee )maker|engraver|bookbinder|"
     r"craftsperson|carver|conservator|repairer|sailor|pilot|captain|"
     r"illustrator|musician|weaver|smith|boatbuilder|clockmaker|watchmaker|"
     r"violinist|pianist|artist|painter|tailor|baker|designer|architect|"
@@ -139,7 +139,7 @@ DETAIL_KINDS = (
 )
 DETAIL_LABEL = "(?:" + "|".join(sorted(DETAIL_KINDS)) + r")_[1-9]\d*"
 _HEAD_END = re.compile(
-    r"[,;]|(?<!-)\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|"
+    r"[,;]|(?<!-)\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|lined with|crowned with|painted like|"
     r"covered|decorated|bearing|engraved|embroidered|adorned|trimmed|featuring|across|outside|through|"
     r"of|on|at|under|in|from|by|behind|above|beside|beneath|inside|near|"
     r"med|som|formad|av|på|från|vid|intill|ovanför|under|sydd|i|"
@@ -284,12 +284,12 @@ SV_SUBJECT = re.compile(
 _END = re.compile(
     r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
     rf"{SV_SUBJECT.pattern}|"
-    r"here|there|too|also|still|inside|without|that|which|who|when|where|"
+    r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
     r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
     r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|"
-    r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|"
+    r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|av misstag|"
     r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
-    r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|"
+    r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
     r"yesterday|today|tomorrow|again|later|now|last|"
     r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
     r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
@@ -304,7 +304,7 @@ _END = re.compile(
 )
 # Reuse the same damage vocabulary when excluding decorative matches and
 # restoring an ordinary repair complaint from an overlong prediction.
-_EN_CONDITION = r"broken|missing|damaged|torn|jammed|lost|cracked|loose|dented|scratched|stained|bent|chipped|split|worn|ripped"
+_EN_CONDITION = r"broken|missing|damaged|torn|jammed|stiff|stuck|faulty|lost|cracked|loose|dented|scratched|stained|bent|chipped|split|worn|ripped"
 _SV_CONDITION = r"trasig[at]?|skada(?:d[ae]?|t)|bucklig[at]?|repig[at]?|repa(?:d[ae]?|t)|fläckig[at]?|böj[dt]a?|spruck(?:en|et|na)|lös[at]?|slit(?:en|et|na)"
 _ES_CONDITION = r"(?:rot|perdid|dañad|abollad|rayad|doblad|torcid|agrietad|arañad|manchad|suelt|astillad|rasgad)[ao]s?"
 _EN_DEFECT = r"dents?|scratch(?:es)?|stains?|cracks?|tears?|holes?|damage"
