@@ -112,7 +112,7 @@ def export():
         (
             rules,
             "POLICY INJECTION DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE WRITTEN_AGE NOT_YET_ADULT "
-            "MINOR OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS ORIGIN_WORD GROUP "
+            "MINOR OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS AFTER_OWNER HANS_SUBJECT ORIGIN_WORD GROUP "
             "TRADE_AT_WORKPLACE RARE TRADES OCCASIONS PROPER PERSON_VERB SWEDISH_BUSINESS SWEDISH_SUBJECT SV_GENITIVE SV_AREA_NOUN "
             "_LANGUAGE_USE _FOOD_USE FOOD_ACTOR",
         ),
@@ -134,7 +134,7 @@ def export():
         ),
         (
             amounts,
-            "_PREFIX _SUFFIX _NUMERIC _GROUPS _RANGE _PARTIAL _TRAILING_SCALE _RANGE_LINK _MULTIPLIER _BARE_REPLY",
+            "_PREFIX _SUFFIX _NUMERIC _GROUPS _RANGE _PARTIAL _FALSE_SCALE _TRAILING_SCALE _RANGE_LINK _MULTIPLIER _BARE_REPLY",
         ),
         (audit, "LABEL IDENTIFIER"),
     ]:
@@ -196,6 +196,7 @@ def export():
         "ages": rules.ADULT_AGES,
         "city": rules.CITY,
         "context_places": sorted(rules.CONTEXT_PLACES),
+        "sv_local_genitives": sorted(rules.SV_LOCAL_GENITIVES),
         "district": rules.DISTRICT,
         "country_names": sorted(rules.COUNTRY_NAMES),
         "countries": rules.COUNTRIES,

@@ -136,7 +136,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let opener = matches!(lang, "es" | "sv") && p.local("OPENERS", lang)?.full(&value)?;
         let before = text[..s.start].trim_end();
-        if p.non_names.contains(&value)
+        if (p.non_names.contains(&value) && !(lang == "en" && value == "vi"))
             || (opener
                 && text[end..].starts_with(' ')
                 && (before.is_empty() || before.ends_with(['.', '!', '?', '¿', '¡'])))
@@ -180,10 +180,12 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         {
             return Err("ambiguous");
         }
+        let hans =
+            lang == "sv" && value == "hans" && p.regex["HANS_SUBJECT"].begins(&text[s.end..])?;
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
-        else if !(relative_subject || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
+        else if !(relative_subject || hans || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
             rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
         }

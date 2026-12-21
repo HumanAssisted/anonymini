@@ -245,7 +245,7 @@ fn link_features(
     Ok(())
 }
 
-fn brands(p: &Policy, view: &View, groups: &[Vec<Span>]) -> Checked<HashSet<String>> {
+pub(crate) fn brands(p: &Policy, view: &View, groups: &[Vec<Span>]) -> Checked<HashSet<String>> {
     let lang = &view.language;
     let mut marks = HashSet::new();
     for (t, spans) in view.turns.iter().zip(groups) {

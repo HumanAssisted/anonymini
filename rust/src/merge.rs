@@ -4,7 +4,7 @@ use crate::{
     Checked, View,
     aliases::direct,
     policy::{Policy, field, rx},
-    references::{joined_by_relation, ordinary_reference},
+    references::{brands, joined_by_relation, ordinary_reference},
     rules::{deterministic, literal_use, ordinary_uses, role_subject, without_possessive},
     schema::{Span, checked, clean, key},
 };
@@ -25,12 +25,13 @@ fn delimiter(c: char) -> bool {
     EDGE.contains(c) || "()".contains(c)
 }
 
-fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
+fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> {
     let (mut a, mut b) = (s.start, s.end);
+    let claim = p.local("CLAIM_INTRO", lang)?;
     if matches!(
         s.kind,
         "PERSON" | "ORG" | "PLACE" | "JOB" | "EVENT" | "DETAIL"
-    ) && let Some(action) = p.regex["CLAIM_INTRO"].find(&text[a..])?
+    ) && let Some(action) = claim.find(&text[a..])?
     {
         if b <= a + action.end() {
             return Ok(None);
@@ -41,9 +42,9 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
     }
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
         for part in rx!(r"\S+\s+").all(&text[a..b])? {
-            if !p
-                .prefixes
-                .contains(&clean(part.as_str().trim().trim_end_matches('.')))
+            let token = part.as_str().trim().trim_end_matches('.');
+            if (s.kind == "PERSON" && (token == "Hans" || token == "Vi" && lang == "en"))
+                || !p.prefixes.contains(&clean(token))
             {
                 break;
             }
@@ -73,7 +74,7 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
         }
     }
     if s.kind == "DETAIL" {
-        if let Some(prefix) = p.regex["CLAIM_INTRO"].find(&text[a..b])? {
+        if let Some(prefix) = claim.find(&text[a..b])? {
             a += prefix.end();
         }
         if p.regex["PRODUCT_HEAD"].begins(&text[b..])?
@@ -113,6 +114,17 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
             b = a + text[a..b - " back".len()].trim_end().len();
         }
         b = a + text[a..b].trim_end_matches(delimiter).len();
+    }
+    if s.kind == "PERSON" && matches!(&text[a..b], "Hans" | "Vi") {
+        if &text[a..b] == "Hans"
+            && lang == "sv"
+            && p.regex["SWEDISH_POSSESSION"].begins(&text[b..])?
+        {
+            return Err("ambiguous");
+        }
+        if &text[a..b] == "Hans" || lang == "en" {
+            return Ok(Some(Span::new(a, b, s.kind)));
+        }
     }
     let value = clean(&text[a..b]);
     if !value.chars().any(char::is_alphanumeric)
@@ -184,13 +196,14 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
     Ok(Some(Span::new(a, b, s.kind)))
 }
 
-fn relabel(p: &Policy, text: &str, seed: Span, pred: Span) -> Checked<bool> {
+fn relabel(p: &Policy, lang: &str, text: &str, seed: Span, pred: Span) -> Checked<bool> {
     let raw = seed.source(text);
     match seed.kind {
         "DETAIL" => Ok(description(pred.kind) && !p.regex["GROUP"].full(raw)?),
         "PLACE" => {
-            let value = clean(raw);
+            let value = key(raw);
             Ok(pred.kind == "ORG"
+                && crate::rules::genitive_place(p, &value, lang).is_none()
                 && !p.city.contains_key(&value)
                 && !p.district.contains_key(&value)
                 && !p.country_names.contains(&value))
@@ -216,7 +229,7 @@ fn combine(
     checked(text, predictions)?;
     let mut merged = seeds.to_vec();
     for &raw in predictions {
-        let Some(mut pred) = refine(p, text, raw)? else {
+        let Some(mut pred) = refine(p, lang, text, raw)? else {
             continue;
         };
         let hits: Vec<_> = merged
@@ -258,7 +271,7 @@ fn combine(
             continue;
         }
         if hits.len() == 1 && hits[0].start == pred.start && hits[0].end == pred.end {
-            if relabel(p, text, hits[0], pred)? {
+            if relabel(p, lang, text, hits[0], pred)? {
                 *merged
                     .iter_mut()
                     .find(|s| **s == hits[0])
@@ -408,7 +421,12 @@ fn corroborate(
                 } else {
                     value
                 };
-                if view.turns.len() > 1 || p.context_places.contains(&role) {
+                let contexts = if view.language == "sv" {
+                    &p.sv_local_genitives
+                } else {
+                    &p.context_places
+                };
+                if view.turns.len() > 1 || contexts.contains(&role) {
                     roles.entry(role).or_default().insert(s.kind);
                 }
             }
@@ -445,7 +463,7 @@ fn corroborate(
             if people.contains(stem) || people.contains(&word) {
                 return Err("ambiguous");
             }
-            if p.context_places.contains(stem) {
+            if p.sv_local_genitives.contains(stem) {
                 for (i, span, _) in &hits {
                     if p.regex["SWEDISH_POSSESSION"].begins(&view.turns[*i].text[span.end..])? {
                         return Err("ambiguous");
@@ -601,6 +619,33 @@ fn joined_nouns(p: &Policy, text: &str, mut predictions: Vec<Span>) -> Checked<V
     Ok(predictions)
 }
 
+// Weak owner cues must not override a mark known to the object resolver.
+fn owner_names(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()> {
+    let lang = view.language.as_str();
+    if !matches!(lang, "es" | "sv") {
+        return Ok(());
+    }
+    let marks = brands(p, view, groups)?;
+    for (turn, spans) in view.turns.iter().zip(groups) {
+        let text = &turn.text;
+        for c in p.local("AFTER_OWNER", lang)?.groups(text)? {
+            let m = field(&c, "value")?;
+            let value = clean(m.as_str());
+            let s = Span::new(m.start(), m.end(), "PERSON");
+            if !p.non_names.contains(&value)
+                && !marks.contains(&value)
+                && !spans.iter().any(|v| s.overlaps(v))
+                && !role_subject(p, text, s, lang)?
+                && !literal_use(&ordinary_uses(p, text, lang)?, s)
+            {
+                spans.push(s);
+            }
+        }
+        spans.sort();
+    }
+    Ok(())
+}
+
 pub(crate) fn detect(
     p: &Policy,
     view: &View,
@@ -665,6 +710,7 @@ pub(crate) fn detect(
         }
         groups.push(spans);
     }
+    owner_names(p, view, &mut groups)?;
     corroborate(p, view, &mut groups, &literals)?;
     if groups.len() > 1 {
         crate::amounts::corroborate_amounts(p, view, &mut groups)?;
@@ -693,7 +739,7 @@ mod tests {
             "Mika.'s",
         ] {
             assert!(matches!(
-                refine(p, text, Span::new(0, text.len(), "PERSON")),
+                refine(p, "en", text, Span::new(0, text.len(), "PERSON")),
                 Err("ambiguous")
             ));
         }
@@ -784,7 +830,7 @@ mod tests {
             ("(32)", "AGE", "32"),
             ("(202) 555-0199", "CONTACT", "(202) 555-0199"),
         ] {
-            let item = refine(p, text, Span::new(0, text.len(), kind))?.ok_or("missing")?;
+            let item = refine(p, "en", text, Span::new(0, text.len(), kind))?.ok_or("missing")?;
             assert_eq!(item.source(text), raw);
         }
         for text in ["if £567", "not £567", "to offer £567", "no £567"] {
@@ -828,7 +874,8 @@ mod tests {
         corroborate(p, &view, &mut groups, &HashSet::new())?;
         assert!(groups.iter().all(Vec::is_empty));
         let text = "I want the bag  back.";
-        let hit = refine(p, text, Span::new(7, text.len() - 1, "DETAIL"))?.ok_or("missing")?;
+        let hit =
+            refine(p, "en", text, Span::new(7, text.len() - 1, "DETAIL"))?.ok_or("missing")?;
         assert_eq!(hit.source(text), "the bag");
         Ok(())
     }
@@ -852,7 +899,8 @@ mod tests {
             ("«sample».", "ACCOUNT", "sample"),
             ("«sample».", "CONTACT", "sample"),
         ] {
-            let result = refine(p, value, Span::new(0, value.len(), kind))?.ok_or("missing")?;
+            let result =
+                refine(p, "en", value, Span::new(0, value.len(), kind))?.ok_or("missing")?;
             assert_eq!(result.source(value), wanted);
         }
         Ok(())

@@ -18,8 +18,9 @@ from .descriptions import (
     UPPER,
     detail_kind,
 )
-from .references import object_links, ordinary_reference, spans_joined_by_relation
+from .references import brands, object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
+    AFTER_OWNER,
     CITY,
     CONTEXT_PLACES,
     COUNTRIES,
@@ -28,10 +29,12 @@ from .rules import (
     GROUP,
     MONTHS,
     NAME_FIELD,
+    NON_NAME_KEYS,
     NON_NAMES,
     ORIGIN_WORD,
     PROPER,
     SV_AREA_NOUN,
+    SV_LOCAL_GENITIVES,
     age_number,
     deterministic,
     literal_use,
@@ -54,9 +57,9 @@ PROTECTED = re.compile(
     r"utkast\w*|samtyck\w*|betal\w*|skyldig[at]?|underteckn\w*|signer\w*|lovade|"
     r"propon\w*|propus\w*|propuest[ao]s?|ofre(?:c|zc)\w*|ofert[ao]s?|acuerd\w*|"
     r"acord(?:ar\w*|a(?:mos|steis|ste|ban?|bas|ndo|d[oa]s?)|emos|éis|é|ó)|cons(?:ient|int)\w*|"
-    r"aprob\w*|aprueb\w*|neg(?:ar\w*|u[ée]\w*|aste(?:is)?|ábamos|a(?:mos|ban?|bas|bais|ndo|d[oa]s?)|ó)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
+    r"aprob\w*|aprueb\w*|neg(?:ar\w*|áis|u[ée]\w*|aste(?:is)?|ábamos|a(?:mos|ban?|bas|bais|ndo|d[oa]s?)|ó)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
     r"pag(?:ar\w*|[oaéó]|as|an|áis|u[ée]\w*|aste(?:is)?|ábamos|a(?:mos|ban?|bas|bais|ndo|d[oa]s?))|"
-    r"deb(?:[oe]|es|en|emos|éis|í|ió|imos|ieron|iendo|iste(?:is)?|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
+    r"deb(?:[oe]|es|en|emos|éis|í|ió|imos|ieron|iendo|a[ns]?|amos|áis|id[oa]s?|iste(?:is)?|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|recha(?:z\w*|c[ée]\w*)|firm\w*|borrador)\b",
     re.I,
 )
@@ -201,28 +204,37 @@ DELIMITERS = EDGE + "()"
 # Recover the object of a clause when the model includes the actor
 # and action in its prediction. Keep the possessive on the object so
 # object_links can retain its wording and resolve it from the speaker.
-CLAIM_INTRO = re.compile(
-    r"^(?:(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
-    r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
-    r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
-    rf"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))|"
-    r"(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
-    r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)(?: +(?:mig|dig|er|oss|dem))? +"
-    rf"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))|"
-    r"(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|le|nos|os|les) +)?"
-    r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
-    r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
-    r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
-    rf"(?=(?:mi|tu|su|nuestr[oa]|vuestr[oa]|la|el|un|una) +|(?-i:[{UPPER}])))",
-    re.I,
-)
+CLAIM_INTRO = {
+    "en": re.compile(
+        r"^(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
+        r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
+        r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
+        rf"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"^(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
+        r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)(?: +(?:mig|dig|er|oss|dem))? +"
+        rf"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))",
+        re.I,
+    ),
+    "es": re.compile(
+        r"^(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|se|le|nos|os|les) +)?"
+        r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
+        r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
+        r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
+        rf"(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[ae]|est[ae]|la|un|una)s?|el|los) +|(?-i:[{UPPER}]))",
+        re.I,
+    ),
+}
 
 
-def refine(text, s):
+def refine(text, s, language=None):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
+    claim = CLAIM_INTRO[language or "en"]
     if s.kind in {"PERSON", "ORG", "PLACE", "JOB", "EVENT", "DETAIL"} and (
-        action := CLAIM_INTRO.match(text[a:])
+        action := claim.match(text[a:])
     ):
         if b <= a + action.end():
             return None
@@ -230,7 +242,10 @@ def refine(text, s):
             raise Reject("meaning")
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
-            if clean(part.group().strip().rstrip(".")) not in PREFIXES:
+            token = part.group().strip().rstrip(".")
+            if s.kind == "PERSON" and (token == "Hans" or token == "Vi" and language == "en"):
+                break
+            if clean(token) not in PREFIXES:
                 break
             a = s.start + part.end()
     if s.kind == "CONTACT":
@@ -249,7 +264,7 @@ def refine(text, s):
         if b == a or text[b - 1] in DELIMITERS or clean(text[a:b]).endswith("'s"):
             raise Reject("ambiguous")
     if s.kind == "DETAIL":
-        if intro := CLAIM_INTRO.match(text[a:b]):
+        if intro := claim.match(text[a:b]):
             a += intro.end()
         if PRODUCT_HEAD.match(text[b:]) and (product := PRODUCT_MODIFIER.fullmatch(text[a:b])):
             a += product.start("mark")
@@ -294,6 +309,12 @@ def refine(text, s):
         # Trimming a trailing clause can expose a comma or closing quote.
         b = a + len(text[a:b].rstrip(DELIMITERS))
     value = text[a:b]
+    if s.kind == "PERSON" and value in {"Hans", "Vi"}:
+        if value == "Hans" and language == "sv" and SWEDISH_POSSESSION.match(text, b):
+            # A capitalized owner and a given name can coincide.
+            raise Reject("ambiguous")
+        if value == "Hans" or language == "en":
+            return Span(a, b, s.kind)
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
     if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
@@ -385,17 +406,19 @@ AMBIGUOUS_PREPOSITION = re.compile(
 )
 
 
-def can_relabel(text, seed, proposal):
+def can_relabel(text, seed, proposal, language=None):
     """Only resolve identical offsets, never merge actors or narrow protection."""
     value = seed.source(text)
     if seed.kind == "DETAIL":
         return proposal.kind in DESCRIPTIONS and not GROUP.fullmatch(value)
     if seed.kind == "PLACE":
+        value = name_key(value)
         return (
             proposal.kind == "ORG"
-            and clean(value) not in CITY
-            and clean(value) not in DISTRICT
-            and clean(value) not in COUNTRY_NAMES
+            and value not in CITY
+            and value not in DISTRICT
+            and value not in COUNTRY_NAMES
+            and not genitive_place(value, language)
         )
     if seed.kind != "PERSON" or proposal.kind not in {"ORG", "PLACE", "EVENT", "JOB"}:
         return False
@@ -416,7 +439,7 @@ def combine(text, seeds, predictions, *, language=None):
     """A neural guess can add coverage, never cancel an existing detector."""
     merged = list(checked(text, seeds))
     for raw in checked(text, predictions):
-        pred = refine(text, raw)
+        pred = refine(text, raw, language)
         if pred is None:
             continue
         overlaps = [s for s in merged if s.overlaps(pred)]
@@ -447,7 +470,7 @@ def combine(text, seeds, predictions, *, language=None):
             continue
         if len(overlaps) == 1 and overlaps[0].start == pred.start and overlaps[0].end == pred.end:
             seed = overlaps[0]
-            if can_relabel(text, seed, pred):
+            if can_relabel(text, seed, pred, language):
                 merged[merged.index(seed)] = pred
             continue
         if any(s.start <= pred.start and pred.end <= s.end for s in overlaps):
@@ -558,7 +581,9 @@ def corroborate(view, groups, literals):
                 if s.kind == "PLACE":
                     value = name_key(value)
                     value = genitive_place(value, view.language) or value
-                if len(view.turns) > 1 or value in CONTEXT_PLACES:
+                if len(view.turns) > 1 or value in (
+                    SV_LOCAL_GENITIVES if view.language == "sv" else CONTEXT_PLACES
+                ):
                     roles[value].add(s.kind)
         for m in PROPER.finditer(turn.text):
             word = clean(m.group()).removesuffix("'s")
@@ -580,7 +605,7 @@ def corroborate(view, groups, literals):
             if (
                 stem in people
                 or word in people
-                or stem in CONTEXT_PLACES
+                or stem in SV_LOCAL_GENITIVES
                 and any(SWEDISH_POSSESSION.match(view.turns[i].text, end) for i, _, end, _ in hits)
             ):
                 raise Reject("ambiguous")
@@ -612,7 +637,8 @@ SWEDISH_POSSESSION = re.compile(
     r" +(?:(?:nya|gamla|första|senaste|andra|tidigare) +)?"
     r"(?:faktura|bil|brev|mejl|post|förslag|ansvar|krav|svar|hus|lägenhet|"
     r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
-    r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del)\b",
+    r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
+    r"väska|resväska|ryggsäck|chef|familj|vän|partner|barn|kollega|cykel|hund|katt)\b",
     re.I,
 )
 
@@ -1121,6 +1147,30 @@ def joined_nouns(text, predictions):
     return predictions
 
 
+def owner_names(view, groups):
+    """Use weak person evidence only when there is no established object mark."""
+    matcher = AFTER_OWNER.get(view.language)
+    if matcher is None:
+        return
+    marks = brands(view, groups)
+    for turn, spans in zip(view.turns, groups, strict=True):
+        text = turn.text
+        for m in matcher.finditer(text):
+            value = clean(m["value"])
+            s = Span(*m.span("value"), "PERSON")
+            # Leave exact brand mentions to the object resolver, which
+            # substitutes an established reference or abstains on a conflict.
+            if (
+                value not in NON_NAME_KEYS
+                and value not in marks
+                and not any(s.overlaps(v) for v in spans)
+                and not role_subject(text, s, view.language)
+                and not literal_use(ordinary_uses(text, view.language), s)
+            ):
+                spans.append(s)
+        spans.sort()
+
+
 def detect(view, detector):
     screen_view(view)
     groups = []
@@ -1167,6 +1217,7 @@ def detect(view, detector):
                 if len(word) > 1 and word not in PREFIXES:
                     displaced[word].add((cover.kind, clean(cover.source(text))))
         groups.append(spans)
+    owner_names(view, groups)
     corroborate(view, groups, literals)
     if len(groups) > 1:
         corroborate_amounts(view, groups)

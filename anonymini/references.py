@@ -387,9 +387,9 @@ def _link_features(i, turn, spans, objects, links, lang):
         links[i, candidate] = matches[0].label
 
 
-def _brand_pattern(view, groups):
+def brands(view, groups):
     lang = view.language
-    marks = {
+    return {
         clean(m["mark"])
         for turn, spans in zip(view.turns, groups, strict=True)
         for span in spans
@@ -397,6 +397,10 @@ def _brand_pattern(view, groups):
         and (m := named_item(turn.text, span, lang))
         and not _COLOR_WORD[lang].fullmatch(clean(m["mark"]))
     }
+
+
+def _brand_pattern(view, groups):
+    marks = brands(view, groups)
     return (
         re.compile(
             r"\b(?:(?:my|your|the|min|din|den|mitt|ditt|det|mi|tu|el|la) +)?(?P<mark>"

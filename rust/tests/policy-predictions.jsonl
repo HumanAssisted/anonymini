@@ -47,3 +47,30 @@
 {"language":"sv","text":"Hans ringde.","mark":"Hans","kind":"PERSON","output":"[PERSON_1] ringde."}
 {"language":"sv","text":"Sina ringde.","mark":"Sina","kind":"PERSON","output":"[PERSON_1] ringde."}
 {"language":"en","text":"I left my suitcase.","mark":"I left my suitcase","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I met Di Marco.","mark":"Di Marco","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Vi Tran.","mark":"Vi Tran","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Hans Olssen.","mark":"Hans Olssen","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Hans.","mark":"Hans","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"We met in Bar Harbor.","mark":"Bar Harbor","kind":"PLACE","output":"We met in [PLACE_1]."}
+{"language":"en","text":"Bar Central.","mark":"Bar Central","kind":"ORG","output":"[ORG_1]."}
+{"language":"es","text":"Dejé a Mira.","mark":"Dejé a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Encontré a Mira.","mark":"Encontré a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Vieron a Mira.","mark":"Vieron a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Se llevó a Mira.","mark":"Se llevó a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Negáis a Mira.","mark":"Negáis a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Él vio a Mira.","mark":"Él vio a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"No creo que deba a Mira.","mark":"deba a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"La suma debida a Mira.","mark":"debida a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Ella se llevó mi maleta Samsonite.","mark":"Ella se llevó mi maleta Samsonite","kind":"DETAIL","output":"Ella se llevó mi [SUITCASE_1]."}
+{"language":"es","text":"Él dejó esa maleta Samsonite.","mark":"Él dejó esa maleta Samsonite","kind":"DETAIL","output":"Él dejó [SUITCASE_1]."}
+{"language":"sv","text":"Min kollega är Hans.","mark":"Hans","kind":"PERSON","output":"Min kollega är [PERSON_1]."}
+{"language":"sv","text":"Hans bil är grön.","mark":"Hans","kind":"PERSON","output":"Hans bil är grön."}
+{"language":"en","text":"I paid 500m/s.","mark":"500m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"The fee is $500m/s.","mark":"$500m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"The speed is 500 m/s.","mark":"500 m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"I paid 120k/c.","mark":"120k","kind":"MONEY","reject":"amount"}
+{"language":"sv","text":"Vi möts i Los  Angeles.","mark":"Los  Angeles","kind":"ORG","output":"Vi möts i en större stad i USA."}
+{"language":"sv","text":"Jag såg Stockholms parker.","mark":"Stockholms","kind":"ORG","output":"Jag såg stadens parker."}
+{"language":"sv","text":"Jag såg Gamla  stan.","mark":"Gamla  stan","kind":"ORG","output":"Jag såg en stadsdel i Stockholm."}
+{"language":"sv","text":"Jag bor i Hässelby  strand.","mark":"Hässelby  strand","kind":"ORG","output":"Jag bor i en stadsdel i Stockholm."}
+{"language":"en","text":"The $4m purchase.","mark":"$4m","kind":"MONEY","output":"The [MONEY_MILLIONS] purchase."}

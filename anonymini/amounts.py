@@ -96,7 +96,10 @@ SCALE = _alternatives(_SCALES)
 NUMBER = r"(?:\d{1,3}(?:[., ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)"
 # The unit of speed in “m/s” and the words “grand total” are not
 # multipliers. Use the same decision before and after a currency.
-NON_SCALE = r"(?:m[./-][a-z]|grand +totals?\b)"
+NON_SCALE = r"(?:[km][./-][a-z]|grand +totals?\b)"
+# A detector may stop right before the slash in "500m/s". Check the
+# original text across the proposed end before interpreting a multiplier.
+_FALSE_SCALE = re.compile(rf"(?:\b|(?<=\d)){NON_SCALE}", re.I)
 NUMBER_WITH_SCALE = rf"{NUMBER}(?: *(?!{NON_SCALE})(?:{SCALE})(?!\w))?"
 MONEY_WORDS = (
     r"(?:(?:hundred|thousand|million|billion)(?: and)?|"
@@ -118,9 +121,9 @@ NUMERIC_MONEY = (
 )
 # Spanish "un veinte por ciento" has an article before the number.
 WRITTEN_MONEY = (
-    rf"\b(?!una? +(?!(?:mil|millón|{CURRENCY})\b))"
+    rf"\b(?!una? +(?!(?:mil|millón|{CURRENCY})\b))(?!one +grand +totals?\b)"
     rf"(?:a +(?=hundred|thousand|million|billion))?{WRITTEN}"
-    rf"(?:(?= +grand +totals?\b)| +(?:de +)?(?:{CURRENCY}|grand(?! +totals?\b))(?!\w))"
+    rf"(?:(?= +grand +total\b)| +(?:de +)?(?:{CURRENCY}|grand(?! +totals?\b))(?!\w))"
 )
 _PREFIX = re.compile(rf"(?P<sign>[+−-])?(?:(?P<unit>{CURRENCY}) *(?P<inner>[+−-])?(?=\d|[.,]\d))?")
 _SUFFIX = re.compile(rf"(?: +de)? *(?P<unit>{CURRENCY})$")
@@ -254,7 +257,7 @@ _RANGE = re.compile(
     rf"(?<![\w.,])(?<!\w-)(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"
     rf"{RANGE_CONNECTOR}"
     rf"(?P<right>{NUMBER}(?: *(?P<suffix>{CURRENCY}))?)(?!\w|[.,]\d)"
-    rf"(?! +(?:{_SCALE_TERM}|days?|months?|years?|dagar|år|días?|meses|años?)\b)",
+    rf"(?! +(?:(?!{NON_SCALE}){_SCALE_TERM}|days?|months?|years?|dagar|år|días?|meses|años?)\b)",
     re.I,
 )
 
@@ -386,7 +389,13 @@ def offers(view, groups):
             ):
                 raise Reject("amount")
         for s in in_order:
-            if _PARTIAL.search(turn.text[: s.start]) or _TRAILING_SCALE.match(turn.text[s.end :]):
+            false_scale = _FALSE_SCALE.search(turn.text[s.start :])
+            if (
+                false_scale
+                and false_scale.start() < s.end - s.start
+                or _PARTIAL.search(turn.text[: s.start])
+                or _TRAILING_SCALE.match(turn.text[s.end :])
+            ):
                 raise Reject("amount")
             raw = s.source(turn.text)
             items[i, s] = amount(f"{raw} {hints[s]}" if s in hints else raw)

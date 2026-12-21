@@ -104,7 +104,7 @@ def anchors(view, scores, groups, seeds):
             if span.kind not in NAMES or grammatical_use(text, span, view.language):
                 continue
             try:
-                if refine(text, span) != span:
+                if refine(text, span, view.language) != span:
                     continue
             except Reject:
                 continue

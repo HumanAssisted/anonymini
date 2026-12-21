@@ -728,7 +728,10 @@ PATTERNS = [
     ("AGE", r"\bAt +(?P<value>\d{1,3}),(?!\d)"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b(?![.,]\d| +\d{{3}}\b){NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
-    ("MONEY", rf"(?<!\w){NUMBER}(?:(?= +grand +totals?\b)| +grand\b(?! +totals?\b))"),
+    (
+        "MONEY",
+        rf"(?<!\w)(?!1 +grand +totals?\b){NUMBER}(?:(?= +grand +total\b)| +grand\b(?! +totals?\b))",
+    ),
     (
         "MONEY",
         rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b(?![./-][a-z])",
@@ -998,10 +1001,24 @@ Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Si
 )
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 PROPER = re.compile(rf"\b{CAP}\b")
-OPENERS = {
-    "sv": re.compile(r"bara|återbetalningen|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt"),
-    "es": re.compile(r"solo|sólo|se|tu|(?:nuestr|vuestr)[oa]s?"),
+_POSSESSIVES = {
+    "sv": r"min|mitt|mina|dina|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt",
+    "es": r"mi|mis|su|sus|tus?|(?:nuestr|vuestr)[oa]s?",
 }
+OPENERS = {
+    "sv": re.compile(rf"bara|återbetalningen|{_POSSESSIVES['sv']}"),
+    "es": re.compile(rf"solo|sólo|se|{_POSSESSIVES['es']}"),
+}
+# A possessive does not belong to the name. It can nevertheless be
+# evidence for the next capitalized word even without a reporting verb.
+AFTER_OWNER = {
+    lang: re.compile(rf"(?:^|[.!?¿¡]) *(?i:{words}) +(?P<value>{CAP})\b")
+    for lang, words in _POSSESSIVES.items()
+}
+HANS_SUBJECT = re.compile(
+    r"(?: *[.!?,]*\Z| +(?:och|eller|kom|kommer|tackade|vägrade|accepterade|lovade|godkände|har|är|sa|gav|såg|vill|betalade)\b)",
+    re.I,
+)
 
 
 # A named festival or workplace should not add a fictitious participant.
@@ -1028,12 +1045,13 @@ _SV_KNOWN_STEM = "|".join(
     for name in PLACE_NAMES
     if name not in COUNTRY_NAMES and not name.endswith("s") and name != "lyon"
 )
+SV_LOCAL_GENITIVES = CONTEXT_PLACES | {"lyon"}
 _SV_LOCAL_STEM = "|".join(
     _place_pattern(name if name.endswith("s") else name + "s")
-    for name in sorted(CONTEXT_PLACES | {"lyon"}, key=lambda x: (-len(x), x))
+    for name in sorted(SV_LOCAL_GENITIVES, key=lambda x: (-len(x), x))
 )
 SV_AREA_NOUN = re.compile(
-    r" +(?:centrum|gator|hamn|kommun|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\b",
+    r" +(?:centrum|gator|hamn|kommun|kyrka|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\b",
     re.I,
 )
 SV_GENITIVE = re.compile(
@@ -1078,6 +1096,7 @@ def proper_names(text, found, language):
         opener = language in OPENERS and OPENERS[language].fullmatch(value)
         if (
             value in NON_NAME_KEYS
+            and not (value == "vi" and language == "en")
             or opener
             and text[end:].startswith(" ")
             and (not text[: s.start].strip() or text[: s.start].rstrip()[-1] in ".!?¿¡")
@@ -1113,6 +1132,7 @@ def proper_names(text, found, language):
         elif (
             " " in s.source(text)
             or PERSON_VERB.match(text[s.end :])
+            or (language == "sv" and parts == ["hans"] and HANS_SUBJECT.match(text[s.end :]))
             or (
                 RELATIVE_VERB.match(text[s.end :])
                 and any(

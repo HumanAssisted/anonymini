@@ -372,7 +372,10 @@ pub(crate) fn offers(
             }
         }
         for s in money {
-            if p.regex["PARTIAL"].has(&text[..s.start])?
+            if p.regex["FALSE_SCALE"]
+                .find(&text[s.start..])?
+                .is_some_and(|m| m.start() < s.end - s.start)
+                || p.regex["PARTIAL"].has(&text[..s.start])?
                 || p.regex["TRAILING_SCALE"].begins(&text[s.end..])?
             {
                 return Err("amount");
