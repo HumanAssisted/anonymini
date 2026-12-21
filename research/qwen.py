@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import resource
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -96,7 +97,11 @@ class QwenTokenizer(TextTokenizer):
         )
 
     def __call__(self, texts, **options):
+        if not texts or any(not text for text in texts):
+            raise Reject("size")
         batch = super().__call__(texts, **options)
+        if any(len(row) == 0 for row in batch["offset_mapping"]):
+            raise Reject("size")
         # Byte-level tokens can report the same final character twice. The
         # causal head must see the last byte before it classifies that word.
         offsets = batch["offset_mapping"]
@@ -173,6 +178,14 @@ def one_pass(stream):
             os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_NORMAL)
 
 
+def check_load():
+    """Check RAM during tensor conversion. The operation's caller owns its output disk."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if peak / (2**20 if sys.platform == "darwin" else 1024) > 9216:
+        raise SystemExit("Qwen load exceeds the memory budget")
+    check_pressure()
+
+
 def decoder(config, stream, identity, tensors):
     config.use_cache = False
     config._attn_implementation = "sdpa"
@@ -192,7 +205,7 @@ def decoder(config, stream, identity, tensors):
     loaded = {}
     for index, name in enumerate(model.state_dict()):
         if index % 12 == 0:
-            budget(Path("."), "e2b")
+            check_load()
         loaded[name] = read_tensor(stream, *tensors[name])
     model.load_state_dict(loaded, assign=True, strict=True)
     if fingerprint(stream) != identity or any(
@@ -275,16 +288,24 @@ class Trial:
     """
 
     base = BASE
+    adapter_format = Qwen.adapter_format
 
-    def __init__(self):
+    def __init__(self, *, loading=False):
         self.code = implementation()
-        self.revision = digest([REVISION, self.code])
+        self.revision = REVISION if loading else digest([REVISION, self.code])
+        self.model = None
+
+    def close(self):
+        if self.model is not None:
+            self.model.close()
+            self.model = None
 
     def __call__(self):
         model = Qwen()
         if model.code != self.code:
             model.close()
             raise ValueError("implementation changed during initialization")
+        self.model = model
         return model
 
 
@@ -302,7 +323,12 @@ def load(directory, expected):
         raise Reject("incompatible_adapter") from None
     if not compatible(meta, implementation()):
         raise Reject("incompatible_adapter")
-    model, meta = _load_checked(directory, expected, Qwen)
+    trial = Trial(loading=True)
+    try:
+        model, meta = _load_checked(directory, expected, trial)
+    except BaseException:
+        trial.close()
+        raise
     if not compatible(meta, model.code):
         model.close()
         raise Reject("incompatible_adapter")
@@ -312,18 +338,24 @@ def load(directory, expected):
 def fit(output, **recovery):
     if sys.platform == "darwin" and not monitoring():
         raise SystemExit("Set ANONYMINI_MONITOR_SWAP=1 before fitting Qwen on macOS.")
-    _fit(
-        output,
-        EPOCHS,
-        None,
-        True,
-        1,
-        Trial(),
-        SEED,
-        lambda volume: budget(volume, "e2b"),
-        supplement=True,
-        **recovery,
-    )
+    trial = Trial()
+    try:
+        # Share the original 11 GiB training cap and output volume check.
+        # Do not change the code pinned by the other four-epoch runs.
+        _fit(
+            output,
+            EPOCHS,
+            None,
+            True,
+            1,
+            trial,
+            SEED,
+            lambda volume: budget(volume, "e2b"),
+            supplement=True,
+            **recovery,
+        )
+    finally:
+        trial.close()
 
 
 def main():

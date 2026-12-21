@@ -16,6 +16,117 @@ from anonymini.schema import Reject
     "optional research dependencies",
 )
 class ChallengerTests(unittest.TestCase):
+    def test_conversion_checks_ram_without_touching_output_disk(self):
+        from types import SimpleNamespace
+
+        from research import qwen
+
+        tok = qwen.QwenTokenizer.__new__(qwen.QwenTokenizer)
+        for empty in ([], [""], ["ok", ""]):
+            with self.assertRaisesRegex(Reject, "size"):
+                tok(empty)
+        with (
+            patch.object(qwen.sys, "platform", "linux"),
+            patch.object(
+                qwen.resource, "getrusage", return_value=SimpleNamespace(ru_maxrss=9217 * 1024)
+            ) as usage,
+            patch.object(qwen, "budget") as budget,
+            patch.object(qwen, "check_pressure") as check,
+        ):
+            with self.assertRaisesRegex(SystemExit, "memory budget"):
+                qwen.check_load()
+            usage.return_value.ru_maxrss = 9216 * 1024
+            qwen.check_load()
+            budget.assert_not_called()
+            check.assert_called_once()
+
+    def test_close_including_interrupt_or_incompatible_tensors(self):
+        import json
+
+        from research import qwen
+
+        def interrupt(*args, **kwargs):
+            args[5]()
+            raise KeyboardInterrupt
+
+        def mismatch(directory, expected, trial):
+            trial()
+            raise Reject("incompatible_adapter")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(qwen, "Qwen") as tagger:
+            tagger.return_value.code = qwen.implementation()
+            with (
+                patch.object(qwen, "monitoring", return_value=True),
+                patch.object(qwen, "_fit", side_effect=interrupt),
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    qwen.fit(Path(tmp))
+            tagger.return_value.close.assert_called_once()
+            manifest = {"experiment": {"challenger_code": qwen.implementation()}}
+            Path(tmp, "adapter.json").write_text(json.dumps(manifest))
+            with (
+                patch.object(qwen, "_load_checked", side_effect=mismatch),
+                self.assertRaisesRegex(Reject, "incompatible"),
+            ):
+                qwen.load(Path(tmp), "1" * 64)
+            self.assertEqual(tagger.return_value.close.call_count, 2)
+
+    def test_saved_challenger_manifests_pass_real_recipe_and_progress_checks(self):
+        import json
+
+        import torch
+
+        from research import mbert, pack, qwen, supplement, train
+        from research.resources import THREADS
+
+        def counts(n):
+            return {
+                "tp": n,
+                "fp": 0,
+                "fn": 0,
+                "paragraphs": n,
+                "exact": n,
+                "overredacted": 0,
+                "unchanged": 0,
+                "f2": 1.0,
+            }
+
+        metrics = dict(
+            **counts(207), languages={k: counts(69) for k in ("en", "es", "sv")}, macro_f2=1.0
+        )
+        limits = {
+            "threads": dict.fromkeys(THREADS, "1"),
+            "device": "cpu",
+            "nice": 19,
+            "monitor_swap": True,
+            "reserve_override_gib": 48,
+        }
+        for module, cls in ((qwen, qwen.Qwen), (mbert, mbert.Multilingual)):
+            with self.subTest(cls=cls), tempfile.TemporaryDirectory() as tmp:
+                model = cls.__new__(cls)
+                torch.nn.Module.__init__(model)
+                model.code = module.implementation()
+                model.head = torch.nn.Linear(3, 2)
+                fit = {
+                    "recipe": train.recipe(),
+                    "batch_size": train.BATCH,
+                    "seed": 1729,
+                    "threads": 1,
+                    "fit_limits": limits,
+                    "training_rows": 12906,
+                    "supplement": supplement.lineage(),
+                    "expanded_code": train.expanded_code(cls.base),
+                    "history": [dict(**metrics, epoch=i, loss=0.1) for i in range(1, 5)],
+                    "selected_epoch": 1,
+                }
+                root = Path(tmp) / "weights"
+                model.save(root, fit)
+                meta = json.loads((root / "adapter.json").read_bytes())
+                self.assertEqual(pack.clean_recipe(meta)["training_rows"], 12906)
+                self.assertEqual(pack.clean_progress(meta["experiment"])["history"], fit["history"])
+                self.assertEqual(meta["experiment"]["challenger_code"], model.code)
+                self.assertEqual(meta["revision"], cls.revision)
+
     def test_bad_header_local_paths_and_missing_pin(self):
         from research import qwen
 
@@ -175,7 +286,7 @@ class ChallengerTests(unittest.TestCase):
             cfg._attn_implementation = "sdpa"
             oracle = qwen.Qwen3_5TextModel(cfg).eval()
             records = {}
-            with tempfile.TemporaryFile() as stream, patch.object(qwen, "budget"):
+            with tempfile.TemporaryFile() as stream, patch.object(qwen, "check_load"):
                 with torch.no_grad():
                     for name, t in oracle.state_dict().items():
                         fp32 = name.endswith(("linear_attn.A_log", "linear_attn.norm.weight"))
