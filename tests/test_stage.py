@@ -61,6 +61,10 @@ class DistributionTests(unittest.TestCase):
                 },
             )
             ds = target / "dataset"
+            self.assertEqual(
+                hashlib.sha256((ds / "LICENSE").read_bytes()).hexdigest(),
+                "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+            )
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
@@ -296,7 +300,7 @@ class DistributionTests(unittest.TestCase):
         data = DatasetCard(
             card("dataset", edition="test", train=2, validation=1, reviewed=3, disagreements=1)
         )
-        self.assertEqual(data.data.license, "mit")
+        self.assertEqual(data.data.license, "apache-2.0")
         self.assertEqual(set(data.data.language), {"en", "sv", "es"})
         files = data.data.configs[0]["data_files"]
         self.assertEqual({f["path"] for f in files}, {"data/train.jsonl", "data/validation.jsonl"})

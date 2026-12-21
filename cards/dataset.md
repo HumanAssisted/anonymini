@@ -1,5 +1,5 @@
 ---
-license: mit
+license: apache-2.0
 language:
 - en
 - sv
@@ -28,7 +28,7 @@ configs:
 
 # Anonymini fictional paragraphs and conversations
 
-Local draft for training a small model to flag identifying spans in adult disputes. Edition `{{edition}}` contains {{train}} training paragraphs and {{validation}} validation paragraphs in English, Swedish and Spanish. Follow the MIT license in this directory for the original synthetic dataset.
+Local draft for training a small model to flag identifying spans in adult disputes. Edition `{{edition}}` contains {{train}} training paragraphs and {{validation}} validation paragraphs in English, Swedish and Spanish. Copyright 2026 HumanAssisted. The original synthetic dataset is licensed under the Apache License, Version 2.0. See `LICENSE` in this directory.
 
 ## Source and review
 

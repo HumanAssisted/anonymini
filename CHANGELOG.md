@@ -2,6 +2,9 @@
 
 ## 2026-12-20
 
+- Adopt Apache 2.0 for the original source and fictional training data. Preserve separate terms for upstream models, evaluation material and older releases.
+
+
 ### 0.2.0 research preview
 
 - Retain amount and percentage bands, distinguish competing offers and resolve short references to people and everyday objects. Suppress brand names and recognizable physical details.
