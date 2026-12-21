@@ -724,5 +724,13 @@
   {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"We reached the same conclusion."}]},"output":["We reached the same conclusion."]},
   {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Compré un brazo de gitano."}]},"output":["Compré un brazo de gitano."]},
   {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"My brother is 23 hours late."}]},"output":["My brother is [DURATION_HOURS_1] late."]},
-  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min syster är 21 dagar sen."}]},"output":["Min syster är [DURATION_DAYS_1] sen."]}
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min syster är 21 dagar sen."}]},"output":["Min syster är [DURATION_DAYS_1] sen."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"They recognize me by the blue suitcase with a brass telescope in its handle."}]},"output":["They recognize me by [SUITCASE_1]."]},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Man känner igen mig på den röda resväskan med en kompass i handtaget."}]},"output":["Man känner igen mig på [SUITCASE_1]."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"She recognizes us by the pattern of windows."}]},"reject":"recognition"},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Man känner igen oss på märkena på taket."}]},"reject":"recognition"},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Podemos ir a Zaragoza ahora."}]},"output":["Podemos ir a una ciudad grande de España ahora."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Vamos a Murcia."}]},"output":["Vamos a una ciudad grande de España."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"They recognize me by the blue suitcase with a brass telescope in its handle and my laugh."}]},"reject":"recognition"},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Man känner igen mig på den röda resväskan med en kompass i handtaget och mitt skratt."}]},"reject":"recognition"}
 ]

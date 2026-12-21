@@ -204,10 +204,14 @@ DISCLOSURE_REQUEST = re.compile(
 
 # A speaker can explicitly ask to be identifiable by a story with no
 # names, dates or numbers. Withhold that view before attempting edits.
+# For a plain account of how someone recognized an object, STORY_CUE
+# requires a complete replacement of the clue in the rendered text.
 SELF_IDENTIFICATION = (
-    r"(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) (?:by|from|as the (?:only|sole))|"
+    r"(?:can|could|must|will|to) (?:identify|recogni[sz]e) (?:me|us) (?:by|from)|"
+    r"(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) as the (?:only|sole)|"
     r"(?:exactly|precisely) (?:which family (?:we|they) are|who (?:i am|we are))|"
-    r"(?:känna|känner) igen (?:mig|oss) (?:på|som (?:den|de) enda)|"
+    r"känna igen (?:mig|oss) på|"
+    r"(?:känna|känner) igen (?:mig|oss) som (?:den|de) enda|"
     r"kännas igen som (?:den|de) enda|"
     r"(?:reconocer|identificar)(?:me|nos) por|"
     r"(?:me|nos) (?:identifiqu(?:e|en)|reconozc(?:a|an)) por"
@@ -680,7 +684,7 @@ _LOCAL_PLACE = (
     r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +(?:from|to)|"
     r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|gick|promenerade|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +(?:från|till)|"
     r"(?:gick|promenerade|åkte|reste) +från +(?:en |ett )?(?-i:[a-zåäö]{2,30}) +till|"
-    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|fui|voy|regresé|volé|volví|autobús|tren) +(?:de|a)) +"
+    r"(?:viajé|viajo|viajar|mudé|vengo|vine|vuelvo|fui|voy|ir|vamos|regresé|volé|volví|autobús|tren) +(?:de|a)) +"
     rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}"
 )
 

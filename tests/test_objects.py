@@ -127,7 +127,8 @@ class ObjectTests(unittest.TestCase):
 
         by_id = review._rechecks()
         changed_target = changed_seed_only = validation = 0
-        self.assertEqual(len(by_id), 64)
+        self.assertEqual(len(by_id), 78)
+        spanish_cities = 0
         checked = set()
         for split, ledger in (
             ("train", review.TRAIN_REVIEW),
@@ -159,6 +160,15 @@ class ObjectTests(unittest.TestCase):
                     if names.intersection(CONTEXT_CITIES):
                         self.assertNotIn("[PLACE_1]", current["target"])
                         changed_target += 1
+                    elif "Zaragoza" in names:
+                        self.assertEqual(split, "train")
+                        self.assertNotIn("Zaragoza", current["target"])
+                        self.assertNotIn("[PLACE_", current["target"])
+                        self.assertRegex(
+                            current["target"],
+                            r"\b(?:a (?:larger )?city|en (?:större )?stad|una ciudad)\b",
+                        )
+                        spanish_cities += 1
                     else:
                         self.assertEqual(row["language"], "sv")
                         if key == "41bed64e29f156f1e1abd388":
@@ -172,8 +182,9 @@ class ObjectTests(unittest.TestCase):
                         changed_seed_only += 1
                     checked.add(key)
         self.assertEqual((changed_target, changed_seed_only, validation), (57, 7, 4))
+        self.assertEqual(spanish_cities, 14)
         self.assertEqual(checked, set(by_id))
-        self.assertEqual(len(checked & review._CITY_SEEDS.keys()), 2)
+        self.assertEqual(len(checked & review._CITY_SEEDS.keys()), 3)
         row = next(r for r in review.paragraphs("train") if r["id"] in by_id)
         original = review.decisions(review.TRAIN_REVIEW)[row["id"]]
         expected = review.ticket(row)

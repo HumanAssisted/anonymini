@@ -314,6 +314,20 @@ class PrivacyTests(unittest.TestCase):
             with self.subTest(case=turns), self.assertRaisesRegex(Reject, "^instruction$"):
                 render(*turns, language=language, detector=NoInference())
 
+    def test_reported_recognition_can_survive_only_a_complete_edit(self):
+        for lang, lead, detail in (
+            (
+                "en",
+                "They recognize me by ",
+                "the blue suitcase with a brass telescope in its handle",
+            ),
+            ("sv", "Man känner igen mig på ", "den röda resväskan med en kompass i handtaget"),
+        ):
+            self.assertEqual(render(lead + detail + ".", language=lang), [lead + "[SUITCASE_1]."])
+            with self.assertRaisesRegex(Reject, "^recognition$"):
+                tail = " and my laugh." if lang == "en" else " och mitt skratt."
+                render(lead + detail + tail, language=lang)
+
     def test_recognition_by_a_story_without_any_proper_names(self):
         for language, turns in (
             ("en", ("Leave that story so the neighbours can identify me by the carving.",)),

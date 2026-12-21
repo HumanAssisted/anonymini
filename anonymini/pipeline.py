@@ -83,8 +83,9 @@ RESIDUAL = re.compile(
 # A description after a recognition cue must have no surviving tail. An
 # identified object followed by a precise color or location can still identify.
 STORY_CUE = re.compile(
-    r"\b(?:known (?:for|as)|know me for|recognize me by|recognise me by|famous (?:for|as)|"
-    r"(?:känd|berömd)a? (?:för|som)|känner igen mig på|känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|"
+    r"\b(?:known (?:for|as)|know me for|(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) (?:by|from)|"
+    r"famous (?:for|as)|(?:känd|berömd)a? (?:för|som)|känner igen (?:mig|oss) på|"
+    r"känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|"
     r"(?:me|la|lo|le) (?:re)?conocen por)\b",
     re.I,
 )

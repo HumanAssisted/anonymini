@@ -153,17 +153,22 @@ def validate_policy(record, target):
         raise Reject("policy_mismatch")
 
 
-# 57 revised geographic renderings and seven new name detections. The
-# training rows and span labels are unchanged. Keep the first approvals
-# intact and check both exact receipts before using any revised target.
+# This ledger started with 57 Swedish place revisions and seven name
+# detections. Its 14 new entries generalize Zaragoza to a city in Spain
+# or a city when another clue narrows the context. Each original approval
+# and every training span stays intact. Check both exact receipts.
 _RECHECKS = Path(__file__).with_name("sweden-rechecks.jsonl")
-_RECHECK_SHA256 = "0a5b195603bb67b47b03f8b9d9011ae09a46561b92145197848805a1c75ffcd1"
+_RECHECK_SHA256 = "eb0c8406f40d24bd5694ff5b21de1c6cea971d6683caf9413dffa50ea5e7c563"
 
-# Codex also reviewed the next seed revision of these two English
-# paragraphs. In "going to <city> I ...", the original location update
-# still proposed PERSON. Only the seed changed to PLACE. Bind that
-# intermediate receipt as well as the current one, keeping both ledgers.
+# Codex also reviewed three revised seeds, two English "going to <city>
+# I ..." and one Spanish "ir a Örebro". Each had a correct city target
+# but proposed PERSON. Only the seed changed to PLACE. Bind the original,
+# intermediate and current receipts, keeping both ledgers.
 _CITY_SEEDS = {
+    "5673864cb8516448f3942a44": (
+        "5d3195d7e975cd62f05fc943b32e059e8ed3bae069b659473e492e6260cf9480",
+        "f97db1813f801218f8c0083efaf4c2aa067bd27428a876b73e401de0e54128ad",
+    ),
     "4d679c5567a6ff4768525168": (
         "24e56816a976adbb6b398e81746495aebf64e16e7bbbbeccb3171616f4c4a432",
         "0b48a0248d7e86a7b0257d22cda560ae1ac61cd348a54e40d530820f7c434860",
