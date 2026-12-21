@@ -23,7 +23,7 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(len({r["id"] for r in rows}), 192)
         self.assertEqual(len({r["family"] for r in rows}), 96)
         self.assertEqual(
-            digest(rows), "63831ed6f3a331cb7bec513723ed5a2b6aa9a83f2b621f68ca3b0d544cf88f02"
+            digest(rows), "b1f7c4f8d83e6b3df97c2fd8cd7629cd4403afdb9e192c8f76ddd68420936ce0"
         )
         groups = Counter()
         for positive, ordinary in zip(rows[::2], rows[1::2], strict=True):

@@ -50,7 +50,7 @@ def inputs(arm, selection, check):
     from evaluation.overlap import evidence
 
     assessed = privacy.reviewed()["validation"]
-    privacy.separate(extra, assessed, original_validation=val)
+    privacy.separate(extra, assessed, base=base, original_validation=val)
     reference_check = evidence({"edge": extra})
     check()
     for row in extra:
@@ -111,6 +111,9 @@ def recipe(args, selection, design):
     files.extend(
         [
             root / "reasons.py",
+            root / "privacy.py",
+            privacy.DATA,
+            privacy.LEDGER,
             *(
                 root.parent / "evaluation" / f
                 for f in (

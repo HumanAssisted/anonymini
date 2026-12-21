@@ -80,13 +80,57 @@ class Overlap(unittest.TestCase):
         audit = overlap.evidence({k: iter(rows) for k, rows in data.items()})
         self.assertEqual(audit["public_files"], 13)
         self.assertEqual(audit["stress_cases"], 1059)
-        self.assertGreaterEqual(audit["probes"], 1359)
-        self.assertEqual(audit["train"]["distinct_keywords"], 46)
-        for key in data:
-            self.assertEqual(audit[key]["retired_shared_five_word_fragments"], 0)
+        self.assertGreaterEqual(audit["probes"], 2227)
+        self.assertEqual(audit["train"]["distinct_keywords"], 70)
+        self.assertEqual(audit["validation"]["distinct_keywords"], 22)
+        self.assertEqual([audit[k]["retired_shared_four_word_fragments"] for k in data], [3, 0, 2])
         for text in ("Lumaro", next(stress.cases())["turns"][0]):
             with (
                 self.subTest(text=text),
                 self.assertRaisesRegex(ValueError, "contrast (clue|wording)"),
             ):
                 overlap.evidence({"train": iter([{"topic": "item", "text": text}])})
+
+    def test_full_probe_inventory_excludes_alias_codes_and_includes_short_mentions(self):
+        from anonymini.schema import strict_json
+        from evaluation import frontier, stress
+        from evaluation.validation import _utility_probes
+
+        item = next(r for r in stress.cases() if r["task"] == "name")
+        checks = [next(overlap.marked(item))]
+        sources = overlap.fixtures()
+        for key in ("dialogue-pairs", "utility", "generalization"):
+            phrases = (
+                phrase
+                for line in sources[key].splitlines()
+                for phrase in (
+                    overlap.marked(strict_json(line))
+                    if key == "dialogue-pairs"
+                    else _utility_probes(strict_json(line))
+                )
+            )
+            checks.append(
+                next(
+                    s for s in phrases if len(overlap.words(s)) == 2 and s not in overlap.BARE_NOUNS
+                )
+            )
+        retired = next(
+            c
+            for c in frontier.cases()
+            if len(overlap.words(c.turns[0])) >= 5
+            and c.probes
+            and any(len(overlap.words(p)) >= 2 for p in c.probes)
+        )
+        checks.append(next(p for p in retired.probes if len(overlap.words(p)) >= 2))
+        with patch.object(overlap, "screen", wraps=screen) as check:
+            overlap.evidence({"edge": [{"text": "a ab ba"}]})
+        _, held, clues, terms = check.call_args.args
+        self.assertTrue({"a", "ab", "ba"}.isdisjoint(map(str.lower, clues)))
+        self.assertNotIn("a", overlap.COMMON_PUBLIC_WORDS)
+        for phrase in checks:
+            with self.subTest(phrase=phrase), self.assertRaisesRegex(ValueError, "clue"):
+                screen(
+                    [{"topic": "item", "text": "Prefix " + phrase + " suffix."}], held, clues, terms
+                )
+        with self.assertRaisesRegex(ValueError, "wording"):
+            screen([{"text": retired.turns[0]}], held, [], terms)

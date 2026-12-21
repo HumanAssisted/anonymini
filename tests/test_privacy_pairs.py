@@ -41,17 +41,17 @@ class PrivacyExamples(unittest.TestCase):
 
         approved = decisions(data.LEDGER)
         self.assertEqual(
-            Counter(d["reviewer"] for d in approved.values()), {"frontier": 2944, "codex": 176}
+            Counter(d["reviewer"] for d in approved.values()), {"frontier": 2928, "codex": 192}
         )
         self.assertEqual(
             data.lineage()["files"][data.LEDGER.name],
-            "66959ac534c02892f1efce706f1ec2a62eb7df9a0041579e1d005da996f2eb2c",
+            "782a111cf5384e3ae91409df05edbfe0b5fd1b83b635f8cd65370b24a80860e8",
         )
         records = data.reviewed()
         self.assertEqual(
             {s: data.digest(rows) for s, rows in records.items()},
             {
-                "train": "ef9f1e7edc446236b14955302a60de1820dc901150533314b7fe9e69409d0a53",
+                "train": "33e4caf3551f77868c7e4466a0e4ed27c13c3bfbec11a1d4259fe1776b601bc9",
                 "validation": "dcf0c3dc48a3041f567c2b2feff1b0dffbdef8a352d6e8c2ad9825b002e27c76",
             },
         )
@@ -243,6 +243,27 @@ class PrivacyExamples(unittest.TestCase):
                 data.separate([b], [held], base=[a])
             with self.assertRaisesRegex(Reject, "contrast_leakage"):
                 data.separate([a], [b], original_validation=[held])
+
+    def test_brand_and_original_entities_are_reserved_across_boundaries(self):
+        def sample(word, kind):
+            return {
+                "family": word,
+                "text": word + " joined a meeting.",
+                "spans": [{"start": 0, "end": len(word), "kind": kind}],
+            }
+
+        for kind in ("PERSON", "ID", "ETHNICITY"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(Reject, "contrast_leakage"):
+                data.separate(
+                    [sample("Daisy Smith", "PERSON")],
+                    [],
+                    original_validation=[sample("Dáisy", kind)],
+                )
+        for lang in ("en", "sv", "es"):
+            row, _ = data.generate(self.table, ("repeat", lang, "validation"), 1, 0, True)
+            self.assertEqual(list(data.keywords([row])), ["teraluno"])
+            with self.assertRaisesRegex(Reject, "contrast_leakage"):
+                data.separate([sample("Téraluno Moto", "ORG")], [row])
 
     def test_changed_reason_or_expected_target_cannot_reuse_review(self):
         row, target = data.generate(self.table, ("collection", "en", "train"), 0, 0, True)

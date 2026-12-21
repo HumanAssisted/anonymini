@@ -22,11 +22,16 @@ def project(row):
     For legacy DETAIL annotations, use the reviewed renderer to recover
     links such as a marked suitcase followed by 'the bag'.
     """
-    from anonymini.pipeline import DESCRIPTIONS, place_key
+    from anonymini.pipeline import DESCRIPTIONS, genitive_place, place_key
 
     spans = annotations(row)
     risks = {s.kind for s in spans} & (DESCRIPTIONS | {"ETHNICITY", "AGE", "ORG", "ADDRESS"})
-    places = {place_key(clean(s.source(row["text"]))) for s in spans if s.kind == "PLACE"}
+    places = {
+        place_key(genitive_place(value, row["language"]) or value)
+        for s in spans
+        if s.kind == "PLACE"
+        for value in (clean(s.source(row["text"])),)
+    }
     repeated = set()
     if sum(s.kind == "DETAIL" for s in spans) > 1:
         from .review import render_with_replacements

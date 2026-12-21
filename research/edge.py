@@ -14,7 +14,7 @@ from .review import decisions, ticket, validate_policy
 EDITION = "fiction-edge-v2"
 DATA = Path(__file__).with_name("edge-contrasts.jsonl")
 LEDGER = Path(__file__).with_name("edge-review.jsonl")
-LEDGER_SHA256 = "d3a210963f1f0e7e1790f98d5125464e2dc12f403e8961408f0608523d88b5ab"
+LEDGER_SHA256 = "4fe2f95a1afb3d375a6c71ccc47feada3cbdf2a3ce2729fb8a045696740f2f68"
 
 
 # These are annotation constraints, independent of the runtime being evaluated.

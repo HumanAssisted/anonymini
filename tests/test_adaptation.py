@@ -88,6 +88,7 @@ class Matching(unittest.TestCase):
                 [({"turns": ["x violet horn"], "initial_probes": []}, [[Span(2, 13, "DETAIL")]])],
             ),
             ([], [], [({"turns": ["x"], "initial_probes": ["VIOLET horn"]}, [[]])]),
+            ([], [], [({"turns": ["x"], "initial_probes": [], "probes": ["violet horn"]}, [[]])]),
         ):
             with self.assertRaisesRegex(ValueError, "reused"):
                 validate_development(extra, validation, dialogs, objects)

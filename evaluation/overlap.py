@@ -10,7 +10,7 @@ from pathlib import Path
 
 from anonymini.schema import clean, strict_json
 from research.corpus import annotations, digest, paragraphs
-from research.privacy import plain
+from research.privacy import keywords, plain
 
 ROOT = Path(__file__).resolve().parent
 FIXTURES = (
@@ -41,8 +41,9 @@ STRESS = "0c4e54b6ba99230d5c413d883a5a27dae7e5adc5c536c894a208ce7248086fb2"
 # separately. Never exempt a full phrase, a private focus keyword or a
 # follow-up clue in the object, ownership or coreference references.
 COMMON_PUBLIC_WORDS = frozenset(
-    "a stockholm madrid valencia cash tarifa antika conservator konservator turquesa "
-    "koppar cedar orange violeta rueda bronce green".split()
+    "stockholm estocolmo madrid valencia manchester lyon cash tarifa antika "
+    "conservator konservator turquesa koppar cedar orange violeta rueda bronce green "
+    "azul black blue blå bordado flytande lamp luz mässing restorer röd röda six two verde".split()
 )
 
 
@@ -66,12 +67,8 @@ def screen(rows, reserved, clues, vocabulary):
     clues = list(clues)
     vocabulary = {plain(w) for w in vocabulary}
     texts = [r["text"] for r in rows]
-    lexical = {
-        words(r["text"][r["focus"]["start"] : r["focus"]["end"]])
-        for r in rows
-        if r.get("topic") in {"name", "collection", "origin"}
-    }
-    if any(len(label) != 1 or plain(label[0]) in vocabulary for label in lexical):
+    lexical = set(keywords(rows))
+    if any(plain(label) in vocabulary for label in lexical):
         raise ValueError("reused contrast keyword")
     content = "\n".join(" " + " ".join(words(t)) + " " for t in texts)
     if any(" " + " ".join(words(clue)) + " " in content for clue in clues if words(clue)):
@@ -91,10 +88,29 @@ def fixtures():
     return {name: data.decode("utf-8") for name, data in files.items()}
 
 
+# A bare object class alone gives no distinguishing evidence. Apply this
+# exception only to the utility targets and repeated object mentions.
+BARE_NOUNS = frozenset(
+    "bag backpack bicycle suitcase bolsa bicicleta maleta mochila väska resväska "
+    "resväskan ryggsäck ryggsäcken cykel lamp lámpara".split()
+) | {"the suitcase", "the backpack", "la maleta", "la mochila"}
+
+
+def marked(row):
+    """Take source mentions. Never use the target labels themselves as clues."""
+    seen = set()
+    for i, start, end, label in row.get("mentions", ()):
+        phrase = row["turns"][i][start:end]
+        if label not in seen or clean(phrase) not in BARE_NOUNS:
+            yield phrase
+        seen.add(label)
+
+
 def evidence(splits):
     from research.dialogues import reviewed
 
     from . import attribution, frontier, objects, ownership, stress
+    from .validation import _utility_probes
 
     files = fixtures()
     splits = {k: list(rows) for k, rows in splits.items()}
@@ -128,14 +144,21 @@ def evidence(splits):
                 public.update(row["core"][a:b] for a, b, _ in row["mentions"])
             else:
                 held.extend(row["turns"])
-                public.update(row.get("people", ()))
+                # "people" encodes abstract link patterns such as ab/ba.
                 public.update(row.get("probes", ()))
+                if name in {"generalization", "utility"}:
+                    public.update(p for p in _utility_probes(row) if clean(p) not in BARE_NOUNS)
+                if name == "dialogue-pairs":
+                    public.update(marked(row))
+    public.update(p for r in generated for p in marked(r))
+    previous = list(frontier.cases())
+    public.update(p for c in previous for p in c.probes)
     common = {s for s in public if len(words(s)) == 1 and words(s)[0] in COMMON_PUBLIC_WORDS}
     clues.update(public - common)
     held.extend(t for r in generated for t in r["turns"])
     # The original frontier comparison is retired. Its passages remain
     # excluded from training and cannot supply teacher labels.
-    retired = [t for c in frontier.cases() for t in c.turns]
+    retired = [t for c in previous for t in c.turns]
     held.extend(retired)
     terms = set(words(" ".join([*files.values(), *held])))
     shared = {words(s)[0] for s in common}
@@ -145,7 +168,7 @@ def evidence(splits):
         return {
             **screen(rows, held, clues, terms),
             "common_public_terms_shared": len(shared.intersection(words(" ".join(texts)))),
-            "retired_shared_five_word_fragments": len(grams(texts, 5) & grams(retired, 5)),
+            "retired_shared_four_word_fragments": len(grams(texts, 4) & grams(retired, 4)),
         }
 
     return {

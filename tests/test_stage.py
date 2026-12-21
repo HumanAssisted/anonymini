@@ -117,8 +117,8 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(
                 counts,
                 {
-                    ("privacy", "frontier"): 2944,
-                    ("privacy", "codex"): 176,
+                    ("privacy", "frontier"): 2928,
+                    ("privacy", "codex"): 192,
                     ("objects", "codex"): 192,
                     ("privacy", "train"): 1366,
                     ("privacy", "validation"): 116,

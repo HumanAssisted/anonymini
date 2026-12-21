@@ -169,6 +169,20 @@ class Matched(unittest.TestCase):
         self.assertIsNone(model.hidden.grad)
         self.assertTrue(all(p.grad is not None for p in objective.parameters().values()))
 
+    def test_swedish_possessive_does_not_double_count_one_city(self):
+        row = {
+            "language": "sv",
+            "text": "Stockholms hamn ligger i Stockholm.",
+            "spans": [
+                {"start": 0, "end": 10, "kind": "PLACE"},
+                {"start": 25, "end": 34, "kind": "PLACE"},
+            ],
+        }
+        for city in ("Stockholm", "Köpenhamn", "Estocolmo"):
+            row["text"] = f"{city}s hamn ligger i {city}."
+            self.assertEqual(row["text"][25:34], city)
+            self.assertEqual(reasons.project(row), ["DISTINCTIVE_CLUE"] * 2)
+
     def test_short_references_match_reviewer_assigned_object_identities(self):
         from research.review import render_with_replacements
 
@@ -187,17 +201,20 @@ class Matched(unittest.TestCase):
             self.assertEqual(reasons.project(r), ["DISTINCTIVE_CLUE", "REPEATED_CLUE"])
 
     def test_bitwise_resume_including_reason_weights_but_excluding_them_from_release(self):
+        from unittest.mock import patch
+
         import torch
         from torch import nn
 
-        from anonymini.model import checksum
+        from anonymini.model import LABELS, checksum
+        from research.adaptation import score
         from research.resources import MemoryPressure
 
         class Tiny(nn.Module):
             def __init__(self):
                 super().__init__()
                 self.encoder = nn.Linear(1, 192)
-                self.head = nn.Sequential(nn.Dropout(0.25), nn.Linear(192, 2))
+                self.head = nn.Sequential(nn.Dropout(0.25), nn.Linear(192, len(LABELS)))
 
             def forward(self, texts):
                 return self.head(self.encoder(torch.ones(len(texts), 2, 1)))
@@ -224,9 +241,16 @@ class Matched(unittest.TestCase):
         def run(check):
             torch.manual_seed(987)
             model = Tiny()
+
+            def evaluate():
+                row = dict(batch[0], language="en", labels=[0, 0], spans=[])
+                with patch("evaluation.attribution.compare", return_value={}):
+                    return score(model, [row], check)
+
             metrics = continuation(
-                model, [batch] * 10, {"0": 1.0, "1": 1.0}, plan, check, args, lambda: {}
+                model, [batch] * 10, {"0": 1.0, "1": 1.0}, plan, check, args, evaluate
             )
+            self.assertEqual(metrics["validation"]["paragraphs"], 1)
             self.assertFalse(any("reason" in k for k in model.adapter()))
             return metrics, model.state_dict()
 

@@ -105,7 +105,8 @@ def validate_development(extra, validation, dialogues, objects, *, held_out_clue
         for text, group in zip(row["turns"], anchors, strict=True):
             if any(contains(s.source(text)) for s in group):
                 raise ValueError("reused object anchor")
-        if any(contains(s) for s in row["initial_probes"]):
+        markers = row["probes"] if "probes" in row else row["initial_probes"]
+        if any(contains(s) for s in markers):
             raise ValueError("reused object probe")
     return len(four.intersection(grams(dialogues, 4)))
 

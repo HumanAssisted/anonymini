@@ -23,7 +23,7 @@ EDITION = "fiction-context-v1"
 DATA = Path(__file__).with_name("privacy-pairs.jsonl")
 LEDGER = Path(__file__).with_name("privacy-review.jsonl")
 # Reviewer identity is part of the checked edition, alongside the text and proposal.
-LEDGER_SHA256 = "66959ac534c02892f1efce706f1ec2a62eb7df9a0041579e1d005da996f2eb2c"
+LEDGER_SHA256 = "782a111cf5384e3ae91409df05edbfe0b5fd1b83b635f8cd65370b24a80860e8"
 SPLITS = {"train": (8, 6), "validation": (2, 2)}
 TOPICS = (
     "collection",
@@ -275,12 +275,28 @@ def plain(word):
 def keywords(rows):
     # Single-word labels that can also function as ordinary vocabulary.
     for r in rows:
-        if r.get("topic") in {"name", "collection", "origin"}:
+        if r.get("topic") in {"name", "collection", "origin", "amount"}:
             a, b = r["focus"]["start"], r["focus"]["end"]
             terms = phrase_key(r["text"][a:b])
             if len(terms) != 1:
                 raise Reject("contrast_leakage")
             yield terms[0]
+        elif r.get("topic") == "repeat":
+            # All first mentions have an article or possessive followed
+            # by one invented brand and a noun, in language-specific order.
+            first = next((s for s in r.get("spans", ()) if s.get("kind") == "DETAIL"), None)
+            if not first:
+                raise Reject("contrast_leakage")
+            terms = phrase_key(r["text"][first["start"] : first["end"]])
+            if len(terms) != 3:
+                raise Reject("contrast_leakage")
+            yield terms[2 if r["language"] == "es" else 1]
+        else:
+            for s in r.get("spans", ()):
+                if s.get("kind") in {"PERSON", "ID", "ETHNICITY"}:
+                    terms = phrase_key(r["text"][s["start"] : s["end"]])
+                    if len(terms) == 1:
+                        yield terms[0]
 
 
 def signature(rows):
@@ -311,6 +327,7 @@ def separate(train, validation, *, base=(), original_validation=()):
     # a training name, even without its accents. Check both directions.
     for fresh, others in (
         (train, original_validation),
+        (original_validation, [*train, *validation]),
         (validation, [*train, *base, *original_validation]),
     ):
         terms = {plain(w) for w in keywords(fresh)}
