@@ -186,13 +186,14 @@ fn feature_words(p: &Policy, phrase: &str, lang: &str) -> Checked<HashSet<String
 
 fn link_features(
     p: &Policy,
-    i: usize,
-    text: &str,
+    turn: (usize, &str),
+    quoted: bool,
     spans: &mut Vec<Span>,
     objects: &[Object<'_>],
     links: &mut Links,
     lang: &str,
 ) -> Checked<()> {
+    let (i, text) = turn;
     for cue in p.local("FEATURE_CUE", lang)?.all(text)? {
         let end = p.regex["CLAUSE"]
             .from(text, cue.end())?
@@ -226,7 +227,7 @@ fn link_features(
                     && (lang == "en" || head.split_whitespace().next() == Some(item.article))
             })
             .collect();
-        if matches.len() != 1 || matches[0].quoted || p.regex["QUOTED"].has(text)? {
+        if matches.len() != 1 || matches[0].quoted || quoted {
             return Err("ambiguous");
         }
         if !rx!(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}").full(tail)? {
@@ -381,6 +382,37 @@ fn candidates(
     Ok(entries)
 }
 
+/// Unrelated reported speech must not change a speaker's ownership.
+fn quoted_reference(
+    p: &Policy,
+    text: &str,
+    spans: &[Span],
+    lang: &str,
+    marks: &HashSet<String>,
+) -> Checked<bool> {
+    let quotes = p.regex["QUOTED"].all(text)?;
+    let (pairs, remainder) = quotes.as_chunks::<2>();
+    for [a, b] in pairs {
+        if !matches!(
+            (a.as_str(), b.as_str()),
+            ("\"", "\"") | ("“", "”") | ("”", "”") | ("«", "»")
+        ) {
+            return Ok(true);
+        }
+        let inside = &text[a.end()..b.start()];
+        if spans
+            .iter()
+            .any(|s| s.kind == "DETAIL" && s.start < b.start() && a.end() < s.end)
+            || p.local("REF", lang)?.has(inside)?
+            || p.local("FEATURE_CUE", lang)?.has(inside)?
+            || !brand_occurrences(inside, marks)?.is_empty()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(!remainder.is_empty())
+}
+
 pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<Links> {
     let mut links = Links::new();
     if !groups.iter().flatten().any(|s| s.kind == "DETAIL") {
@@ -396,7 +428,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
         // Keep "your" separate from an unknown third party even when only
         // the current speaker's paragraphs are visible.
         let other = if turn.speaker == "A" { "B" } else { "A" };
-        let quoted = p.regex["QUOTED"].has(text)?;
+        let quoted = quoted_reference(p, text, spans, lang, &marks)?;
         for (s, Candidate { annotated, brand }) in candidates(p, text, spans, lang, &marks, quoted)?
         {
             let raw = s.source(text);
@@ -624,7 +656,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             }
             links.insert((i, s), format!("{prefix}{}", item.label));
         }
-        link_features(p, i, text, spans, &objects, &mut links, lang)?;
+        link_features(p, (i, text), quoted, spans, &objects, &mut links, lang)?;
         spans.sort();
         checked(text, spans)?;
     }

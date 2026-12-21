@@ -463,6 +463,9 @@ impl<'a> Renderer<'a> {
             return Err("residual");
         }
         result.push_str(&text[offset..]);
+        if p.regex["ATTACHED_QUOTE"].has(&result)? {
+            return Err("recognition");
+        }
         for c in p.regex["ATTACHED_DETAIL"].groups(&result)? {
             let tail = &result[field(&c, "tail")?.start()..];
             let phrase = tail
@@ -832,7 +835,7 @@ mod tests {
         }
         let p = policy()?;
         let rows = include_str!("../tests/policy-predictions.jsonl");
-        assert_eq!(rows.lines().count(), 104);
+        assert_eq!(rows.lines().count(), 110);
         for (i, line) in rows.lines().enumerate() {
             let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
             let start = case.text.find(&case.mark).ok_or("offset")?;

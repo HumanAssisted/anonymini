@@ -126,6 +126,7 @@ def dataset(root, *, supplement=False):
                 export = {
                     **row,
                     "target": item["target"],
+                    "render_spans": item["proposed"],
                     "replacements": item["replacements"],
                     "seed_spans": item["seed"],
                     "source": extension.EDITION if row["id"] in extra else EDITION,

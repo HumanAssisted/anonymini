@@ -2,7 +2,7 @@
 
 import re
 
-from .schema import clean
+from .schema import Reject, clean
 
 # Explicit capitals for regular expressions that also run in case-sensitive groups.
 UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
@@ -339,7 +339,8 @@ RELATIVE_VERB = re.compile(
 )
 _END = {
     language: re.compile(
-        rf"[,;:.!?]|(?<![\w'’-]){_ACTOR}(?={RELATIVE_VERB.pattern}|{PERSON_VERB.pattern})|"
+        r"""[,;:.!?()"“”«»]|(?<!\w)['‘]|['’](?!\w)|"""
+        rf"(?<![\w'’-]){_ACTOR}(?={RELATIVE_VERB.pattern}|{PERSON_VERB.pattern})|"
         r"\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
         + _SUBJECT[language]
         + "|"
@@ -429,6 +430,14 @@ _EQUIPMENT = {
 }
 
 
+# A quoted inscription inside an unfinished clue is still identifying.
+# Distinguish its opening delimiter from the end of reported speech.
+INSET = re.compile(
+    r"""(?:["“”«‘'](?=\w)|(?<= )["“”«‘'](?= +\w)|\((?!(?:not mine|inte min|inte mitt|no es m[ií][oa])\)))""",
+    re.I,
+)
+
+
 def distinctive_objects(text, language):
     for opener in LUGGAGE[language].finditer(text):
         start = opener.end()
@@ -442,6 +451,8 @@ def distinctive_objects(text, language):
                 break
             start = limit.end()
         end = limit.start() if limit else len(text)
+        if INSET.match(text, end):
+            raise Reject("recognition")
         detail = text[opener.end() : end].rstrip()
         if (
             2 <= len(detail.split()) <= 14

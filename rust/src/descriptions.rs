@@ -140,6 +140,9 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
             }
             start = hit.end();
         };
+        if p.regex["INSET"].match_at(text, end)?.is_some() {
+            return Err("recognition");
+        }
         let detail = text[all.end()..end].trim_end();
         if (2..=14).contains(&detail.split_whitespace().count())
             && (p.regex["SURFACE"].has(detail)?

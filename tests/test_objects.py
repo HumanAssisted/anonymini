@@ -115,6 +115,40 @@ class ObjectTests(unittest.TestCase):
             self.assertEqual(totals[name]["control"]["untouched"], 24)
             self.assertEqual(totals[name]["all"]["claim_lost_on_return"], 0)
 
+    def test_exhibition_corrections_keep_the_fitted_labels_and_verify_every_edit(self):
+        from research import review
+        from research.corpus import digest
+
+        ledger = review.decisions(review.TRAIN_REVIEW)
+        self.assertFalse(review._rechecks().keys() & review._EXHIBITS.keys())
+        seen = {}
+        for row in review.paragraphs("train"):
+            if "que monté para la muestra." not in row["text"]:
+                continue
+            key = row["id"]
+            self.assertEqual(row["language"], "es")
+            before, after = review._EXHIBITS[key]
+            current = review.ticket(row)
+            self.assertEqual(ledger[key]["binding"], before)
+            self.assertEqual(current["binding"], after)
+            self.assertEqual(current["proposed"], current["seed"])
+            self.assertEqual(row["spans"], current["proposed"][:1])
+            self.assertEqual([s["kind"] for s in current["proposed"]], ["DETAIL", "EVENT"])
+            event = current["proposed"][1]
+            self.assertEqual(row["text"][event["start"] : event["end"]], "la muestra")
+            detail = row["spans"][0]
+            noun = row["text"][detail["start"] : detail["end"]]
+            kind = "MUSICAL_INSTRUMENT" if noun in {"aerófono", "clavicordio"} else "DEVICE"
+            label = f"[{kind}_1]"
+            prior = row["text"].replace(noun, label)
+            self.assertEqual(digest([row, [], prior]), before)
+            self.assertEqual(current["target"], prior.replace("la muestra", "[EVENT_1]"))
+            self.assertEqual(current["replacements"], [label, "[EVENT_1]"])
+            review.validate_policy(row, current["target"])
+            seen[key] = noun
+        self.assertEqual(set(seen), set(review._EXHIBITS))
+        self.assertEqual(len(set(seen.values())), 6)
+
     def test_reapproved_locations_bind_both_exact_receipts(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

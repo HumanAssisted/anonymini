@@ -186,7 +186,12 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(item["spans"], source["spans"])
                     pieces = []
                     cursor = 0
-                    for span, replacement in zip(item["spans"], item["replacements"], strict=True):
+                    self.assertEqual(item["render_spans"], ticket(source)["proposed"])
+                    for span in item["spans"]:
+                        self.assertIn(span, item["render_spans"])
+                    for span, replacement in zip(
+                        item["render_spans"], item["replacements"], strict=True
+                    ):
                         pieces.extend((item["text"][cursor : span["start"]], replacement))
                         cursor = span["end"]
                     pieces.append(item["text"][cursor:])
@@ -198,7 +203,7 @@ class DistributionTests(unittest.TestCase):
                         all(
                             any(
                                 a["start"] <= b["start"] < b["end"] <= a["end"]
-                                for a in item["spans"]
+                                for a in item["render_spans"]
                             )
                             for b in item["seed_spans"]
                         )

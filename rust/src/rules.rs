@@ -376,6 +376,16 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             }
         }
     }
+    for cue in p.regex["STORY_CUE"].all(text)? {
+        if let Some(c) = p.local("EXHIBIT", lang)?.match_at(text, cue.end())? {
+            let item = field(&c, "object")?;
+            if p.by_noun.contains_key(&clean(item.as_str())) {
+                let event = field(&c, "event")?;
+                add(&mut found, Span::new(item.start(), item.end(), "DETAIL"));
+                add(&mut found, Span::new(event.start(), event.end(), "EVENT"));
+            }
+        }
+    }
     found.extend(proper_names(p, text, &found, lang)?);
     for m in p.regex["RARE"].all(text)? {
         add(&mut found, Span::new(m.start(), m.end(), "DETAIL"));

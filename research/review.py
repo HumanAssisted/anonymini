@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from anonymini.pipeline import DELIMITERS, EDGE, Renderer, protected
-from anonymini.rules import deterministic, screen
+from anonymini.rules import deterministic, exhibit_spans, screen
 from anonymini.schema import KINDS, Reject, Span, checked, parse, strict_json
 
 from .corpus import SPLITS, annotations, digest, paragraphs, serialized
@@ -22,7 +22,19 @@ def render(row):
     return render_with_replacements(row)[0]
 
 
+def render_spans(row):
+    """Preserve fitted detector labels. Add explicit exhibition context for rendering."""
+    labels = annotations(row)
+    actions = set(labels)
+    actions.update(exhibit_spans(row["text"], row["language"]))
+    return checked(row["text"], sorted(actions))
+
+
 def render_with_replacements(row):
+    return _render(row, render_spans(row))
+
+
+def _render(row, spans):
     source = row["text"]
     screen(source)
     view = parse(
@@ -32,7 +44,6 @@ def render_with_replacements(row):
             "turns": [{"speaker": "A", "text": source}],
         }
     )
-    spans = annotations(row)
     resolved = spans.copy()
     renderer = Renderer(view, [resolved])
     if resolved != spans:
@@ -47,7 +58,9 @@ def ticket(row, *, live=False):
     proposal and the entire initial receipt. Never rewrite a ledger on read.
     """
     seeds = [asdict(s) for s in deterministic(row["text"], row["language"])]
-    target, replacements = render_with_replacements(row)
+    spans = render_spans(row)
+    target, replacements = _render(row, spans)
+    proposed = [asdict(s) for s in spans]
     if row["id"] in _SEED_REVIEWS:
         original, current = _SEED_REVIEWS[row["id"]]
         first = [s for s in seeds if s["kind"] == "DATE"]
@@ -61,10 +74,10 @@ def ticket(row, *, live=False):
         "language": row["language"],
         "text": row["text"],
         "seed": seeds,
-        "proposed": row["spans"],
+        "proposed": proposed,
         "target": target,
         "replacements": replacements,
-        "disagreement": seeds != row["spans"],
+        "disagreement": seeds != proposed,
     }
 
 
@@ -180,6 +193,38 @@ _CITY_SEEDS = {
 }
 
 
+# Codex checked these six Spanish exhibition paragraphs one at a time.
+# Their fitted BIO label is still the object. The reviewed rendering now
+# covers both that object and the exhibition it was built for. Each pair
+# binds the same source and tags, the old/new seeds, and the old/new text.
+_EXHIBITS = {
+    "4c8467fefaf325724c79f551": (
+        "15499121dcc95417ce1d2c8835f33ab9aad28a85cdef15518c623fdad8465085",
+        "d5ea3e6edab87534baf86a7591ca2995a4e8bd78682fdab6693697201a580d8f",
+    ),
+    "7a71fa5b918449d772bfda7f": (
+        "da42679508fad9c366240597a71f0b7e8089037f2e2aed983f904ee85a510d25",
+        "970438a623db6a13a876694a262ad3ca7a4e759f183e9a8d1d5eabfc03fb8c15",
+    ),
+    "b15cab59eb691f44a78d7ff3": (
+        "f2eff4f8226d386dc13804682e44153ecef9a08d54092ceeca10ecd1f21c52e0",
+        "665dba57e3ac55d7882d2e41243c449d0649495136b12e5b3c819a59a7d7b95d",
+    ),
+    "906685ece5c2cd0ef2ceb6a4": (
+        "2a34867d9375296acaf7599a5ae4316d8a817d9a538c86b8a4e0f30728122254",
+        "4c555868bb16c72082b9a212a46dbfcc2ae3c67e1e85f7d69e7d5212ab5cde5a",
+    ),
+    "713f62e36e7d131faff3f8b1": (
+        "3cde61a44b4ad17fe43bbd5a307bb089da6617b61580378526839f1524d3a921",
+        "eeee5443ed04c9a1f8cb90240961f6dead70bbabde96b4ac4f3269232d567b57",
+    ),
+    "a425168a3826987cc6b6f4b2": (
+        "dd8924e59c89c3bdbc4c21f08810c64479972f0f326d3da199af77cef6d8706c",
+        "84f252ef59430be5e8cef521e3f02a85ba294c5bf9b2ba7d188b17f25ef5664a",
+    ),
+}
+
+
 def _rechecks(path=_RECHECKS):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != _RECHECK_SHA256:
@@ -215,7 +260,7 @@ def _rechecks(path=_RECHECKS):
 def reviewed(split, path=None, *, require_all=False):
     """Only generated row IDs and their exact offsets can enter a fit."""
     remaining = decisions(path)
-    rechecks = _rechecks()
+    rechecks = _rechecks() | _EXHIBITS
     records = []
     for row in paragraphs(split):
         item = remaining.pop(row["id"], None)

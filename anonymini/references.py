@@ -348,7 +348,7 @@ def _feature_words(phrase, lang):
     return words
 
 
-def _link_features(i, turn, spans, objects, links, lang):
+def _link_features(i, turn, spans, objects, links, lang, quoted):
     for cue in _FEATURE_CUE[lang].finditer(turn.text):
         boundary = _CLAUSE.search(turn.text, cue.end())
         tail = turn.text[cue.end() : boundary.start() if boundary else None].rstrip()
@@ -370,7 +370,7 @@ def _link_features(i, turn, spans, objects, links, lang):
             if terms <= item.features
             and (lang == "en" or clean(cue[0]).startswith(item.article + " "))
         ]
-        if len(matches) != 1 or matches[0].quoted or _QUOTED.search(turn.text):
+        if len(matches) != 1 or matches[0].quoted or quoted:
             raise Reject("ambiguous")
         if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}", tail):
             raise Reject("recognition")
@@ -470,6 +470,30 @@ def _candidates(text, spans, lang, mark_ref, quoted):
     return candidates, brand_refs
 
 
+def _quoted_reference(text, spans, lang, mark_ref):
+    """Only ignore balanced quotations disjoint from every object cue.
+
+    A repeated noun inside reported speech can refer to a different
+    owner. Keep the conservative turn-wide guard in that case, and for
+    unmatched delimiters or uncertain single quotes.
+    """
+    quotes = list(_QUOTED.finditer(text))
+    if len(quotes) % 2:
+        return True
+    for a, b in zip(quotes[::2], quotes[1::2], strict=True):
+        if a[0] + b[0] not in {'""', "“”", "””", "«»"}:
+            return True
+        inside = text[a.end() : b.start()]
+        if (
+            any(s.kind == "DETAIL" and s.start < b.start() and a.end() < s.end for s in spans)
+            or _REF[lang].search(inside)
+            or _FEATURE_CUE[lang].search(inside)
+            or (mark_ref and mark_ref.search(inside))
+        ):
+            return True
+    return False
+
+
 def object_links(view, groups):
     """Return offset-bound substitutions. No map or ID leaves this view."""
     if not any(s.kind == "DETAIL" for spans in groups for s in spans):
@@ -486,7 +510,7 @@ def object_links(view, groups):
         # A one-sided transcript can still address "your bag". Keep that role
         # separate from both "my bag" and an unknown third party.
         other = "B" if turn.speaker == "A" else "A"
-        quoted = bool(_QUOTED.search(text))
+        quoted = _quoted_reference(text, spans, lang, mark_ref)
         candidates, brand_refs = _candidates(text, spans, lang, mark_ref, quoted)
         for s, annotated in sorted(candidates.items()):
             raw = s.source(text)
@@ -679,7 +703,7 @@ def object_links(view, groups):
             if not annotated:
                 spans.append(s)
             links[i, s] = prefix + item.label
-        _link_features(i, turn, spans, objects, links, lang)
+        _link_features(i, turn, spans, objects, links, lang, quoted)
         spans.sort()
         checked(text, spans)
     return links

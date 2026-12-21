@@ -21,6 +21,7 @@ from .descriptions import (
 from .references import brands, object_links, ordinary_reference, spans_joined_by_relation
 from .rules import (
     AFTER_OWNER,
+    BUILD_FOR,
     CITY,
     CONTEXT_PLACES,
     COUNTRIES,
@@ -37,6 +38,7 @@ from .rules import (
     ORIGIN_WORD,
     PERSON_VERB,
     PROPER,
+    STORY_CUE,
     SV_AREA_NOUN,
     SV_LOCAL_GENITIVES,
     age_number,
@@ -84,17 +86,23 @@ RESIDUAL = re.compile(
 )
 # A description after a recognition cue must have no surviving tail. An
 # identified object followed by a precise color or location can still identify.
-STORY_CUE = re.compile(
-    r"\b(?:known (?:for|as)|know me for|(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) (?:by|from)|"
-    r"famous (?:for|as)|(?:känd|berömd)a? (?:för|som)|känner igen (?:mig|oss) på|"
-    r"känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|"
-    r"(?:me|la|lo|le) (?:re)?conocen por)\b",
+STORY_REPLACED = re.compile(
+    # The code can be supplied in an adjacent sentence. Require an actual
+    # ID replacement there, with neither a modifier nor a trailing clue.
+    r" +(?:(?:(?:(?:a word I chose|my (?:passphrase|code word|pickup code))\. +it was|"
+    r"(?:mitt kodord|min (?:kod|hämtningskod))\. +det var|"
+    r"(?:mi palabra clave|mi código de recogida)\. +era) +)?\[ID_[1-9]\d*\]|"
+    r"(?:(?:the|den|det|el|la|my|our|min|mitt|vår|vårt|mi|nuestr[oa]) +)?"
+    rf"(?:\[{DETAIL_LABEL}\] +(?:{'|'.join(BUILD_FOR.values())}) +\[EVENT_[1-9]\d*\]|"
+    rf"\[(?:{DETAIL_LABEL}|(?:EVENT|JOB)_[1-9]\d*)\]"
+    r"(?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\[(?:PLACE|CITY|DISTRICT)_[1-9]\d*\]))?))"
+    r"\s*(?=[.!?]|$)",
     re.I,
 )
-STORY_REPLACED = re.compile(
-    rf" +\[(?:{DETAIL_LABEL}|(?:EVENT|JOB)_[1-9]\d*)\]"
-    r"(?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\[PLACE_[1-9]\d*\]))?"
-    r"\s*(?=[.!?]|$)",
+# An extra quoted name or a bracketed inscription beside a replacement
+# can uniquely identify an object even when the object itself is hidden.
+ATTACHED_QUOTE = re.compile(
+    rf"""\[{DETAIL_LABEL}\] +(?:["“”«‘']|\((?!(?:not mine|inte min|inte mitt|no es m[ií][oa])\)))""",
     re.I,
 )
 # A trailing composition phrase may still single out a person or object.
@@ -1080,6 +1088,7 @@ class Renderer:
         result = "".join(parts)
         if (
             unfinished_object(result)
+            or ATTACHED_QUOTE.search(result)
             or any(
                 not m["origin"]
                 # Swedish "de" isn't an origin preposition. An actual

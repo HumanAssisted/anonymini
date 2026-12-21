@@ -16,6 +16,7 @@ from .amounts import (
     ranges,
 )
 from .descriptions import (
+    BY_NOUN,
     CAP,
     NAME,
     PERSON_VERB,
@@ -241,7 +242,7 @@ SELF_IDENTIFICATION = (
     r"(?:can|could|must|will|to) (?:identify|recogni[sz]e) (?:me|us) (?:by|from)|"
     r"(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) as the (?:only|sole)|"
     r"(?:exactly|precisely) (?:which family (?:we|they) are|who (?:i am|we are))|"
-    r"känna igen (?:mig|oss) på|"
+    r"(?:känna igen|identifiera) (?:mig|oss) på|"
     r"(?:känna|känner) igen (?:mig|oss) som (?:den|de) enda|"
     r"kännas igen som (?:den|de) enda|"
     r"(?:reconocer|identificar)(?:me|nos) por|"
@@ -1091,6 +1092,47 @@ TRADES = {
         re.I,
     ),
 }
+# If being recognized by something that someone built for an event is
+# explicit, the object and the event are independent identifying clues.
+# Preserve who built it and the link between them. Unknown nouns and
+# any additional descriptors still require review of the whole view.
+STORY_CUE = re.compile(
+    r"\b(?:known (?:for|as)|know me for|(?:identif(?:y|ies|ied)|recogni[sz]e[sd]?) (?:me|us) (?:by|from)|"
+    r"famous (?:for|as)|(?:känd|berömd)a? (?:för|som)|"
+    r"(?:(?:känner|kände|känt) igen|identifiera(?:r|de|t)?) (?:mig|oss) på|"
+    r"känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|"
+    r"(?:me|nos|la|lo|le|las|los|les) (?:(?:re)?conoc(?:en?|i[oó]|ieron)|"
+    r"identific(?:an?|[oó]|aron)) por)\b",
+    re.I,
+)
+
+BUILD_FOR = {
+    "en": r"(?:(?:that|which) +)?I +(?:built|assembled|made) +for",
+    "sv": r"som +jag +(?:byggde|monterade|gjorde) +(?:för|till)",
+    "es": r"que +(?:monté|construí|hice) +para",
+}
+EXHIBIT = {
+    lang: re.compile(
+        rf" +(?:(?:{article}) +)?(?P<object>[^\W\d_]+) +{BUILD_FOR[lang]} +"
+        rf"(?P<event>{event})(?=\s*(?:[.!?]|$))",
+        re.I,
+    )
+    for lang, article, event in (
+        ("en", r"the|my|our", r"the +(?:show|exhibition|fair|festival)"),
+        ("sv", r"den|det|min|mitt|vår|vårt", r"utställningen|mässan|festivalen"),
+        ("es", r"el|la|mi|nuestr[oa]", r"la +(?:muestra|exposición|feria)|el +festival"),
+    )
+}
+
+
+def exhibit_spans(text, language):
+    for cue in STORY_CUE.finditer(text):
+        match = EXHIBIT[language].match(text, cue.end())
+        if match and clean(match["object"]) in BY_NOUN:
+            yield Span(*match.span("object"), "DETAIL")
+            yield Span(*match.span("event"), "EVENT")
+
+
 # A capitalized compound following a temporal cue often names an event.
 OCCASIONS = {
     lang: re.compile(
@@ -1440,6 +1482,9 @@ def deterministic(text, language="en"):
                 s.kind == "DETAIL" and s.start <= m.start() and s.end >= m.end() for s in found
             ):
                 raise Reject("ambiguous")
+    for candidate in exhibit_spans(text, language):
+        if not any(candidate.overlaps(s) for s in found):
+            found.append(candidate)
     found.extend(proper_names(text, found, language))
     for match in RARE.finditer(text):
         candidate = Span(*match.span(), "DETAIL")

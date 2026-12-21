@@ -102,3 +102,9 @@
 {"language":"es","text":"Usa el dinero para el alquiler.","mark":"Usa","kind":"PLACE","output":"Usa el dinero para el alquiler."}
 {"language":"en","text":"They agreed that I kept my Samsonite suitcase.","mark":"that I kept my Samsonite suitcase","kind":"DETAIL","output":"They agreed that I kept my [SUITCASE_1]."}
 {"language":"sv","text":"Hans bokning gäller inte.","mark":"Hans bokning","kind":"PERSON","reject":"ambiguous"}
+{"language":"en","text":"They identified me by a word I chose. It was spruce.","mark":"spruce","kind":"ID","output":"They identified me by a word I chose. It was [ID_1]."}
+{"language":"en","text":"They identified me by a word I chose. It was spruce and the observatory.","mark":"spruce","kind":"ID","reject":"recognition"}
+{"language":"sv","text":"De kände igen mig på mitt kodord. Det var gran.","mark":"gran","kind":"ID","output":"De kände igen mig på mitt kodord. Det var [ID_1]."}
+{"language":"sv","text":"De kände igen mig på mitt kodord. Det var gran och tornet.","mark":"gran","kind":"ID","reject":"recognition"}
+{"language":"es","text":"Me reconoció por mi palabra clave. Era abeto.","mark":"abeto","kind":"ID","output":"Me reconoció por mi palabra clave. Era [ID_1]."}
+{"language":"es","text":"Me reconoció por mi palabra clave. Era abeto y el faro.","mark":"abeto","kind":"ID","reject":"recognition"}
