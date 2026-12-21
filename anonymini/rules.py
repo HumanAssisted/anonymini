@@ -14,7 +14,7 @@ from .amounts import (
     add_amount,
     ranges,
 )
-from .descriptions import distinctive_objects
+from .descriptions import RELATIVE_VERB, distinctive_objects
 from .schema import Reject, Span, checked, clean, validate_view
 
 # Local language-aware descriptions. Do not infer a region for an unknown name.
@@ -472,23 +472,34 @@ _ID_CUE = _ID_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?(?:[ :#]+-?|- +)"
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
-_ALPHA_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+)\b"
-_ACCOUNT_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
 _CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
 # An explicit code wins even when it happens to look like a date.
 _EXPLICIT = r"(?:(?: number| no\.?| nr)(?: is| är| es)?[ :#-]+|(?: is| är| es)? *[#:][ :#-]*)"
-_ACCOUNT_VALUE = r"(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
-_ID_VALUE = r"(?P<value>(?=[\w-]*\d)[\w-]+(?: +\d{2,})*)\b"
-_NOT_TIME = rf"(?!(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a) *)?{DURATION}\b)"
+_NOT_TIME = rf"(?!(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
+# An ID may contain several space-separated groups. Stop before a separate
+# date, duration or sum, including a grouped amount with a decimal suffix.
+_CODE_TAIL = (
+    rf"(?: +{_NOT_TIME}(?!{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))\d{{2,}}\b{NOT_QUANTITY})*"
+)
+_ACCOUNT_CODE = rf"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
+_ACCOUNT_VALUE = rf"(?P<value>(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
+_ID_VALUE = _ACCOUNT_VALUE
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+_ROUTE_END = rf"(?:{_LOCAL_NAMES}|{'|'.join(map(re.escape, PLACE_NAMES))})"
+_NAMED_DISTRICT = "|".join(re.escape(s) for s in CONTEXT_DISTRICTS if " " in s)
+# A following title-cased word may be a family or company name. A day
+# or a first-person clause can follow a place without creating a name.
+_LOCAL_END = (
+    rf"\b(?![-'’]| +(?!(?:{DAY}|{MONTH}|(?-i:I))\b)(?-i:[{UPPER}])"
+    r"| +(?:ab|ltd|inc|llc|sl|gmbh|services|verkstad|market)\b)"
+)
 _LOCAL_PLACE = (
     r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
     r"i|vid|nära|utanför|stadsdelen|staden|på|en|desde|cerca de|barrio de|ciudad de|"
     r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|bus|train) +(?:from|to)|"
-    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|for|ska|tåget|bussen) +(?:från|till)|"
+    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|tåget|bussen) +(?:från|till)|"
     r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|autobús|tren) +(?:de|a)) +"
-    rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))\b"
-    rf"(?![-'’]| +(?-i:[{UPPER}])| +(?:ab|ltd|inc|llc|sl|gmbh|services|verkstad|market)\b)"
+    rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}"
 )
 
 PATTERNS = [
@@ -501,14 +512,14 @@ PATTERNS = [
         r"(?<![\w.@-])(?:[\w-]+\.)+(?:se|com|co|es|de|org|net|io|ai|uk|invalid)\b(?:/[^\s]*)?",
     ),
     # Do not remove only the phone-shaped prefix of a longer identifier.
-    ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b(?!-|\s+\d{2})"),
+    ("CONTACT", r"\b0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}\b(?!-|\s+\d{2})"),
     ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b(?!-|\s+\d{2})"),
     (
         "ACCOUNT",
         r"(?-i:\b[A-Z]{2}\d{2}(?:(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?|(?: ?[A-Z0-9]{4}){2} ?[A-Z0-9]{3})\b)",
     ),
     ("ACCOUNT", _ACCOUNT_CUE + _ACCOUNT_CODE),
-    ("ID", _ID_CUE + _ALPHA_CODE),
+    ("ID", _ID_CUE + _ACCOUNT_CODE),
     (
         "ID",
         _ID_ROLE
@@ -516,6 +527,9 @@ PATTERNS = [
         + r"(?-i:\b[A-Z]{1,8}-\d{2,}(?:-[A-Z0-9]+)+)\b(?!-)|\b(?:USD|EUR|SEK|GBP|CAD|NOK|CHF|AUD|DKK)-\d{2,}(?:-[a-z0-9]+)+\b",
     ),
     ("MONEY", NUMERIC_MONEY),
+    # Nine-digit, space-grouped numbers can be prices or phone numbers.
+    # Let an explicit currency take precedence over the grouping alone.
+    ("CONTACT", r"\b[67]\d{2} \d{3} \d{3}\b(?!-|\s+\d{2})"),
     # A unit can distinguish a grouped amount from a dotted address.
     # Without one, keep the whole dotted sequence as a contact.
     ("CONTACT", rf"(?<![\w.])(?:{_OCTET}\.){{3}}{_OCTET}\b(?![.,]\d)"),
@@ -660,15 +674,16 @@ PATTERNS = [
     ),
     # Separate route endpoints so a consumed first place cannot skip the second.
     ("PLACE", _LOCAL_PLACE),
+    ("PLACE", rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_NAMED_DISTRICT})){_LOCAL_END}"),
     (
         "PLACE",
         rf"\b(?:from|från|desde|de) +(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
-        rf"(?= +(?:to|till|a) +(?:{_LOCAL_NAMES})\b)",
+        rf"(?= +(?:to|till|a) +{_ROUTE_END}{_LOCAL_END})",
     ),
     (
         "PLACE",
-        rf"\b(?:from|från|desde|de) +(?:{_LOCAL_NAMES}) +(?:to|till|a) +"
-        rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))\b(?![-'’]| +(?-i:[{UPPER}]))",
+        rf"\b(?:from|från|desde|de) +{_ROUTE_END} +(?:to|till|a) +"
+        rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}",
     ),
     (
         "PLACE",
@@ -888,6 +903,13 @@ def proper_names(text, found, language):
         elif (
             " " in s.source(text)
             or PERSON_VERB.match(text[s.end :])
+            or (
+                RELATIVE_VERB.match(text[s.end :])
+                and any(
+                    v.kind == "DETAIL" and v.end < s.start and text[v.end : s.start].isspace()
+                    for v in found
+                )
+            )
             or re.search(
                 r"\b(?:tell|ask|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
                 r"(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$",

@@ -139,6 +139,21 @@ def validate_policy(record, target):
 _RECHECKS = Path(__file__).with_name("sweden-rechecks.jsonl")
 _RECHECK_SHA256 = "f41a87eb98dbe11900af336a8592de652a8873dc12c485e5e576d8267380e8ea"
 
+# Codex also reviewed the next seed revision of these two English
+# paragraphs. In "going to <city> I ...", the original location update
+# still proposed PERSON. Only the seed changed to PLACE. Bind that
+# intermediate receipt as well as the current one, keeping both ledgers.
+_CITY_SEEDS = {
+    "4d679c5567a6ff4768525168": (
+        "24e56816a976adbb6b398e81746495aebf64e16e7bbbbeccb3171616f4c4a432",
+        "0b48a0248d7e86a7b0257d22cda560ae1ac61cd348a54e40d530820f7c434860",
+    ),
+    "9b111403c239ebaaa73f9996": (
+        "30c1e681009fe351f31f8ff867d432852919b96aacd3299f25ae6636a4f850f7",
+        "faa19bd7cfe81832b515512d13f94e568bce5f8024a74b0dca509894c1a2a67f",
+    ),
+}
+
 
 def _rechecks(path=_RECHECKS):
     raw = path.read_bytes()
@@ -158,6 +173,10 @@ def _rechecks(path=_RECHECKS):
         ):
             raise Reject("review_schema")
         pairs[row["id"]] = (row["previous"], row["binding"])
+    for key, (prior, current) in _CITY_SEEDS.items():
+        if key not in pairs or pairs[key][1] != prior:
+            raise Reject("review_stale")
+        pairs[key] = pairs[key][0], current
     return pairs
 
 

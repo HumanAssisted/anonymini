@@ -133,6 +133,14 @@ class ObjectTests(unittest.TestCase):
                     self.assertNotEqual(old, new)
                     current = review.ticket(row)
                     self.assertEqual(current["binding"], new)
+                    if key in review._CITY_SEEDS:
+                        self.assertEqual(current["seed"], row["spans"])
+                        self.assertEqual([s["kind"] for s in current["seed"]], ["PLACE"])
+                        prior = [dict(current["seed"][0], kind="PERSON")]
+                        self.assertEqual(
+                            (digest([row, prior, current["target"]]), new),
+                            review._CITY_SEEDS[key],
+                        )
                     validation += split == "validation"
                     names = {
                         row["text"][s["start"] : s["end"]]
@@ -151,6 +159,7 @@ class ObjectTests(unittest.TestCase):
                     checked.add(key)
         self.assertEqual((changed_target, changed_seed_only, validation), (57, 6, 3))
         self.assertEqual(checked, set(by_id))
+        self.assertEqual(len(checked & review._CITY_SEEDS.keys()), 2)
         row = next(r for r in review.paragraphs("train") if r["id"] in by_id)
         original = review.decisions(review.TRAIN_REVIEW)[row["id"]]
         expected = review.ticket(row)

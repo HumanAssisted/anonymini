@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 58);
+        assert_eq!(p.seeds.len(), 60);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));

@@ -11,6 +11,7 @@ from .schema import Reject, Span, checked, clean
 _LUGGAGE = {"BAG", "SUITCASE", "LUGGAGE_ITEM", "BACKPACK"}
 _GENERAL = {
     "BAG": _LUGGAGE,
+    "CARRYING_CASE": {"CARRYING_CASE", "INSTRUMENT_CASE"},
     "LUGGAGE_ITEM": _LUGGAGE,
     "VEHICLE": {"CAR", "VEHICLE", "TRAILER"},
     "MUSICAL_INSTRUMENT": {"PIANO", "VIOLIN", "MUSICAL_INSTRUMENT"},
@@ -37,13 +38,13 @@ _SHADES = {
     "es": "",
 }
 _COLOR_WORD = {
-    lang: re.compile(rf"(?<![\w-]){_SHADES[lang]}(?P<hue>{colors})(?![\w-])")
+    lang: re.compile(rf"(?<![\w-])(?P<shade>{_SHADES[lang]})(?P<hue>{colors})(?![\w-])")
     for lang, colors in _COLORS.items()
 }
 _BRAND_TAIL = {
     lang: re.compile(
-        (r" +(?!I['’](?:m|ve|ll|d)\b)" if lang == "en" else r" +")
-        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ](?:[^\s.,?!;:)”»\]—–'’\"]|['’](?!s\b))+)"
+        (r" +(?!I(?:['’](?:m|ve|ll|d))?\b)" if lang == "en" else r" +")
+        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[('\"“‘«][A-ZÀ-ÖØ-Þ]|[A-ZÀ-ÖØ-Þ](?:[^\s.,?!;:)”»\]—–'’\"]|['’](?!s\b))*)"
     )
     for lang, colors in _COLORS.items()
 }
@@ -108,7 +109,7 @@ _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
         r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
-        r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
+        r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|igen|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
         re.I,
     ),
     "es": re.compile(
@@ -173,7 +174,7 @@ def _modifier(match, text, lang):
 _QUALIFIER = {
     language: re.compile(
         r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|lined with|crowned with|painted|decorated|"
-        r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
+        r"med|av(?! +misstag\b)|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
         + ("" if language == "sv" else "del?|")
         + r"con|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
         re.I,
@@ -226,7 +227,7 @@ def _color(value, lang):
     head = re.split(r"\b(?:with|med|con|que|bearing)\b", value, maxsplit=1)[0]
     m = _COLOR_WORD[lang].search(head)
     if not m:
-        return ""
+        return None
     color = m["hue"].replace("grey", "gray")
     if lang == "sv" and color not in {"lila", "rosa"}:
         color = {
@@ -238,7 +239,7 @@ def _color(value, lang):
             "grått": "grå",
             "brunt": "brun",
         }.get(color, color.removesuffix("a"))
-    return color
+    return color, m["shade"]
 
 
 @dataclass(repr=False)
@@ -246,7 +247,7 @@ class _Object:
     kind: str
     index: int
     owner: str | None
-    color: str
+    color: tuple[str, str] | None
     first: tuple[int, int]
     article: str
     descriptions: set[str] = field(default_factory=set)
@@ -460,9 +461,13 @@ def object_links(view, groups):
                 offset = s.start if "item" in branded.re.groupindex else 0
                 head = clean(raw[: branded.start("mark") - offset])
                 after = raw[branded.end("mark") - offset :]
-                if lang == "es" and after.startswith(" ") and _COLOR_WORD[lang].match(after, 1):
+                if (
+                    lang == "es"
+                    and after.startswith(" ")
+                    and _COLOR_WORD[lang].match(after.lstrip(" "))
+                ):
                     head += after
-            color = "" if brand else _color(head, lang)
+            color = None if brand else _color(head, lang)
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)
@@ -512,7 +517,16 @@ def object_links(view, groups):
                 # as hers. Never bind that possession to a speaker.
                 and (item.owner is not None or (short and owner == ""))
                 and (not owner or not item.owner or item.owner == owner)
-                and (not color or color == item.color)
+                # A bare hue can refer to a more specific shade. A new
+                # shade needs its own evidence in the earlier description.
+                and (
+                    not color
+                    or (
+                        item.color
+                        and color[0] == item.color[0]
+                        and (not color[1] or color[1] == item.color[1])
+                    )
+                )
             ]
             identical = [item for item in possible if description in item.descriptions]
             indefinite = value.split()[0] in _INDEFINITE or value.startswith(

@@ -105,10 +105,11 @@ MONEY_WORDS = (
 WRITTEN = rf"(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS}"
 # Keep unit and scale in the same span. The sign may precede or follow a currency.
 # After a suffix symbol preserve the original separator (10%-20% or
-# 10%−20%) verbatim. Never turn subtraction into a hyphenated range.
+# 10%−20%, 100€+100€) verbatim. Never turn subtraction into a hyphenated range.
 # A leading sign or a sign inside a currency prefix stays explicit.
+# In the percentage convention, 10%+20% proposes a signed change (+20%).
 NUMERIC_MONEY = (
-    r"(?<!\w)(?:(?<![%$€£¥₹])[−-]|\+)?"
+    r"(?<!\w)(?:(?<![%$€£¥₹])[+−-]|(?<=%)\+)?"
     rf"(?:{CURRENCY} *[+−-]?{NUMBER_WITH_SCALE}(?: +{CURRENCY}(?! *\d))?(?!\w|[.,]\d)|"
     rf"{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))"
 )
@@ -328,12 +329,12 @@ def add_amount(text, spans, candidate):
     """Resolve a complete grouped price like 1.100.200.150 only with financial evidence.
 
     An explicit price, a shared range unit, or a confirmed earlier amount
-    can override an address-shaped number. Never narrow a contact or URL.
+    can override a phone- or address-shaped number. Never narrow a contact or URL.
     """
-    if "." in candidate.source(text):
-        dotted = Span(candidate.start, candidate.end, "CONTACT")
-        if dotted in spans:
-            spans[spans.index(dotted)] = candidate
+    if re.fullmatch(r"[0-9][0-9., ]*[0-9]", candidate.source(text)):
+        numeric = Span(candidate.start, candidate.end, "CONTACT")
+        if numeric in spans:
+            spans[spans.index(numeric)] = candidate
             return
     if not any(s.overlaps(candidate) for s in spans):
         spans.append(candidate)

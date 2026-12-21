@@ -84,10 +84,21 @@ pub(crate) fn joined_by_relation(
     Ok(false)
 }
 
-fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
+struct Color {
+    hue: String,
+    shade: String,
+}
+
+impl Color {
+    fn refers_to(&self, object: &Self) -> bool {
+        self.hue == object.hue && (self.shade.is_empty() || self.shade == object.shade)
+    }
+}
+
+fn color(p: &Policy, value: &str, lang: &str) -> Checked<Option<Color>> {
     let head = rx!(r"\b(?:with|med|con|que|bearing)\b").before(value)?;
     let Some(m) = p.local("COLOR", lang)?.captures(head)? else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let mut color = field(&m, "hue")?.as_str().replace("grey", "gray");
     if lang == "sv" {
@@ -104,14 +115,17 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
         }
         .to_owned();
     }
-    Ok(color)
+    Ok(Some(Color {
+        hue: color,
+        shade: field(&m, "shade")?.as_str().to_owned(),
+    }))
 }
 
 struct Object<'a> {
     kind: &'a str,
     label: String,
     owner: Option<&'a str>,
-    color: String,
+    color: Option<Color>,
     first: (usize, usize),
     article: &'static str,
     descriptions: HashSet<String>,
@@ -386,13 +400,14 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             // can also occur immediately after a proper name.
             let branded = named_item(p, text, s, lang)?;
             let tint = if brand.is_some() {
-                String::new()
+                None
             } else if let Some(mark) = branded {
                 let mut head = clean(raw.get(..mark.start).ok_or("policy")?);
                 let after = raw.get(mark.start + mark.value.len()..).ok_or("policy")?;
                 if lang == "es"
-                    && let Some(suffix) = after.strip_prefix(' ')
-                    && p.local("COLOR", lang)?.begins(suffix)?
+                    && after.starts_with(' ')
+                    && p.local("COLOR", lang)?
+                        .begins(after.trim_start_matches(' '))?
                 {
                     head.push_str(after);
                 }
@@ -435,7 +450,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 && (!annotated || ellipsis)
                 && (quoted || !p.local("AFTER", lang)?.begins(&text[s.end..])?)
             {
-                if !tint.is_empty() {
+                if tint.is_some() {
                     return Err("ambiguous");
                 }
                 continue;
@@ -471,8 +486,10 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                         && (role == Some("")
                             || matches!(o.owner, None | Some(""))
                             || o.owner == role)
-                        && (tint.is_empty() || tint == o.color))
-                        .then_some(j)
+                        && tint
+                            .as_ref()
+                            .is_none_or(|c| o.color.as_ref().is_some_and(|o| c.refers_to(o))))
+                    .then_some(j)
                 })
                 .collect();
             let indefinite = value
@@ -483,7 +500,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 || value.starts_with("den andra ")
                 || value.starts_with("det andra ");
             if indefinite && !annotated {
-                if !tint.is_empty() {
+                if tint.is_some() {
                     return Err("ambiguous");
                 }
                 plain.insert(kind);
@@ -509,7 +526,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             {
                 possible[0]
             } else if !annotated {
-                if !tint.is_empty() && (ellipsis || objects.iter().any(|o| compatible(o.kind))) {
+                if tint.is_some() && (ellipsis || objects.iter().any(|o| compatible(o.kind))) {
                     return Err("ambiguous");
                 }
                 if !ellipsis && possible.is_empty() {

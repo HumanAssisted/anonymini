@@ -267,9 +267,13 @@ fn resolve_units(p: &Policy, items: &mut BTreeMap<(usize, Span), Amount>) -> Che
 }
 
 /// Only a complete, financially corroborated amount may take precedence
-/// over the same dotted number. Never truncate an address or a URL.
+/// over a phone or dotted address at the very same offsets. Never truncate an address or a URL.
 pub(crate) fn add_amount(text: &str, spans: &mut Vec<Span>, candidate: Span) {
-    if candidate.source(text).contains('.')
+    let raw = candidate.source(text).as_bytes();
+    if raw.len() >= 2
+        && raw[0].is_ascii_digit()
+        && raw[raw.len() - 1].is_ascii_digit()
+        && raw.iter().all(|c| c.is_ascii_digit() || b"., ".contains(c))
         && let Some(contact) = spans
             .iter_mut()
             .find(|s| **s == Span::new(candidate.start, candidate.end, "CONTACT"))

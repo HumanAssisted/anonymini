@@ -130,13 +130,17 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         if role_subject(p, text, s, lang)? {
             continue;
         }
+        let relative_subject = p.regex["RELATIVE_VERB"].begins(&text[s.end..])?
+            && found.iter().any(|v| {
+                v.kind == "DETAIL" && v.end < s.start && text[v.end..s.start].trim().is_empty()
+            });
         let before = clean(&text[..s.start]);
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
-        else if !(s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
+        else if !(relative_subject || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
             rx!(r"\b(?:tell|ask|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
         }

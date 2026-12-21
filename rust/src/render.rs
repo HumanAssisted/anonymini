@@ -249,7 +249,7 @@ impl<'a> Renderer<'a> {
     fn replace(&mut self, kind: &str, original: &str) -> Checked<String> {
         let p = self.p;
         let mut value = clean(original);
-        if !matches!(kind, "CONTACT" | "ACCOUNT" | "ID") && protected(p, &value, kind)? {
+        if kind != "CONTACT" && protected(p, &value, kind)? {
             return Err("meaning");
         }
         let mut label = match kind {
@@ -335,7 +335,8 @@ impl<'a> Renderer<'a> {
                 return Err("recognition");
             }
             if matches!(s.kind, "ACCOUNT" | "ID" | "CONTACT")
-                && p.regex["IDENTIFIER_TAIL"].begins(&text[s.end..])?
+                && (p.regex["IDENTIFIER_TAIL"].begins(&text[s.end..])?
+                    || p.regex["IDENTIFIER_HEAD"].has(&text[..s.start])?)
             {
                 return Err("residual");
             }
@@ -558,7 +559,16 @@ mod tests {
             let pair: Pair = serde_json::from_str(line).map_err(|_| "fixture")?;
             let (prefix, rest) = pair.described.split_once('{').ok_or("markup")?;
             let (object, suffix) = rest.split_once('}').ok_or("markup")?;
-            let expected = format!("{prefix}[{}_1]{suffix}", pair.category);
+            // The annotation covers the complete noun phrase, including its
+            // owner. Check that rendering retains the original possessive.
+            let owner = match pair.language.as_str() {
+                "en" => rx!(r"(?i)^(?:my|your|his|her|our|their) +"),
+                "sv" => rx!(r"(?i)^(?:min|mitt|din|ditt|vår|vårt|hans|hennes|deras) +"),
+                "es" => rx!(r"(?i)^(?:mi|tu|su|nuestr[oa]) +"),
+                _ => return Err("fixture"),
+            };
+            let lead = owner.all(object)?.first().map_or("", |m| m.as_str());
+            let expected = format!("{prefix}{lead}[{}_1]{suffix}", pair.category);
             let described = format!("{prefix}{object}{suffix}");
             let mark = Span::new(prefix.len(), prefix.len() + object.len(), "DETAIL");
             for (text, target, spans) in [

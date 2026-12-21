@@ -55,7 +55,8 @@ PROTECTED = re.compile(
     re.I,
 )
 # A direct identifier can be longer than a matching telephone or card.
-# Never return a trailing segment from a partially recognized code.
+# Never expose either end of a partially recognized code.
+IDENTIFIER_HEAD = re.compile(r"[^\W_][-_‐‑/]$")
 IDENTIFIER_TAIL = re.compile(r"[-_‐‑/][^\W_]")
 # These are residual risks even if no model label fired.
 RESIDUAL = re.compile(
@@ -696,7 +697,7 @@ class Renderer:
 
     def replace(self, kind, original):
         value = clean(original)
-        if kind not in {"CONTACT", "ACCOUNT", "ID"} and protected(value, kind):
+        if kind != "CONTACT" and protected(value, kind):
             raise Reject("meaning")
         if kind == "DETAIL" and GROUP.fullmatch(value):
             kind = "GROUP"
@@ -773,7 +774,9 @@ class Renderer:
         for s in checked(text, spans):
             if s.kind == "DETAIL" and _DANGLING.search(s.source(text)):
                 raise Reject("recognition")
-            if s.kind in {"ACCOUNT", "ID", "CONTACT"} and IDENTIFIER_TAIL.match(text, s.end):
+            if s.kind in {"ACCOUNT", "ID", "CONTACT"} and (
+                IDENTIFIER_TAIL.match(text, s.end) or IDENTIFIER_HEAD.search(text, 0, s.start)
+            ):
                 raise Reject("residual")
             copied.append(text[offset : s.start])
             replacement = self.links.get((turn_index, s))

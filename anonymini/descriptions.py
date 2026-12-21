@@ -243,20 +243,30 @@ def detail_kind(source, language):
 
 # A bounded high-precision seed for luggage with unusual hardware or decoration.
 # Ordinary damage, a request to return a bag and the attached terms stay visible.
+_SV_DET = r"(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett)"
+_SV_MODIFIER = (
+    r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)?"
+    r"(?:blå(?:a|tt)?|grön[at]?|röda?|rött|gul[at]?|orangea?|svarta?|vit[at]?|grå(?:a|tt)?|lila|brun[at]?|rosa)|"
+    r"stor[at]?|liten|litet|lilla|gammal|gammalt|gamla|ny(?:a|tt)?|prickig[at]?|randig[at]?|tung[at]?|lätt[at]?|"
+    r"hand(?:måla|brodera|snida|väv|tryck|sy)(?:d|de|da|dd|dda|tt|t|ta))"
+)
 LUGGAGE = {
     "en": re.compile(
         r"\b(?:my|your|his|her|our|their|the|this|that|a|an) +"
         r"(?:(?!(?:and|or|of|to|in|the|my|your|his|her|our|their|with|from|for|on|a|an)\b)[^\W\d_][\w-]* +){0,3}"
-        r"(?:suitcase|backpack|bag|luggage|carry-on|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with) +",
+        r"(?:suitcase|backpack|bag|luggage|carry-on|carrying case|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with) +",
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?!(?:min|mitt|din|ditt|dina|hans|hennes|vår|vårt|deras|den|det|ett|en|är|var|har|hade|blev|fick|såg|tog|sålde|lånade|köpte|fann|gäller|inte)\b)[^\W\d_]+ +){0,2})?"
-        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)) +med +",
+        # Restrict prenominal words so "En kund lämnade väskan" keeps its
+        # subject and verb. Include the entire brand before a hyphen.
+        rf"(?<!-)\b(?:{_SV_DET} +(?:{_SV_MODIFIER} +){{0,2}})?"
+        r"(?:(?-i:[A-ZÀ-ÖØ-Þ][^\W_]+(?:-[^\W_]+)*)[ -]){0,3}"
+        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)|fodral(?:et)?) +med +",
         re.I,
     ),
     "es": re.compile(
-        r"\b(?:el|la|mi|tu|su|nuestro|nuestra|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo)))"
+        r"\b(?:el|la|mi|tu|su|nuestro|nuestra|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo))|estuche)"
         r"(?: +[^\W\d_]+){0,2}? +(?:con|que lleva) +",
         re.I,
     ),
@@ -281,12 +291,20 @@ _FEATURE = re.compile(
 # plural articles inside a description ("med de två röda spännena").
 _SUBJECT = {
     "sv": r"(?<!\bmed )(?<!\bav )(?<!\bpå )(?<!\bi )de|jag|du|vi|ni|han|hon|hen",
-    "en": r"I|you|we|they|she|he",
+    "en": r"I(?!-)|you|we|they|she|he",
     "es": r"yo|usted|ustedes|ella|ellas|él|ellos|nosotr[oa]s",
 }
+# Keep an actor following a distinctive object out of its description.
+# These verbs alone do not imply that a capitalized subject is a person.
+RELATIVE_VERB = re.compile(
+    r" +(?:kept|bought|found|took|left|returned|lost|"
+    r"köpte|hittade|tog|lämnade|behöll|tappade|compró|encontró|dejó|perdió)\b",
+    re.I,
+)
 _END = {
     language: re.compile(
-        r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
+        rf"[,;:.!?]|\b(?-i:[A-ZÀ-ÖØ-Þ])[^\W\d_]+(?={RELATIVE_VERB.pattern})|"
+        r"\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
         + _SUBJECT[language]
         + "|"
         + r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
@@ -398,14 +416,15 @@ ES_COLOR = r"azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|mora
 BRANDED = {
     "en": re.compile(
         r"\b(?i:my|your|his|her|our|their|the|this|that|a|an) +"
-        r"(?:(?:blue|red|green|yellow|black|white|large|small|old|new) +)?"
+        r"(?:(?:(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
+        r"(?:blue|red|green|yellow|black|white|purple|gr[ae]y|orange|brown|pink)|large|small|old|new) +)?"
         + _MARK
         + r" +"
         + _MOD
         + r"(?:suitcase|backpack|luggage|carry-on|carrying case|bag|handbag|bike|bicycle|phone|laptop|watch|car)\b"
     ),
     "sv": re.compile(
-        r"\b(?i:min|din|mitt|ditt|den|det|en|ett|hans|hennes|vår|vårt|deras) +"
+        rf"\b(?:(?i:{_SV_DET}) +(?:{_SV_MODIFIER} +){{0,2}}|(?=[A-ZÀ-ÖØ-Þ][^\W_]+-))"
         + _MARK
         + r"[ -]"
         + _MOD
@@ -462,6 +481,7 @@ DAMAGE_TAIL = re.compile(_DAMAGE_PHRASE + "$", re.I)
 DAMAGE_CLAUSE = re.compile(
     _DAMAGE_PHRASE
     + r"(?=$| +(?:is|was|has|needs?|arrived|broke|fell|went|costs?|remains?|will|should|must|"
+    r"yesterday|tomorrow|today|cannot|does|did|still|igår|idag|imorgon|kan|ayer|hoy|mañana|puede|"
     r"gick sönder|kom|är|var|har|behöver|försvann|kostar|ska|måste|"
     r"necesita|llegó|está|es|tiene|se rompió|desapareció|cuesta|debe)\b)",
     re.I,
