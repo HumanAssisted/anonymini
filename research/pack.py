@@ -33,6 +33,58 @@ def write_text(path, value):
         file.write(value)
 
 
+def contrast_data(root, base, validation):
+    """Additional Hub configurations never change the default detector splits."""
+    from evaluation.overlap import evidence
+
+    from . import edge, privacy
+
+    context = privacy.reviewed()
+    objects = edge.reviewed_rows()
+    extra = [*context["train"], *context["validation"], *objects]
+    all_rows = [*base, *validation, *extra]
+    if (
+        (len(context["train"]), len(context["validation"]), len(objects)) != (2880, 240, 192)
+        or len({r["id"] for r in all_rows}) != len(all_rows)
+        or len({privacy.phrase_key(r["text"]) for r in all_rows}) != len(all_rows)
+    ):
+        raise Reject("contrast_inventory")
+    privacy.separate(
+        context["train"],
+        context["validation"],
+        base=[*base, *objects],
+        original_validation=validation,
+    )
+    # Only the approved synthetic rows below enter the drafts. Evaluation
+    # inputs are consulted locally to reject overlaps and never copied.
+    evidence({**context, "edge": objects})
+    for name, module, splits in (
+        ("privacy", privacy, context),
+        ("objects", edge, {"train": objects}),
+    ):
+        approved = decisions(module.LEDGER, expected_sha256=module.LEDGER_SHA256)
+        folder = root / name
+        folder.mkdir()
+        for split, rows in splits.items():
+            with (folder / f"{split}.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
+                for row in rows:
+                    receipt = approved.pop(row["id"])
+                    info = ticket(row)
+                    if receipt["decision"] != "approve" or receipt["binding"] != info["binding"]:
+                        raise Reject("contrast_review")
+                    payload = {
+                        **row,
+                        "source": module.EDITION,
+                        "review": receipt["reviewer"],
+                        "seed_spans": info["seed"],
+                        "target": info["target"],
+                        "replacements": info["replacements"],
+                    }
+                    stream.write(serialized(payload) + "\n")
+        if approved:
+            raise Reject("review_unmatched")
+
+
 def dataset(root, *, supplement=False):
     edition = EDITION
     extra = {}
@@ -46,6 +98,7 @@ def dataset(root, *, supplement=False):
     disagreements = 0
     ids = {}
     counts = {}
+    exported = {}
     for split in SPLITS:
         ledger = ledgers[split]
         rows = reviewed(split, ledger, require_all=True)
@@ -55,6 +108,7 @@ def dataset(root, *, supplement=False):
             if set(reviewed_by) & set(extra) or len({r["id"] for r in rows}) != len(rows):
                 raise Reject("duplicate")
             reviewed_by.update(extra)
+        exported[split] = rows
         ids[split] = digest(rows)
         counts[split] = len(rows)
         with (root / "data" / f"{split}.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
@@ -70,6 +124,7 @@ def dataset(root, *, supplement=False):
                     "review": reviewed_by[row["id"]]["reviewer"],
                 }
                 stream.write(serialized(export) + "\n")
+    contrast_data(root, exported["train"], exported["validation"])
     # Dialogue references are distinct supervision, never BIO training rows.
     dialogue_root = root / "coreference"
     dialogue_root.mkdir()

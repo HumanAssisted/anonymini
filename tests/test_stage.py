@@ -70,6 +70,9 @@ class DistributionTests(unittest.TestCase):
                     "dataset/data/validation.jsonl",
                     "dataset/coreference/train.jsonl",
                     "dataset/coreference/validation.jsonl",
+                    "dataset/privacy/train.jsonl",
+                    "dataset/privacy/validation.jsonl",
+                    "dataset/objects/train.jsonl",
                 },
             )
             ds = target / "dataset"
@@ -80,7 +83,48 @@ class DistributionTests(unittest.TestCase):
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
+            from research import edge, privacy
+            from research.review import ticket
+
             holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}
+            counts = Counter()
+            context = privacy.reviewed()
+            for config, split, module, expected in (
+                ("privacy", "train", privacy, context["train"]),
+                ("privacy", "validation", privacy, context["validation"]),
+                ("objects", "train", edge, edge.reviewed_rows()),
+            ):
+                approvals = decisions(module.LEDGER)
+                path = ds / config / (split + ".jsonl")
+                with path.open(encoding="utf-8") as stream:
+                    for line, row in zip(stream, expected, strict=True):
+                        record = json.loads(line)
+                        self.assertNotIn(row["text"], holdouts)
+                        proposal = ticket(row)
+                        self.assertEqual(
+                            record,
+                            {
+                                **row,
+                                "review": approvals[row["id"]]["reviewer"],
+                                "source": module.EDITION,
+                                "seed_spans": proposal["seed"],
+                                "replacements": proposal["replacements"],
+                                "target": proposal["target"],
+                            },
+                        )
+                        counts[config, record["review"]] += 1
+                        counts[config, split] += int(proposal["disagreement"])
+            self.assertEqual(
+                counts,
+                {
+                    ("privacy", "frontier"): 2944,
+                    ("privacy", "codex"): 176,
+                    ("objects", "codex"): 192,
+                    ("privacy", "train"): 1366,
+                    ("privacy", "validation"): 116,
+                    ("objects", "train"): 93,
+                },
+            )
             for split in ("train", "validation"):
                 from research.dialogues import reviewed as verified_dialogues
 
@@ -314,6 +358,13 @@ class DistributionTests(unittest.TestCase):
         )
         self.assertEqual(data.data.license, "apache-2.0")
         self.assertEqual(set(data.data.language), {"en", "sv", "es"})
+        configs = {c["config_name"]: c["data_files"] for c in data.data.configs}
+        self.assertEqual(set(configs), {"default", "coreference", "privacy", "objects"})
+        self.assertEqual(
+            [v["path"] for v in configs["privacy"]],
+            ["privacy/train.jsonl", "privacy/validation.jsonl"],
+        )
+        self.assertEqual(configs["objects"], [{"split": "train", "path": "objects/train.jsonl"}])
         files = data.data.configs[0]["data_files"]
         self.assertEqual({f["path"] for f in files}, {"data/train.jsonl", "data/validation.jsonl"})
         model = ModelCard(
