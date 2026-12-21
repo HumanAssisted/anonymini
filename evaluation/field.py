@@ -167,11 +167,22 @@ def returned_counts(doc, intervals, texts, kinds):
     }
 
 
+def signed_label(prefix, label):
+    """Retain a sign attached to an amount, excluding a hyphen between two labels."""
+    if (
+        label.startswith(("[MONEY_", "[PERCENT_"))
+        and prefix.endswith(("+", "-"))
+        and not prefix.endswith("]-")
+    ):
+        return prefix[-1] + label
+    return label
+
+
 def effective_edits(view, groups, values):
     """Pair each actual edit with its own tag, if any.
 
     A rendered possessive can copy a word or suffix from inside the detected
-    interval. Keep that text outside the scored edit. A minus sign is part of
+    interval. Keep that text outside the scored edit. An explicit sign is part of
     a financial band. Geographic phrases have an edit without a numbered tag.
     """
     result = []
@@ -184,10 +195,8 @@ def effective_edits(view, groups, values):
             tag = None
             if matches:
                 match = matches[0]
-                tag = match[0]
                 before, after = value[: match.start()], value[match.end() :]
-                if before.endswith("-") and tag.startswith("[MONEY_"):
-                    tag = "-" + tag
+                tag = signed_label(before, match[0])
                 raw = span.source(turn.text)
                 if span.kind == "DETAIL" and before and raw.startswith(before):
                     span = Span(span.start + len(before), span.end, span.kind)

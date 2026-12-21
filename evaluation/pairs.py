@@ -11,7 +11,7 @@ from anonymini.audit import LABEL
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, strict_json
 
-from .field import REASONS, effective_edits
+from .field import REASONS, effective_edits, signed_label
 from .score import request
 
 PAIRS = Path(__file__).with_name("dialogue-pairs.jsonl")
@@ -35,7 +35,7 @@ def cases():
 
 def kind(label):
     """Only numbered referents can supply evidence of a link."""
-    if label.startswith("-[MONEY_"):
+    if label.startswith(("-[MONEY_", "+[MONEY_", "-[PERCENT_", "+[PERCENT_")):
         label = label[1:]
     match = re.fullmatch(r"\[([A-Z_]+)_[1-9]\d*\]", label)
     return match[1] if match and LABEL.fullmatch(label) else None
@@ -64,12 +64,13 @@ def link_scores(mentions, predicted):
         relation = "same" if left[3] == right[3] else "distinct"
         scores[relation] += 1
         p, q = linked[x], linked[y]
+        # Once kinds match, the leading character distinguishes +, - and [.
         if (
             p
             and q
             and kind(p) == kind(q) == category
-            and p.startswith("-") == left[3].startswith("-")
-            and q.startswith("-") == right[3].startswith("-")
+            and p[:1] == left[3][:1]
+            and q[:1] == right[3][:1]
         ):
             scores[relation + "_aligned"] += 1
             if (p == q) == (relation == "same"):
@@ -78,15 +79,7 @@ def link_scores(mentions, predicted):
 
 
 def signed_labels(text):
-    return [
-        (
-            "-"
-            if match.start() and text[match.start() - 1] == "-" and match[0].startswith("[MONEY_")
-            else ""
-        )
-        + match[0]
-        for match in LABEL.finditer(text)
-    ]
+    return [signed_label(text[: m.start()], m[0]) for m in LABEL.finditer(text)]
 
 
 def assess(row, model, *, reasons=None):

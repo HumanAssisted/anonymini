@@ -63,6 +63,25 @@ class ContrastTests(unittest.TestCase):
         self.assertEqual(signed_labels("-[MONEY_THOUSANDS]"), ["-[MONEY_THOUSANDS]"])
         self.assertEqual(signed_labels("-[PERSON_1]"), ["[PERSON_1]"])
 
+    def test_ranges_and_signed_percentage_links(self):
+        from evaluation.field import effective_edits
+        from evaluation.pairs import signed_labels
+
+        first, second = "[PERCENT_TENS_1]", "[PERCENT_TENS_2]"
+        self.assertEqual(signed_labels(f"{first}-{second}"), [first, second])
+        for sign in ("+", "-"):
+            with self.subTest(sign=sign):
+                label = sign + first
+                self.assertEqual(signed_labels(label), [label])
+                view = request({"language": "en", "turns": [sign + "10%", "20%"]})
+                spans = [[Span(0, 4, "MONEY")], [Span(0, 3, "MONEY")]]
+                edits = effective_edits(view, spans, [[label], [second]])
+                gold = [(0, 0, 4, label), (1, 0, 3, second)]
+                self.assertEqual(edits[0][0][1], label)
+                self.assertEqual(link_scores(gold, gold)["distinct_right"], 1)
+                wrong = [(0, 0, 4, first), gold[1]]
+                self.assertEqual(link_scores(gold, wrong)["distinct_aligned"], 0)
+
     def test_signed_numbered_bands_require_the_correct_sign_for_each_link(self):
         from evaluation.field import effective_edits
 
