@@ -192,6 +192,55 @@ class IdentityTests(unittest.TestCase):
                             render(lead + name + ".", language=lang), [lead + label + "."]
                         )
 
+    def test_context_maps_assign_one_parent_in_each_language(self):
+        from anonymini.rules import CONTEXT_PLACES, LOCAL_CITIES, LOCAL_DISTRICTS, PLACE_NAMES
+
+        self.assertTrue(CONTEXT_PLACES.isdisjoint(PLACE_NAMES))
+        self.assertEqual(
+            len(CONTEXT_PLACES),
+            sum(
+                len(names)
+                for places in (LOCAL_CITIES, LOCAL_DISTRICTS)
+                for names in places.values()
+            ),
+        )
+        expected = {
+            "uk": (
+                "a larger city in the UK",
+                "en större stad i Storbritannien",
+                "una ciudad grande del Reino Unido",
+            ),
+            "spain": (
+                "a larger city in Spain",
+                "en större stad i Spanien",
+                "una ciudad grande de España",
+            ),
+            "London": ("a district in London", "en stadsdel i London", "un barrio de Londres"),
+            "Göteborg": (
+                "a district in Göteborg",
+                "en stadsdel i Göteborg",
+                "un barrio de Gotemburgo",
+            ),
+            "Malmö": ("a district in Malmö", "en stadsdel i Malmö", "un barrio de Malmö"),
+        }
+        for i, (lang, lead) in enumerate(
+            (("en", "I live in "), ("sv", "Jag bor i "), ("es", "Vivo en "))
+        ):
+            for parent, labels in expected.items():
+                for name in (LOCAL_CITIES | LOCAL_DISTRICTS)[parent]:
+                    with self.subTest(lang=lang, name=name):
+                        self.assertEqual(
+                            render(lead + name + ".", language=lang), [lead + labels[i] + "."]
+                        )
+
+    def test_context_city_can_instead_be_a_person(self):
+        self.assertEqual(
+            render("I met Sam Bristol.", "Bristol called back."),
+            ["I met [PERSON_1].", "[PERSON_1] called back."],
+        )
+        with self.assertRaisesRegex(Reject, "^ambiguous$"):
+            render("It happened in Bristol.", "Bristol called first.")
+
     def test_broad_geography_and_cross_turn_parent(self):
         self.assertEqual(render("Meet in Stockholm."), ["Meet in a larger city in Sweden."])
         self.assertEqual(render("Meet in Södermalm."), ["Meet in a district in Stockholm."])

@@ -270,7 +270,10 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                         let before = clean(&text[..a]);
                         let descriptor=rx!(r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b").begins(&clean(&text[b..]))?;
                         let second = lang == "sv"
-                            && rx!(r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$").has(&before)?;
+                            && (rx!(r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$").has(&before)?
+                                || (value == "same"
+                                    && rx!(r"\bjag är [0-9]{2,3} (?:år )?(?:och|men) +$")
+                                        .has(&before)?));
                         if !(descriptor||second||rx!(r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$").has(&before)?){
                             continue;
                         }

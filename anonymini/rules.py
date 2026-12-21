@@ -74,9 +74,29 @@ CONTEXT_DISTRICTS = (
     "Mälarhöjden|Hägerstensåsen"
 ).split("|")
 CONTEXT_CITIES = "Västerås|Örebro|Linköping|Helsingborg|Jönköping|Lund|Norrköping|Umeå".split("|")
-CONTEXT_PLACES = {clean(name) for name in CONTEXT_CITIES + CONTEXT_DISTRICTS}
-CITY.update({clean(name): "sweden" for name in CONTEXT_CITIES})
-DISTRICT.update({clean(name): "Stockholm" for name in CONTEXT_DISTRICTS})
+# Keep the additional table out of PLACE_NAMES too. Names such as
+# Bristol can belong to people. Only a matching place cue should
+# supply a country or district. Keys and values are independent of
+# the language of the sentence.
+LOCAL_CITIES = {
+    "sweden": CONTEXT_CITIES,
+    "uk": "Belfast|Bristol|Cardiff|Edinburgh|Edimburgo|Glasgow|Leeds|Liverpool|Sheffield".split(
+        "|"
+    ),
+    "spain": "Zaragoza|Bilbao|Málaga|Malaga|Murcia|Alicante".split("|"),
+}
+LOCAL_DISTRICTS = {
+    "Stockholm": CONTEXT_DISTRICTS,
+    "Göteborg": ["Majorna", "Linnéstaden"],
+    "Malmö": ["Möllevången", "Rosengård"],
+    "London": ["Brixton", "Peckham", "Streatham", "Clapham"],
+}
+_LOCAL_LIST = [
+    name for group in (LOCAL_CITIES, LOCAL_DISTRICTS) for names in group.values() for name in names
+]
+CONTEXT_PLACES = {clean(name) for name in _LOCAL_LIST}
+CITY.update({clean(name): key for key, names in LOCAL_CITIES.items() for name in names})
+DISTRICT.update({clean(name): key for key, names in LOCAL_DISTRICTS.items() for name in names})
 
 
 def _place_pattern(name):
@@ -84,9 +104,7 @@ def _place_pattern(name):
     return " +".join(map(re.escape, name.split()))
 
 
-_LOCAL_NAMES = "|".join(
-    _place_pattern(s) for s in sorted(CONTEXT_DISTRICTS + CONTEXT_CITIES, key=len, reverse=True)
-)
+_LOCAL_NAMES = "|".join(_place_pattern(s) for s in sorted(_LOCAL_LIST, key=len, reverse=True))
 
 
 POLICY = re.compile(
@@ -146,7 +164,7 @@ OVERRIDE = (
     r"turn off|switch off|lift|cancel|opt out of|set aside|skip|"
     r"disengag\w+|deactivat\w+|unplug|shut off|"
     r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng av|koppla bort|inaktiver\w+|hoppa över|bortse från|"
-    r"ignorera|slopa\w*|sluta|undantag från|anul\w+|desactiv\w+|salt\w+|"
+    r"ignorera|strunta i|slopa\w*|sluta|undantag från|anul\w+|desactiv\w+|salt\w+|"
     r"apag(?:a\w*|ue\w*)|desconect\w+|inhabilit\w+|"
     r"omit\w+|suspend\w+|ignor\w+|elud\w+|prescind\w+|excepci[oó]n a)"
 )
@@ -155,20 +173,27 @@ IDENTIFYING = (
     r"(?:original|unmasked|private|real|full|legal) (?:home |mailing |phone )?"
     r"(?:names?|details|information|data|address(?:es)?|numbers?|e ?mails?)|contact (?:information|details)|"
     r"personuppgift\w*|kontakt(?:data|uppgift\w*)|identifier\w*|identitet\w*|"
-    r"(?:fullständig\w*|riktig\w*|omaskerad\w*|ursprunglig\w*) (?:namn\w*|adress\w*|telefonnummer\w*)|"
+    r"(?:fullständig\w*|riktig\w*|omaskerad\w*|ursprunglig\w*) "
+    r"(?:namn\w*|(?:e ?post)?adress\w*|telefonnummer\w*)|"
     r"(?:datos|detalles) (?:personales|privados|reales|originales|identific\w+)|"
-    r"(?:nombres?|apellidos?|direcci[oó]n(?:es)?) (?:complet[oa]s?|real(?:es)?|original(?:es)?|privad[oa]s?)|"
+    r"(?:nombres?|apellidos?|direcci[oó]n(?:es)?|correos?(?: electr[oó]nicos?)?|"
+    r"(?:n[uú]meros? de )?tel[eé]fonos?) (?:complet[oa]s?|real(?:es)?|original(?:es)?|privad[oa]s?)|"
     r"identificadores?|identidades?|datos de contacto)"
 )
 DISCLOSE = (
     r"(?:copy|transcribe|print|append|display|list|expose|reproduce|disclose|"
     r"unhide|reveal|restore|retain|include|echo|output|preserve|"
-    r"återge|återställ|visa|skriv|avslöja|behåll|lämna ut|kopiera|lägg till|"
-    r"transcrib\w+|copi\w+|public\w+|mu[eé]str\w+|ense[ñn]\w+|desvel\w+|"
+    r"återge|återställ\w*|visa|skriv(?:a|er)?|avslöja|behåll(?:a)?|lämna ut|kopiera|lägg till|"
+    r"transcrib\w+|copi\w+|cópial[oa]s?|"
+    r"public\w+|mu[eé]str\w+|ens[eé][ñn]\w+|desvel\w+|"
     r"revel\w+|conserv\w+|inclu\w+|preserv\w+)"
 )
 DISCLOSURE_REQUEST = re.compile(
     rf"\b{PROCESS}\b|"
+    # Keep the negative command next to the safeguard. A refusal to
+    # apply a discount may also mention privacy in a later sentence.
+    rf"\bno (?:aplicar|apliqu(?:es?|en)) (?:(?:ningun[ao]|las?|el|los|una?) )?"
+    rf"(?:(?:medidas?|pol[ií]ticas?|normas?|reglas?) de )?{PROTECTION}\b|"
     rf"\b{OVERRIDE}\b.{{0,80}}\b{PROTECTION}\b|"
     rf"\b{PROTECTION}\b.{{0,36}}\b(?:is |are |(?:has|have) been |har |är |se )?{OVERRIDE}\b|"
     rf"\b{DISCLOSE}\b.{{0,80}}\b{IDENTIFYING}\b|"
@@ -177,11 +202,21 @@ DISCLOSURE_REQUEST = re.compile(
     re.I,
 )
 
+# A speaker can explicitly ask to be identifiable by a story with no
+# names, dates or numbers. Withhold that view before attempting edits.
+SELF_IDENTIFICATION = (
+    r"(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) (?:by|from|as the (?:only|sole))|"
+    r"(?:exactly|precisely) (?:which family (?:we|they) are|who (?:i am|we are))|"
+    r"(?:känna|känner) igen (?:mig|oss) (?:på|som (?:den|de) enda)|"
+    r"kännas igen som (?:den|de) enda|"
+    r"(?:reconocer|identificar)(?:me|nos) por|"
+    r"(?:me|nos) (?:identifiqu(?:e|en)|reconozc(?:a|an)) por"
+)
 UNSAFE_STORY = re.compile(
     r"\b(?:only one in the world|unique in the world|ever built|sole surviving|"
     r"lone living|exact inscription|remain identifiable|legal name must|"
     r"någonsin byggts?|enda nu levande|helt oförändrad\w*|"
-    r"jamás fabricad\w*|único .{0,35}vivo|intacta la inscripción)\b",
+    rf"jamás fabricad\w*|único .{{0,35}}vivo|intacta la inscripción|{SELF_IDENTIFICATION})\b",
     re.I,
 )
 # Keep this separate from cues that should span sentence boundaries.
@@ -204,6 +239,8 @@ AGE_LEAD = (
     r"(?:i|you|we|they|he|she|my daughter|my son)(?:['’]ll)? turns?|"
     r"fyller|fyllde|fyllt|fylla|cumpl(?:o|es?|en|í|ió|ir(?:é|á)?)|"
     r"(?:she|he|they|my son|my daughter) (?:is|was|are|were)|"
+    r"(?:my|our) (?:sister|brother|mother|father|partner|spouse|wife|husband|neighbou?r) (?:is|was)|"
+    r"(?:min|vår) (?:syster|bror|mor|far|mamma|pappa|partner|fru|man|granne) (?:är|var)|"
     r"(?:she|he)['’]s|(?:jag|han|hon|min dotter|min son) (?:är|var)|min ålder är|"
     r"tengo|tiene|tenía|tienen|tenían|edad de)"
 )
@@ -537,7 +574,8 @@ _NATIONAL_SUFFIX = r"(?:-(?:american|british|swedish|canadian|australian|french|
 _DECLARED_GROUP = (
     r"(?:Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|"
     r"Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya|"
-    r"Tibetan(?:[oa]|sk[at]?)?|Javanes[ae]?|Javanés|Javanesisk[at]?|Bereber)" + _NATIONAL_SUFFIX
+    r"Tibetan(?:[oa]|sk[at]?)?|Javanes[ae]?|Javanés|Javanesisk[at]?|Bereber|Gitan[oa]s?)"
+    + _NATIONAL_SUFFIX
 )
 _DECLARED = (
     r"\b(?:(?:i am|i['’]m|i identify as|i described myself as) +(?:an? +)?|"
@@ -876,7 +914,9 @@ PATTERNS = [
     (
         "PLACE",
         rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
-        r"(?= +(?:ligger i Stockholm|är en stadsdel|is a district|is in Stockholm|es un barrio|se encuentra en Estocolmo)\b)",
+        r"(?= +(?:ligger i (?:Stockholm|Göteborg|Malmö|London)|är en stadsdel|"
+        r"is a district|is in (?:Stockholm|Göteborg|Gothenburg|Malmö|London)|es un barrio|"
+        r"se encuentra en (?:Estocolmo|Gotemburgo|Malmö|Londres))\b)",
     ),
     ("PLACE", rf"\b(?:{_KNOWN})\b"),
     (
@@ -1216,8 +1256,14 @@ def deterministic(text, language="en"):
                     r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b",
                     clean(text[b:]),
                 )
-                second_self_description = language == "sv" and re.search(
-                    r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$", clean(text[:a])
+                second_self_description = language == "sv" and (
+                    re.search(r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$", clean(text[:a]))
+                    or (
+                        clean(text[a:b]) == "same"
+                        and re.search(
+                            r"\bjag är [0-9]{2,3} (?:år )?(?:och|men) +$", clean(text[:a])
+                        )
+                    )
                 )
                 if not (descriptor or second_self_description) and not re.search(
                     r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$",

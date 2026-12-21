@@ -134,13 +134,20 @@ def unfinished_object(text):
     return False
 
 
-SPANISH_CITY = {"Stockholm": "Estocolmo", "London": "Londres", "New York": "Nueva York"}
+SPANISH_CITY = {
+    "Stockholm": "Estocolmo",
+    "London": "Londres",
+    "New York": "Nueva York",
+    "Göteborg": "Gotemburgo",
+}
 # A different spelling of the same city must not create another referent.
 _CITY_ALIASES = {
     "estocolmo": "stockholm",
     "gothenburg": "göteborg",
     "gotemburgo": "göteborg",
     "mánchester": "manchester",
+    "edimburgo": "edinburgh",
+    "malaga": "málaga",
     "marsella": "marseille",
     "londres": "london",
     "parís": "paris",
