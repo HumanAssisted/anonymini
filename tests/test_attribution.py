@@ -234,6 +234,14 @@ class AttributionTests(unittest.TestCase):
             ("Hans Kalvo-väska", "Kalvo"),
             ("Mis maletas Valuria", "Valuria"),
             ("Red suitcase", None),
+            ("Kalvo Red suitcase", "Kalvo"),
+            ("Kalvo S bag", "Kalvo"),
+            ("Dark blue suitcase", None),
+            ("Dark blue Kalvo suitcase", "Kalvo"),
+            ("Denna röda väska", None),
+            ("Dessa röda väskor", None),
+            ("Estos bolsos azules", None),
+            ("Aquellas maletas", None),
             ("Those blue bags", None),
             ("Den med ett silverlöv", "silverlöv"),
             ("mi maleta Valuria", "Valuria"),
@@ -258,6 +266,26 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(stats["raw_clean_turns"], len(turns))
         self.assertEqual(stats["raw_clean_turns_changed"], 1)
         self.assertEqual(stats["raw_clean_spans"], 1)
+
+    def test_partial_context_predictions_never_count_as_clean_turns(self):
+        item = next(
+            x for x in study.examples() if x[0] == "objects_control" and len(x[1].source.turns) >= 2
+        )
+        turns = item[1].source.turns
+        groups = [[Span(0, 1, "PERSON")], *[Reject("size") for _ in turns[1:]]]
+        with (
+            patch.object(study, "examples", return_value=[item]),
+            patch.object(
+                study.objects,
+                "observed_strategies",
+                return_value={"greedy": groups, "contextual": groups},
+            ),
+        ):
+            scores = study.compare(object())["all"]
+        for stats in scores.values():
+            self.assertEqual(stats["raw_clean_turns_unscored"], len(turns))
+            self.assertFalse(stats.get("raw_clean_turns_changed", 0))
+            self.assertFalse(stats.get("raw_clean_spans", 0))
 
     def test_same_turn_identity_is_measured_separately(self):
         gold = [(0, 0, 2, "[BAG_1]"), (0, 5, 8, "[BAG_2]")]

@@ -135,6 +135,21 @@ class Development(unittest.TestCase):
         with patch.object(bench, "_trace_draft", return_value=trace):
             return bench.context_row(row, None)
 
+    def test_a_copied_possessive_is_outside_the_focus_edit(self):
+        for suffix in ["'s", " 's", "’s"]:
+            row = {
+                "language": "en",
+                "text": "I saw Morgan" + suffix + " bag.",
+                "spans": [{"start": 6, "end": 12, "kind": "PERSON"}],
+                "focus": {"start": 6, "end": 12, "reason": "IDENTITY", "expected": "[PERSON_1]"},
+            }
+            result = self.partial_trace(
+                row, [Span(6, 12 + len(suffix), "PERSON")], ["[PERSON_1]" + suffix]
+            )
+            self.assertEqual(result["focus_right"], 1)
+            self.assertEqual(result["extra_edits"], 0)
+            self.assertEqual(result["exact"], 1)
+
     def test_non_focus_edit_invalidates_both_kinds_of_focus(self):
         for row in self.rows("collection", frame=1):
             _, values = render_with_replacements(row)

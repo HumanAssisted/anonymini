@@ -72,7 +72,7 @@ class DecoderTests(unittest.TestCase):
                     "--expected-sha256",
                     "a" * 64,
                     "--output",
-                    str(Path(tmp) / "result"),
+                    str(Path(tmp) / "nested" / "result"),
                 ]
                 with (
                     patch("sys.argv", argv + ["--output", "second"]),

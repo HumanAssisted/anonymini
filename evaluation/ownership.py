@@ -138,7 +138,7 @@ def raw_turns(gold, groups, turns):
         if i == 3 and truth:
             counts.update(
                 raw_follow_turns=1,
-                raw_follow_tagged=int(bool(guesses)),
+                raw_follow_tagged=int(any(s.overlaps(t) for s in guesses for t in truth)),
                 raw_follow_aligned=int(guesses == truth),
                 raw_follow_extra_spans=sum(not any(s.overlaps(t) for t in truth) for s in guesses),
             )

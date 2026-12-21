@@ -162,6 +162,15 @@ class OwnershipTests(unittest.TestCase):
             ownership.raw_turns(groups, [Reject("size")] * 4, texts), {"raw_pairs_unscored": 1}
         )
 
+    def test_an_unrelated_edit_is_not_a_detected_reference(self):
+        texts = ["A.", "B.", "C.", "My suitcase needs a repair."]
+        truth = [[], [], [], [Span(3, 11, "DETAIL")]]
+        for mark, matched in [(Span(0, 2, "PERSON"), 0), (Span(3, 9, "ORG"), 1)]:
+            stats = ownership.raw_turns(truth, [[], [], [], [mark]], texts)
+            self.assertEqual(stats["raw_follow_tagged"], matched)
+            self.assertEqual(stats["raw_follow_aligned"], 0)
+            self.assertEqual(stats["raw_follow_extra_spans"], 1 - matched)
+
     def test_only_anchors_are_required_before_the_linker(self):
         case = next(x for x in ownership.cases() if x[1] == "own")
         anchors, full = proposals(case[2][0])

@@ -79,31 +79,36 @@ def clue(label, phrase, first):
     }
     skip.update(
         "these those hans hennes deras mina dina våra sina er ert era los las unos unas mis tus sus "
-        "nuestros nuestras vuestros vuestras este esta ese esa".split()
+        "nuestros nuestras vuestros vuestras este esta ese esa estos estas esos esas aquel aquella "
+        "aquellos aquellas de denna detta dessa".split()
     )
     # A colour at the start of a sentence is not a brand name.
     from anonymini.references import _COLOR_WORD
 
     words = phrase.split()
-    if len(words) <= 4:
+    if len(words) <= 4 and (len(words) > 1 or "-" in phrase):
+        candidates = []
         for index, word in enumerate(words):
             mark = word.split("-", 1)[0]
+            # A shade and hue can occupy two words ("Dark blue").
             if (
                 len(mark) > 1
                 and mark[0].isupper()
                 and mark.lower() not in skip
                 and mark.lower() not in BY_NOUN
-                and not any(pattern.fullmatch(word.lower()) for pattern in _COLOR_WORD.values())
-                and not (
-                    index == 0
-                    and "-" not in word
-                    and any(
-                        later[0].isupper() and later.lower() not in BY_NOUN for later in words[1:]
-                    )
+                and not any(
+                    pattern.fullmatch(word.lower())
+                    or pattern.fullmatch(" ".join(words[index : index + 2]).lower())
+                    for pattern in _COLOR_WORD.values()
                 )
-                and (len(words) > 1 or "-" in word)
             ):
-                return mark
+                candidates.append((index, mark))
+        if candidates:
+            # Prefer an interior name over a sentence-initial qualifier,
+            # unless the prefix is part of a hyphenated brand.
+            if len(candidates) > 1 and candidates[0][0] == 0 and "-" not in words[0]:
+                return candidates[1][1]
+            return candidates[0][1]
     return phrase if first else None
 
 

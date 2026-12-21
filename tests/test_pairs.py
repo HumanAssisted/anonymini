@@ -47,6 +47,50 @@ class ContrastTests(unittest.TestCase):
                         pairs.run(args, stress=stress)
                     self.assertEqual(output.read_bytes(), raw)
 
+    def test_bad_experiment_rejected_before_creating_output_or_loading_model(self):
+        import tempfile
+        from argparse import Namespace
+        from pathlib import Path
+
+        from evaluation import pairs
+
+        with tempfile.TemporaryDirectory() as root:
+            adapter = Path(root) / "adapter"
+            output = Path(root) / "new" / "result.json"
+            for size, error in (
+                ("e2b", "supplemental"),
+                ("mbert", "unsupported"),
+                ("qwen2b", "unsupported"),
+                ("rules", "no adapter"),
+            ):
+                args = Namespace(
+                    size=size,
+                    adapter=adapter,
+                    expected_sha256="a" * 64,
+                    output=output,
+                    supplement=False,
+                )
+                with (
+                    self.subTest(size=size),
+                    patch("evaluation.report.pin_replay", side_effect=AssertionError("model")),
+                    patch("research.pack.offline", side_effect=AssertionError("late")),
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    pairs.run(args)
+                self.assertFalse(output.parent.exists())
+
+    def test_rules_run_all_existing_suites_without_torch(self):
+        import sys
+
+        from evaluation import pairs
+
+        with patch.dict(sys.modules, {"torch": None}):
+            result = pairs.existing(None, lambda: None)
+        self.assertEqual(result["validation"]["total"], 207)
+        for key in ("utility", "generalization", "coreference", "challenge", "transfer"):
+            self.assertIn(key, result)
+            self.assertIn(key, result["language"])
+
     def test_frozen_answers_and_contrast_balance(self):
         by_family = Counter()
         labels = Counter()

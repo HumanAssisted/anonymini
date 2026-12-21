@@ -279,6 +279,10 @@ def run(args, *, stress=False):
     from .diagnostics import budget, result_path, write_new
     from .report import pin_replay, source_checksum
 
+    if args.size not in {"rules", "270m", "1b", "e2b"}:
+        raise ValueError("unsupported experiment size")
+    if args.size == "e2b" and not args.supplement:
+        raise ValueError("Gemma 4 requires the supplemental experiment")
     if args.size == "rules":
         if args.adapter is not None or args.expected_sha256 is not None:
             raise ValueError("rules take no adapter")
@@ -306,7 +310,7 @@ def run(args, *, stress=False):
             "free_gib": round(shutil.disk_usage(args.output.parent).free / 2**30, 1),
         }
 
-    budget(args.output.parent, args.size)
+    check()
     initial = binding()
     if args.size == "rules":
         model, meta = None, {"size": "rules"}

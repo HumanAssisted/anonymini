@@ -253,12 +253,15 @@ def compare(model=None, check=lambda: None, *, validation_only=False):
                 scores[name].update(
                     objects.boundaries(first, groups, [t.text for t in source.turns])
                 )
-                # Include false alarms even if the merger later refused.
+                # Context strategies require a complete view. A partial
+                # prediction has not gone through the context decoder.
+                # Complete raw views count even if the merger later refused.
+                partial = any(isinstance(g, Reject) for g in groups)
                 for gold, tagged in zip(full, groups, strict=True):
                     if gold:
                         continue
                     scores[name]["raw_clean_turns"] += 1
-                    if isinstance(tagged, Reject):
+                    if partial:
                         scores[name]["raw_clean_turns_unscored"] += 1
                     else:
                         scores[name]["raw_clean_turns_changed"] += int(bool(tagged))
