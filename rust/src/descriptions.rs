@@ -27,10 +27,9 @@ pub(crate) fn detail_kind<'a>(p: &'a Policy, source: &str, lang: &str) -> Checke
         return Ok("WORKSHOP_EQUIPMENT");
     }
     if lang == "sv"
-        && let Some(m) = p.local("BRANDED", lang)?.find(source)?
-        && m.start() == 0
+        && let Some(m) = p.local("BRANDED", lang)?.prefix_groups(source)?
     {
-        value = clean(m.as_str())
+        value = clean(whole(&m)?.as_str())
             .rsplit([' ', '-'])
             .next()
             .unwrap_or_default()
@@ -115,7 +114,8 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
     let mut spans = Vec::new();
     for opener in p.local("LUGGAGE", lang)?.groups(text)? {
         let all = whole(&opener)?;
-        let end = p.regex["END"]
+        let end = p
+            .local("END", lang)?
             .from(text, all.end())?
             .map_or(text.len(), |m| m.start());
         let detail = text[all.end()..end].trim_end();
@@ -139,16 +139,27 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
     Ok(spans)
 }
 
+/// Brand and its byte offset within the recognized object.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark<'t> {
+    pub value: &'t str,
+    pub start: usize,
+}
+
 pub(crate) fn vehicle<'t>(
     p: &Policy,
     text: &'t str,
     s: Span,
     lang: &str,
-) -> Checked<Option<&'t str>> {
+) -> Checked<Option<Mark<'t>>> {
     for m in p.local("DRIVEN", lang)?.groups(text)? {
         let item = field(&m, "item")?;
         if (s.start, s.end) == (item.start(), item.end()) {
-            return Ok(Some(field(&m, "mark")?.as_str()));
+            let mark = field(&m, "mark")?;
+            return Ok(Some(Mark {
+                value: mark.as_str(),
+                start: mark.start().checked_sub(s.start).ok_or("policy")?,
+            }));
         }
     }
     Ok(None)
@@ -159,11 +170,13 @@ pub(crate) fn named_item<'t>(
     text: &'t str,
     s: Span,
     lang: &str,
-) -> Checked<Option<&'t str>> {
-    if let Some(m) = p.local("BRANDED", lang)?.captures(s.source(text))?
-        && whole(&m)?.start() == 0
-    {
-        return Ok(Some(field(&m, "mark")?.as_str()));
+) -> Checked<Option<Mark<'t>>> {
+    if let Some(m) = p.local("BRANDED", lang)?.prefix_groups(s.source(text))? {
+        let mark = field(&m, "mark")?;
+        return Ok(Some(Mark {
+            value: mark.as_str(),
+            start: mark.start(),
+        }));
     }
     vehicle(p, text, s, lang)
 }

@@ -15,7 +15,6 @@ from .descriptions import (
     PRODUCT_HEAD,
     PRODUCT_MODIFIER,
     SELF_DESCRIPTION,
-    SV_SUBJECT,
     detail_kind,
 )
 from .references import object_links, ordinary_reference, spans_joined_by_relation
@@ -86,7 +85,7 @@ STORY_REPLACED = re.compile(
 # Abstain instead of guessing how far to extend the detected description.
 PARTIAL_DESCRIPTION = re.compile(
     rf"\[{DETAIL_LABEL}\](?:\s+|,\s*)"
-    r"(?:of|made\s+(?:of|from|with)|av(?! +misstag(?=[.,!?;:]|$))|gjor(?:da?|t)\s+(?:av|med|i)|"
+    r"(?:of|made\s+(?:of|from|with)|av(?! +misstag\b)|gjor(?:da?|t)\s+(?:av|med|i)|"
     r"hech[ao]s?\s+(?:del?|con|a|en)|(?P<origin>del?))"
     r"\s+(?P<initial>[^\W\d_])",
     re.I,
@@ -806,13 +805,9 @@ class Renderer:
             unfinished_object(result)
             or any(
                 not m["origin"]
-                or (
-                    m.start("initial") not in destinations
-                    and not (
-                        LANGUAGES[self.index] == "sv"
-                        and SV_SUBJECT.match(result, m.start("origin"))
-                    )
-                )
+                # Swedish "de" isn't an origin preposition. An actual
+                # Spanish "de" must introduce a known replacement.
+                or (LANGUAGES[self.index] != "sv" and m.start("initial") not in destinations)
                 for m in PARTIAL_DESCRIPTION.finditer(result)
             )
             or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))

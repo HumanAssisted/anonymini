@@ -48,10 +48,7 @@ pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) ->
         if m.start() <= s.start && s.end <= m.end() {
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
             if rx!(r"[A-ZÀ-ÖØ-Þ]").has(&after_initial)?
-                || p.regex["QUALIFIER"].begins(&text[m.end()..])?
-                    && !(lang == "sv"
-                        && p.regex["SV_SUBJECT"]
-                            .begins(text[m.end()..].trim_start_matches([' ', ',']))?)
+                || p.local("QUALIFIER", lang)?.begins(&text[m.end()..])?
             {
                 return Ok(false);
             }
@@ -92,11 +89,7 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
     let Some(m) = p.local("COLOR", lang)?.captures(head)? else {
         return Ok(String::new());
     };
-    let mut color = m
-        .name("hue")
-        .ok_or("model")?
-        .as_str()
-        .replace("grey", "gray");
+    let mut color = field(&m, "hue")?.as_str().replace("grey", "gray");
     if lang == "sv" {
         color = match color.as_str() {
             "blått" => "blå",
@@ -230,7 +223,7 @@ fn brands(p: &Policy, view: &View, groups: &[Vec<Span>]) -> Checked<HashSet<Stri
             if s.kind == "DETAIL"
                 && let Some(raw) = named_item(p, &t.text, s, lang)?
             {
-                let mark = clean(raw);
+                let mark = clean(raw.value);
                 if !p.local("COLOR", lang)?.full(&mark)? {
                     marks.insert(mark);
                 }
@@ -319,6 +312,14 @@ fn candidates(
                 continue 'occurrence;
             }
         }
+        // A mark can also be an article in "The blue one".
+        if s.start == start
+            && entries
+                .iter()
+                .any(|(r, c)| !c.annotated && r.start == s.start && r.end > s.end)
+        {
+            continue;
+        }
         if s.start == start || quoted || !p.local("AFTER", lang)?.begins(&text[s.end..])? {
             return Err("ambiguous");
         }
@@ -387,8 +388,8 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             let tint = if brand.is_some() {
                 String::new()
             } else if let Some(mark) = branded {
-                let (before, after) = raw.split_once(mark).ok_or("model")?;
-                let mut head = clean(before);
+                let mut head = clean(raw.get(..mark.start).ok_or("policy")?);
+                let after = raw.get(mark.start + mark.value.len()..).ok_or("policy")?;
                 if lang == "es"
                     && let Some(suffix) = after.strip_prefix(' ')
                     && p.local("COLOR", lang)?.begins(suffix)?
@@ -401,8 +402,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             };
             if annotated
                 && p.local("BRANDED", lang)?.full(raw)?
-                && let Some(tail) = p.local("BRAND_TAIL", lang)?.captures(&text[s.end..])?
-                && whole(&tail)?.start() == 0
+                && let Some(tail) = p.local("BRAND_TAIL", lang)?.prefix_groups(&text[s.end..])?
             {
                 let token = field(&tail, "token")?;
                 if !spans
@@ -530,7 +530,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                     article: article(p, &value, lang)?,
                     descriptions: HashSet::new(),
                     features: HashSet::new(),
-                    mark: branded.map(clean).unwrap_or_default(),
+                    mark: branded.map(|m| clean(m.value)).unwrap_or_default(),
                     quoted,
                 });
                 objects.len() - 1

@@ -461,7 +461,10 @@ _SPECIALTY = (
 )
 
 # Captures named 'value' leave the surrounding cue untouched.
-_ACCOUNT_CUE = r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
+_ACCOUNT_ROLE = (
+    r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)"
+)
+_ACCOUNT_CUE = _ACCOUNT_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
 _ID_ROLE = r"\b(?:invoice|case|reference|ref|order|code|kod|código|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)"
 # A joined role like REF-55Q is part of the identifier. Preserve a
 # separate cue such as "the reference is" outside its replacement.
@@ -471,6 +474,12 @@ _ID_CUE = _ID_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?(?:[ :#]+-?|- +)"
 # the unit-aware patterns before checking digit-only accounts and IDs.
 _ALPHA_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+)\b"
 _ACCOUNT_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
+_CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
+# An explicit code wins even when it happens to look like a date.
+_EXPLICIT = r"(?:(?: number| no\.?| nr)(?: is| är| es)?[ :#-]+|(?: is| är| es)? *[#:][ :#-]*)"
+_ACCOUNT_VALUE = r"(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
+_ID_VALUE = r"(?P<value>(?=[\w-]*\d)[\w-]+(?: +\d{2,})*)\b"
+_NOT_TIME = rf"(?!(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a) *)?{DURATION}\b)"
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _LOCAL_PLACE = (
     r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
@@ -521,23 +530,16 @@ PATTERNS = [
         rf" +(?P<value>\d{{2,8}})\b{NOT_QUANTITY}(?![ ,./-]\d)"
         rf"(?![ -]*(?:years?|år|años?|{CURRENCY})\b)",
     ),
-    (
-        "ACCOUNT",
-        _ACCOUNT_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
-    ),
-    (
-        "ID",
-        _ID_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+(?: +\d{2,})*)\b",
-    ),
+    ("ACCOUNT", _ACCOUNT_ROLE + _EXPLICIT + _ACCOUNT_VALUE),
+    ("ID", _ID_ROLE + _EXPLICIT + _ID_VALUE),
+    ("ACCOUNT", _ACCOUNT_CUE + _NOT_TIME + _ACCOUNT_VALUE + NOT_QUANTITY),
+    ("ID", _ID_CUE + _NOT_TIME + _ID_VALUE + NOT_QUANTITY),
     ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b\d(?:[ -]?\d){12,18}\b"),
     (
         "ID",
         r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     ),
-    (
-        "DATE",
-        rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b",
-    ),
+    ("DATE", _CALENDAR),
     # A complete compound amount must win over a shorter age prefix.
     ("MONEY", WRITTEN_MONEY),
     (
@@ -897,6 +899,9 @@ def proper_names(text, found, language):
 
 def deterministic(text, language="en"):
     found = []
+    # Resolve the unitless end as soon as its partner is confirmed.
+    # A later ID cue must not recategorize the first amount as a code.
+    intervals = {main: bare for main, bare, _ in ranges(text)}
     for kind, pattern in COMPILED:
         for match in pattern.finditer(text):
             a, b = match.span("value" if "value" in pattern.groupindex else 0)
@@ -949,6 +954,8 @@ def deterministic(text, language="en"):
                     continue
             if kind == "MONEY":
                 add_amount(text, found, candidate)
+                if candidate in intervals and candidate in found:
+                    add_amount(text, found, intervals[candidate])
             elif not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
     if language == "es":
@@ -957,9 +964,6 @@ def deterministic(text, language="en"):
                 candidate = Span(*match.span(field), kind)
                 if not any(candidate.overlaps(s) for s in found):
                     found.append(candidate)
-    for main, bare, _ in ranges(text):
-        if main in found:
-            add_amount(text, found, bare)
     for start, end in distinctive_objects(text, language):
         candidate = Span(start, end, "DETAIL")
         if not any(candidate.overlaps(s) for s in found):

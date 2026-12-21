@@ -109,13 +109,19 @@ impl Pattern {
         self.regex.is_match(text).map_err(|_| "pattern_limit")
     }
 
-    pub(crate) fn begins(&self, text: &str) -> Checked<bool> {
-        let regex = self
-            .prefix
+    fn at_start(&self) -> Checked<&Regex> {
+        self.prefix
             .get_or_init(|| compile(&format!(r"\A(?:{})", self.regex.as_str())))
             .as_ref()
-            .map_err(|&e| e)?;
-        regex.is_match(text).map_err(|_| "pattern_limit")
+            .map_err(|&e| e)
+    }
+
+    pub(crate) fn prefix_groups<'t>(&self, text: &'t str) -> Checked<Option<Groups<'t>>> {
+        self.at_start()?.captures(text).map_err(|_| "pattern_limit")
+    }
+
+    pub(crate) fn begins(&self, text: &str) -> Checked<bool> {
+        self.at_start()?.is_match(text).map_err(|_| "pattern_limit")
     }
 
     pub(crate) fn full(&self, text: &str) -> Checked<bool> {
@@ -281,7 +287,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 56);
+        assert_eq!(p.seeds.len(), 58);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));

@@ -153,6 +153,7 @@ fn add(found: &mut Vec<Span>, s: Span) {
 
 pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Span>> {
     let mut found: Vec<Span> = Vec::new();
+    let intervals = ranges(p, text)?;
     for (k, pattern, guard) in &p.seeds {
         if let Some(required) = guard
             && !required.has(text)?
@@ -229,6 +230,11 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             let span = Span::new(a, b, kind);
             if kind == "MONEY" {
                 add_amount(text, &mut found, span);
+                for &(main, bare, _) in &intervals {
+                    if main == span && found.contains(&main) {
+                        add_amount(text, &mut found, bare);
+                    }
+                }
             } else {
                 add(&mut found, span);
             }
@@ -240,11 +246,6 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 let m = field(&match_, name)?;
                 add(&mut found, Span::new(m.start(), m.end(), kind));
             }
-        }
-    }
-    for (main, bare, _) in ranges(p, text)? {
-        if found.contains(&main) {
-            add_amount(text, &mut found, bare);
         }
     }
     for s in distinctive(p, text, lang)? {

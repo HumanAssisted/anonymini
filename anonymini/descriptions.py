@@ -21,6 +21,7 @@ NOUNS = {
         "gitarrfodral|gitarrfodralet|cellofodral|cellofodralet|instrumentfodral|instrumentfodralet|"
         "estuche de violín|estuche de guitarra|estuche de violonchelo"
     ),
+    "CARRYING_CASE": "fodral|fodralet|estuche|carrying case",
     "TOOLBOX": "toolbox|tool box|verktygslåda|verktygslådan|caja de herramientas",
     "BOX": "box|crate|låda|lådan|reseskrinet|caja",
     "CHEST": "chest|trunk|kista|kistan|cofre|baúl",
@@ -271,37 +272,43 @@ _SURFACE = re.compile(
 )
 _FEATURE = re.compile(
     r"\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
-    r"handtaget|locket|spänne(?:t)?|fastsydd\w*|broder\w*|måla\w*|graver\w*|"
+    r"(?:skinn|läder|trä|mässings)?handtag(?:et)?|locket|spänne(?:t)?|fastsydd\w*|broder\w*|måla\w*|graver\w*|"
     r"asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
-# A Swedish relative clause can omit "som" before a subject. Preserve the
-# action and avoid confusing this pronoun with the Spanish preposition.
-SV_SUBJECT = re.compile(
-    r"de +(?:vill|kan|sa|säger|behöll|skickar|betalade|andra|lovade|vägrar|kommer|ska|tog|gav|ville|såg|skulle|hade|har|lämnade|hittade|köpte|lånade|skickade|sålde|fick|glömde|tappade)\b",
-    re.I,
-)
-_END = re.compile(
-    r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
-    rf"{SV_SUBJECT.pattern}|"
-    r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
-    r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
-    r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|"
-    r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|av misstag|"
-    r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
-    r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
-    r"yesterday|today|tomorrow|again|later|now|last|"
-    r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
-    r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
-    r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
-    r"split open|burst open|tore|cracked open|gick sönder|sprack|se rompió|se perdió|se abrió|"
-    r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"
-    r"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
-    r"was|were|is|are|has|had|went|came|broke|needs?|belongs?|costs?|for|"
-    r"om|men|och|eller|är|var|har|innan|eftersom|för|till|"
-    r"si|pero|y|o|es|era|está|porque|antes|para|por|cuesta|tiene)\b",
-    re.I,
-)
+# Swedish can omit "som" in a relative clause. A pronoun following
+# a description can introduce a claim, e.g. "de påstår är min". Keep
+# plural articles inside a description ("med de två röda spännena").
+_SUBJECT = {
+    "sv": r"(?<!\bmed )(?<!\bav )(?<!\bpå )(?<!\bi )de|jag|du|vi|ni|han|hon|hen",
+    "en": r"I|you|we|they|she|he",
+    "es": r"yo|usted|ustedes|ella|ellas|él|ellos|nosotr[oa]s",
+}
+_END = {
+    language: re.compile(
+        r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
+        + _SUBJECT[language]
+        + "|"
+        + r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
+        r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
+        r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|"
+        r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|av misstag|"
+        r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
+        r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
+        r"yesterday|today|tomorrow|again|later|now|last|"
+        r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
+        r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
+        r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
+        r"split open|burst open|tore|cracked open|gick sönder|sprack|se rompió|se perdió|se abrió|"
+        r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"
+        r"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
+        r"was|were|is|are|has|had|went|came|broke|needs?|belongs?|costs?|for|"
+        r"om|men|och|eller|är|var|har|innan|eftersom|för|till|"
+        r"si|pero|y|o|es|era|está|porque|antes|para|por|cuesta|tiene)\b",
+        re.I,
+    )
+    for language in ("en", "es", "sv")
+}
 # Reuse the same damage vocabulary when excluding decorative matches and
 # restoring an ordinary repair complaint from an overlong prediction.
 _EN_CONDITION = r"broken|missing|damaged|torn|jammed|stiff|stuck|faulty|lost|cracked|loose|dented|scratched|stained|bent|chipped|split|worn|ripped"
@@ -322,7 +329,7 @@ _DAMAGE = {
 # identify an object without a name, serial number, or relative clause.
 _DECORATED = {
     "sv": re.compile(
-        r"\b(?:den|det|min|mitt|din|ditt|en|ett) +"
+        r"\b(?:den|det|min|mitt|din|ditt|en|ett|hans|hennes|vår|vårt|deras) +"
         r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?:blå(?:a|tt)?|röd[a]?|rött|grön[at]?|gul[at]?|grå(?:a|tt)?)|"
         r"hand(?:måla|brodera|snida|väv|tryck|sy)(?:d|de|da|dd|dda|tt|t|ta)) +"
         r"(?:(?:last|låd|transport|tävlings|tandem)?cykeln?|(?:trä|plåt|verktygs)?lådan?|"
@@ -353,7 +360,7 @@ _EQUIPMENT = {
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:den|det|min|mitt|din|ditt|en|ett) +(?:bärbar|portabel|antik|mobil|hembyggd|specialbyggd)(?:a|t)? +"
+        r"\b(?:den|det|min|mitt|din|ditt|en|ett|hans|hennes|vår|vårt|deras) +(?:bärbar|portabel|antik|mobil|hembyggd|specialbyggd)(?:a|t)? +"
         r"(?:keramikugn|glasugn|drejskiva|tryckpress|träsvarv|vävstol)(?:en|n)?\b",
         re.I,
     ),
@@ -367,7 +374,7 @@ _EQUIPMENT = {
 
 def distinctive_objects(text, language):
     for opener in LUGGAGE[language].finditer(text):
-        limit = _END.search(text, opener.end())
+        limit = _END[language].search(text, opener.end())
         end = limit.start() if limit else len(text)
         detail = text[opener.end() : end].rstrip()
         if (
@@ -395,18 +402,19 @@ BRANDED = {
         + _MARK
         + r" +"
         + _MOD
-        + r"(?:suitcase|backpack|luggage|carry-on|bag|handbag|bike|bicycle|phone|laptop|watch|car)\b"
+        + r"(?:suitcase|backpack|luggage|carry-on|carrying case|bag|handbag|bike|bicycle|phone|laptop|watch|car)\b"
     ),
     "sv": re.compile(
-        r"\b(?i:min|din|mitt|ditt|den|det|en|ett) +"
+        r"\b(?i:min|din|mitt|ditt|den|det|en|ett|hans|hennes|vår|vårt|deras) +"
         + _MARK
         + r"[ -]"
         + _MOD
-        + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|cykel[n]?|bil(?:en)?|dator[n]?|(?:mobil|telefon)(?:en)?)\b"
+        + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|bagage(?:t)?|(?:fiol|gitarr|cello|instrument)?fodral(?:et)?|"
+        r"cykel[n]?|bil(?:en)?|dator[n]?|(?:mobil|telefon)(?:en)?)\b"
     ),
     "es": re.compile(
         r"\b(?i:mi|tu|su|nuestro|nuestra|la|el|esa|ese|una?) +"
-        r"(?:maleta|bolso|mochila|equipaje|bicicleta|coche|reloj|móvil|teléfono|ordenador) +"
+        r"(?:maleta|bolso|mochila|equipaje|estuche|bicicleta|coche|reloj|móvil|teléfono|ordenador) +"
         + _MARK
         + rf"\b(?: +(?:{ES_COLOR})\b)?"
     ),

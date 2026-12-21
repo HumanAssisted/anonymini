@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, ES_COLOR, NOUNS, SV_SUBJECT, detail_kind, named_item, vehicle_at
+from .descriptions import BRANDED, ES_COLOR, NOUNS, detail_kind, named_item, vehicle_at
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -18,11 +18,11 @@ _GENERAL = {
 # Short references must be ordinary nouns, never the rare word that motivated
 # redaction. Keep ownership cues visible when part of a predicted span.
 _ALIASES = {
-    "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer|chair|clock|chest|trailer|wheelchair|kettle|bench|jacket|tool box",
-    "sv": "fiolfodralet|gitarrfodralet|cellofodralet|instrumentfodralet|resväskan|väskan|bagaget|ryggsäcken|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen|stolen|klockan|kistan|släpet|rullstolen|vattenkokaren|verktygslådan|jackan|skrivbordet|fordonet|instrumentet|bänken",
-    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja de herramientas|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador|silla de ruedas|silla|reloj|cofre|baúl|remolque|hervidor|instrumento|vehículo|chaqueta|banco de jardín",
+    "en": "violin case|guitar case|cello case|instrument case|carrying case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer|chair|clock|chest|trailer|wheelchair|kettle|bench|jacket|tool box",
+    "sv": "fiolfodralet|gitarrfodralet|cellofodralet|instrumentfodralet|fodralet|resväskan|väskan|bagaget|ryggsäcken|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen|stolen|klockan|kistan|släpet|rullstolen|vattenkokaren|verktygslådan|jackan|skrivbordet|fordonet|instrumentet|bänken",
+    "es": "estuche de (?:guitarra|violín|violonchelo)|estuche|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja de herramientas|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador|silla de ruedas|silla|reloj|cofre|baúl|remolque|hervidor|instrumento|vehículo|chaqueta|banco de jardín",
 }
-_SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil|stol|klocka|kista|släp|rullstol|vattenkokare|verktygslåda|jacka|skrivbord|fordon|instrument|bänk"
+_SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|fodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil|stol|klocka|kista|släp|rullstol|vattenkokare|verktygslåda|jacka|skrivbord|fordon|instrument|bänk"
 _COLORS = {
     "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold|navy|tan|cream",
     "sv": "blå(?:a|tt)?|grön[at]?|röda?|rött|gul[at]?|orangea?|svarta?|vit[at]?|grå(?:a|tt)?|lila|brun[at]?|rosa",
@@ -43,7 +43,7 @@ _COLOR_WORD = {
 _BRAND_TAIL = {
     lang: re.compile(
         (r" +(?!I['’](?:m|ve|ll|d)\b)" if lang == "en" else r" +")
-        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.,?!;:]+)"
+        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ](?:[^\s.,?!;:)”»\]—–'’\"]|['’](?!s\b))+)"
     )
     for lang, colors in _COLORS.items()
 }
@@ -170,12 +170,16 @@ def _modifier(match, text, lang):
 
 # A predicted noun immediately before an identifying modifier is a possible
 # incomplete description. Let the renderer check it before it can be returned.
-_QUALIFIER = re.compile(
-    r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|lined with|crowned with|painted|decorated|"
-    r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
-    r"con|del?|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
-    re.I,
-)
+_QUALIFIER = {
+    language: re.compile(
+        r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|lined with|crowned with|painted|decorated|"
+        r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
+        + ("" if language == "sv" else "del?|")
+        + r"con|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
+        re.I,
+    )
+    for language in ("en", "es", "sv")
+}
 
 
 # An object mention is a relation to an earlier anchor, not a new anchor just
@@ -188,9 +192,7 @@ def ordinary_reference(text, prediction, language):
         if match.start() <= prediction.start and prediction.end <= match.end():
             if re.search(r"[A-ZÀ-ÖØ-Þ]", match[0][1:]):
                 return False
-            if _QUALIFIER.match(text, match.end()) and not (
-                language == "sv" and SV_SUBJECT.match(text[match.end() :].lstrip(" ,"))
-            ):
+            if _QUALIFIER[language].match(text, match.end()):
                 return False
             return True
     return False
@@ -387,6 +389,13 @@ def _candidates(text, spans, lang, mark_ref, quoted):
                 for x in overlaps
             ):
                 continue
+            # A word can occur both as a mark and as the article
+            # starting an ordinary reference ("The blue one").
+            if match.start() == match.start("mark") and any(
+                not annotated and ref.start == s.start and ref.end > s.end
+                for ref, annotated in candidates.items()
+            ):
+                continue
             if (
                 match.start() == match.start("mark")
                 or quoted
@@ -446,8 +455,11 @@ def object_links(view, groups):
             branded = named_item(text, s, lang)
             head = value
             if branded:
-                before, _, after = raw.partition(branded["mark"])
-                head = clean(before)
+                # A driving verb is matched in the full turn. Product
+                # descriptions are matched relative to the current span.
+                offset = s.start if "item" in branded.re.groupindex else 0
+                head = clean(raw[: branded.start("mark") - offset])
+                after = raw[branded.end("mark") - offset :]
                 if lang == "es" and after.startswith(" ") and _COLOR_WORD[lang].match(after, 1):
                     head += after
             color = "" if brand else _color(head, lang)
