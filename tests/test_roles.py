@@ -73,6 +73,39 @@ class TestRoles(unittest.TestCase):
             checked = role_overlap.earlier_reserved({"prior": [sample]}, ["We left the hall."])
             self.assertEqual(checked["prior"]["distinct_keywords"], 1)
 
+    def test_prior_and_reserved_material_cannot_include_blank_records(self):
+        from unittest.mock import patch
+
+        from research.corpus import digest
+
+        sample = {
+            "text": "Gold kept a parcel",
+            "topic": "name",
+            "focus": {"start": 0, "end": 4},
+            "spans": [{"start": 0, "end": 4, "kind": "PERSON"}],
+        }
+        for empty in ("", "   ", "!?"):
+            with (
+                self.subTest(empty=empty),
+                patch.object(role_overlap, "EARLIER_FOUR", {"prior": digest([])}),
+            ):
+                blank = dict(sample, text=empty)
+                for rows, turns in (
+                    ([sample], ["Accepted", empty]),
+                    ([sample, blank], ["Accepted"]),
+                    ([], ["Accepted"]),
+                    ([sample], []),
+                ):
+                    with self.assertRaises(ValueError):
+                        role_overlap.separate(iter(rows), iter(turns))
+                    with self.assertRaises(ValueError):
+                        role_overlap.earlier_reserved({"prior": iter(rows)}, iter(turns))
+                    with self.assertRaises(ValueError):
+                        role_overlap.footprint(iter(rows), iter(turns))
+        bad = dict(sample, text="!? and more", spans=[{"start": 0, "end": 2, "kind": "PERSON"}])
+        with self.assertRaisesRegex(ValueError, "empty earlier label"):
+            role_overlap.footprint([bad], ["Accepted"])
+
     def test_all_marked_phrases_and_constituents_are_checked(self):
         from unittest.mock import patch
 

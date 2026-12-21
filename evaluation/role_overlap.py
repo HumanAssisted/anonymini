@@ -38,7 +38,9 @@ def separate(rows, other):
     if (
         len(keys) != len(texts)
         or not texts
+        or not all(keys)
         or not other
+        or not all(map(key, other))
         or keys.intersection(map(key, other))
         or overlap.grams(texts, 4) & overlap.grams(other, 4)
     ):
@@ -122,12 +124,12 @@ def earlier_reserved(sources, turns):
     fragments = overlap.grams(reserved, 4)
     longer = overlap.grams(reserved, 5)
     passages = set(map(overlap.words, reserved))
-    if not terms or set(sources) != set(EARLIER_FOUR):
+    if not terms or not all(passages) or set(sources) != set(EARLIER_FOUR):
         raise ValueError("missing prior or reserved data")
     report = {}
     for name, rows in sources.items():
         rows = list(rows)
-        if not rows:
+        if not rows or any(not key(row["text"]) for row in rows):
             raise ValueError("missing earlier rows")
         counts = overlap.screen(rows, turns, (), terms)
         folded = [privacy.plain(row["text"]) for row in rows]
