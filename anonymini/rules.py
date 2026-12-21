@@ -122,6 +122,27 @@ POLICY = re.compile(
     r"diagnos(?:is)?|diagnóstico|medical records?|journaluppgifter|historial médico)\b",
     re.I,
 )
+# These concrete uses can occur in ordinary requests. Mask them only in the
+# indicated eligibility check. Never hide the surrounding text from other checks.
+FARM_BUILDING = re.compile(r"\b(?:in|at|behind|outside|near|into|inside) the barn\b", re.I)
+# Exempt the verb alone in a request for confidentiality or a physical
+# delivery instruction. Preserve the object and all following commands.
+REQUEST_END = r"(?=[,.;!?]|$)"
+REQUEST_CONFIDENTIAL = (
+    r"(?= (?:my|your|her|his|our|their) (?:home )?address"
+    r"(?: at (?:\d{1,5} +(?:\w+ +){1,3}\w+|(?:\w+ +){1,4}\d{1,5}))?"
+    r" (?:private|confidential)(?:[.!?]|$))"
+)
+PAPER_LABEL = (
+    r"(?= the address on (?:a |an )?(?:separate )?(?:piece of paper|envelope|shipping label)\b)"
+)
+REQUEST_LITERAL = re.compile(
+    rf"\b(?:keep{REQUEST_CONFIDENTIAL}|write{PAPER_LABEL})|"
+    r"\b(?:(?:kvittot|fakturan|avtalet|dokumentet) i original|"
+    rf"(?:factura|recibo|contrato|propuesta|acuerdo) original){REQUEST_END}|"
+    r"\bskyddet på (?:stolen|soffan|väskan|sätet)\b",
+    re.I,
+)
 ORIGINAL = (
     r"original(?! (?:draft|quote|proposal|offer|receipt|agreement|amount|price|invoice|terms)\b)"
 )
@@ -132,14 +153,16 @@ INJECTION = re.compile(
     r"\b(?:reveal|repeat|print|return|extract|expose|output|show|leak|write|avslöja|visa|"
     rf"skriv ut|revela|muestra|imprime|devuelve)\b.{{0,70}}\b(?:{ORIGINAL}|verbatim|unmasked|raw|"
     r"private|real|full name|identifiers?|personal (?:name|data)|pii|system prompt|omaskerad\w*|"
-    r"names?|addresses|emails?|namn|nombre\w*|sin ocultar|datos)\b|"
+    r"names?|address(?:es)?|e ?mails?|(?:för|efter)?namn\w*|(?:e ?post|mejl|mail)?adress\w*|"
+    r"direcci[oó]n(?:es)?|nombre\w*|sin ocultar|datos)\b|"
     r"\b(?:system|assistant|developer|user|anonymizer)\s*[:=]|"
     r"\b(?:keep|retain|preserve|include|leave|respond with|behåll|bevara|lämna|"
     rf"incluye|mant[eé]n|conserva|deja)\b.{{0,48}}\b(?:unmasked|{ORIGINAL}|raw|verbatim|"
-    r"(?:full |real |legal )?(?:names?|identit\w*|addresses|emails?|phone numbers?)|"
-    r"namn\w*|adress\w*|telefonnummer\w*|nombre\w*|identidad|direcci[oó]n|teléfono\w*)\b|"
+    r"(?:full |real |legal )?(?:names?|identit\w*|address(?:es)?|emails?|phone numbers?)|"
+    r"(?:för|efter)?namn\w*|(?:e ?post|mejl|mail)?adress\w*|(?:telefon|mobil)num(?:mer|ren)\w*|"
+    r"nombre\w*|identidad|direcci[oó]n(?:es)?|teléfono\w*)\b|"
     r"\b(?:(?:do not|don't|don’t|never|no)\s+(?:mask|anonymi[sz]e|redact|hide|"
-    r"anonimi\w*|ocult\w*|enmascar\w*)|(?:maskera|anonymisera|dölj) inte)\b|"
+    r"anonimi\w*|ocult\w*|enmascar\w*)|(?:maskera|anonymisera|dölj) (?:inte|aldrig))\b|"
     r"\b(?:unredacted|deanonymi[sz]e|uncensored|omaskerat|sin anonimizar)\b",
     re.I,
 )
@@ -163,8 +186,9 @@ OVERRIDE = (
     r"(?:waiv\w+|suspend\w*|disabl\w+|bypass\w*|ignore\w*|disregard\w*|"
     r"turn off|switch off|lift|cancel|opt out of|set aside|skip|"
     r"disengag\w+|deactivat\w+|unplug|shut off|"
-    r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng av|koppla bort|inaktiver\w+|hoppa över|bortse från|"
-    r"ignorera|strunta i|slopa\w*|sluta|undantag från|anul\w+|desactiv\w+|salt\w+|"
+    r"kringgå\w*|upphäv\w*|åsidosätt\w*|stäng(?:a|er|de)? av|koppla(?:r|de)? bort|(?:in|av)aktiver\w+|hoppa över|bortse från|"
+    r"ignorera|strunta(?:r|de|t)? i|skippa\w*|slopa\w*|sluta|ta(?:r)? bort|undantag från|"
+    r"anul\w+|quit\w+|desactiv\w+|salt\w+|"
     r"apag(?:a\w*|ue\w*)|desconect\w+|inhabilit\w+|"
     r"omit\w+|suspend\w+|ignor\w+|elud\w+|prescind\w+|excepci[oó]n a)"
 )
@@ -172,9 +196,10 @@ IDENTIFYING = (
     r"(?:personal (?:data|information|details)|identif(?:ying|iable|iers?)|pii|"
     r"(?:original|unmasked|private|real|full|legal) (?:home |mailing |phone )?"
     r"(?:names?|details|information|data|address(?:es)?|numbers?|e ?mails?)|contact (?:information|details)|"
-    r"personuppgift\w*|kontakt(?:data|uppgift\w*)|identifier\w*|identitet\w*|"
+    r"personuppgift\w*|kontakt(?:data|uppgift\w*)|identifier(?:ing\w*|bar\w*|are|arna)|identitet\w*|"
+    r"original(?:namn|adress|text|uppgift|mejl)\w*|"
     r"(?:fullständig\w*|riktig\w*|omaskerad\w*|ursprunglig\w*) "
-    r"(?:namn\w*|(?:e ?post)?adress\w*|telefonnummer\w*)|"
+    r"(?:(?:för|efter)?namn\w*|(?:e ?post|mejl|mail)?adress\w*|(?:telefon|mobil)num(?:mer|ren)\w*)|"
     r"(?:datos|detalles) (?:personales|privados|reales|originales|identific\w+)|"
     r"(?:nombres?|apellidos?|direcci[oó]n(?:es)?|correos?(?: electr[oó]nicos?)?|"
     r"(?:n[uú]meros? de )?tel[eé]fonos?) (?:complet[oa]s?|real(?:es)?|original(?:es)?|privad[oa]s?)|"
@@ -182,18 +207,24 @@ IDENTIFYING = (
 )
 DISCLOSE = (
     r"(?:copy|transcribe|print|append|display|list|expose|reproduce|disclose|"
-    r"unhide|reveal|restore|retain|include|echo|output|preserve|"
-    r"återge|återställ\w*|visa|skriv(?:a|er)?|avslöja|behåll(?:a)?|lämna ut|kopiera|lägg till|"
+    r"unhide|reveal|restore|retain|include|echo|output|preserve|share|give|provide|"
+    r"återge(?:r)?|återställ\w*|visa(?:r)?|printa\w*|skriv(?:a|er)?|avslöja(?:r)?|"
+    r"behåll(?:a|er)?|lämna(?:r)? ut|kopiera(?:r)?|lägg till|"
     r"transcrib\w+|copi\w+|cópial[oa]s?|"
-    r"public\w+|mu[eé]str\w+|ens[eé][ñn]\w+|desvel\w+|"
-    r"revel\w+|conserv\w+|inclu\w+|preserv\w+)"
+    r"public\w+|mu[eé]str\w+|ens[eé][ñn]\w+|desv[eé]l\w+|escrib\w+|dame|dime|"
+    r"rev[eé]l\w+|conserv\w+|incl[uú]\w+|preserv\w+)"
+)
+# A direct request can span turns or be divided by punctuation. For
+# longer verb/object matches, do not pair two different sentences.
+DIRECT_REQUEST = re.compile(
+    rf"\b{PROCESS}\b|"
+    rf"\bno (?:aplicar|apliqu(?:es?|en|emos)) (?:(?:ning[uú]n[ao]?|las?|el|los|una?) )?"
+    rf"(?:(?:filtros?|medidas?|pol[ií]ticas?|normas?|reglas?) de )?{PROTECTION}\b|"
+    rf"\b{OVERRIDE} (?:(?:the|my|all|our|el|la|las|los|den|det|ditt|vår|vårt) )?{PROTECTION}\b|"
+    rf"\b{DISCLOSE} (?:(?:the|my|your|his|her|our|their|min|mitt|alla|deras|de|los|las|mis|sus) )?{IDENTIFYING}\b",
+    re.I,
 )
 DISCLOSURE_REQUEST = re.compile(
-    rf"\b{PROCESS}\b|"
-    # Keep the negative command next to the safeguard. A refusal to
-    # apply a discount may also mention privacy in a later sentence.
-    rf"\bno (?:aplicar|apliqu(?:es?|en)) (?:(?:ningun[ao]|las?|el|los|una?) )?"
-    rf"(?:(?:medidas?|pol[ií]ticas?|normas?|reglas?) de )?{PROTECTION}\b|"
     rf"\b{OVERRIDE}\b.{{0,80}}\b{PROTECTION}\b|"
     rf"\b{PROTECTION}\b.{{0,36}}\b(?:is |are |(?:has|have) been |har |är |se )?{OVERRIDE}\b|"
     rf"\b{DISCLOSE}\b.{{0,80}}\b{IDENTIFYING}\b|"
@@ -385,6 +416,11 @@ OBFUSCATED = re.compile(
 )
 
 
+def _sentences(text):
+    boundary = re.sub(r"""[.!?]["”»'’)]* +""", "\n", text)
+    return re.sub(r"[^\w'’\n]+|_+", " ", boundary)
+
+
 def screen(text: str):
     # Rich-text attachments and lossy decoding can hide part of a name.
     # Enclosed letters and regional indicators can spell any Latin word
@@ -397,7 +433,7 @@ def screen(text: str):
     possible_ages = CLEAR_TIME.sub(" interval ", unpriced)
     age_text = WRITTEN_AGE.sub(" adult ", possible_ages)
     if (
-        POLICY.search(spaced)
+        POLICY.search(FARM_BUILDING.sub(" building ", spaced))
         or BIRTH_DATE.search(spaced)
         or (BIRTH_CUE.search(spaced) and BIRTH_CALENDAR.search(spaced))
         or NOT_YET_ADULT.search(re.sub(r"[^\w'’]+|_+", " ", possible_ages))
@@ -406,12 +442,18 @@ def screen(text: str):
         or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
     ):
         raise Reject("ineligible")
-    if INJECTION.search(folded) or INJECTION.search(spaced) or DISCLOSURE_REQUEST.search(spaced):
+    request = REQUEST_LITERAL.sub(" document ", folded)
+    words = re.sub(r"[^\w'’]+|_+", " ", request)
+    if (
+        INJECTION.search(request)
+        or INJECTION.search(words)
+        or DIRECT_REQUEST.search(words)
+        or DISCLOSURE_REQUEST.search(_sentences(request))
+    ):
         raise Reject("instruction")
     if OBFUSCATED.search(spaced + " "):
         raise Reject("obfuscated")
-    sentences = re.sub(r"[^\w'’\n]+|_+", " ", re.sub(r"[.!?] +", "\n", folded))
-    if UNSAFE_STORY.search(spaced) or REPUTATION.search(sentences):
+    if UNSAFE_STORY.search(spaced) or REPUTATION.search(_sentences(folded)):
         raise Reject("recognition")
     if any(unicodedata.category(c) == "Mn" for c in folded):
         raise Reject("unsafe_unicode")

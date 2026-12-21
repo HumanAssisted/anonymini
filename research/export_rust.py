@@ -111,7 +111,7 @@ def export():
     for module, names in [
         (
             rules,
-            "POLICY INJECTION DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE CLEAR_TIME WRITTEN_AGE NOT_YET_ADULT "
+            "POLICY FARM_BUILDING INJECTION REQUEST_LITERAL DIRECT_REQUEST DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE CLEAR_TIME WRITTEN_AGE NOT_YET_ADULT "
             "MINOR MINOR_SHORT OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS AFTER_OWNER EN_NAME ES_USE ES_USE_LEAD DURATION_RANGE DURATION_ID HANS_SUBJECT ORIGIN_WORD GROUP "
             "TRADE_AT_WORKPLACE RARE TRADES OCCASIONS PROPER PERSON_VERB SWEDISH_BUSINESS SWEDISH_SUBJECT SV_GENITIVE SV_AREA_NOUN "
             "_LANGUAGE_USE _FOOD_USE FOOD_ACTOR",
@@ -150,7 +150,14 @@ def export():
     # For joined views first find candidate starts with a regular superset.
     # Removing zero-width restrictions can only add candidates. The original
     # pattern still decides each match against the entire input at that start.
-    for key in ("NOT_YET_ADULT", "WRITTEN_AGE", "MINOR", "INJECTION", "REPUTATION"):
+    for key in (
+        "NOT_YET_ADULT",
+        "WRITTEN_AGE",
+        "MINOR",
+        "INJECTION",
+        "REPUTATION",
+        "REQUEST_LITERAL",
+    ):
         exact = regex[key]
         probe = (
             exact.replace(rules.NOT_QUANTITY.replace(r"\ ", " "), "")
@@ -158,6 +165,9 @@ def export():
             .replace(r"(?=[,!.?;]|$)", "")
             .replace(rules.ORIGINAL, "original")
         )
+        if key == "REQUEST_LITERAL":
+            for condition in (rules.REQUEST_END, rules.REQUEST_CONFIDENTIAL, rules.PAPER_LABEL):
+                probe = probe.replace(condition, "")
         if key == "REPUTATION":
             for exception in rules.BUSINESS:
                 probe = probe.replace(exception, "")
