@@ -138,10 +138,16 @@ def reviewed(split, path=None, *, require_all=False):
                         raise Reject("review_alignment")
                     if span not in seeds and protected(value, span.kind):
                         raise Reject("review_meaning")
-                # Never let a review drop a single previously marked character.
+                # Every original mention must retain its own covering span.
+                # Fusing two can erase who did what between the mentions.
+                used = set()
                 for old in annotations(row):
-                    if not any(s.start <= old.start and old.end <= s.end for s in new):
+                    match = next(
+                        (s for s in new if s.start <= old.start and old.end <= s.end), None
+                    )
+                    if match is None or match in used:
                         raise Reject("review_coverage")
+                    used.add(match)
                 row = dict(row, spans=[asdict(s) for s in new])
         # A correction can be renderable on its own yet conflict with the
         # original rule seeds or a later abstention check. Test the real path.
@@ -164,7 +170,8 @@ GUIDE = (
     "object containing id and binding copied from the record, reviewer set to frontier, "
     "decision set to approve, correct or exclude, and spans. For correct supply the complete "
     "ordered list of nonoverlapping spans with start, end and kind. Offsets are zero-based "
-    "Unicode code points with an exclusive end. Preserve all existing coverage. For approve or "
+    "Unicode code points with an exclusive end. Preserve all existing coverage. "
+    "Keep separately marked mentions separate. For approve or "
     "exclude return an empty spans array. Exclude if uncertain. Never include free text."
 )
 

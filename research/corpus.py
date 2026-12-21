@@ -41,7 +41,7 @@ def slot_boundary(language, prefix, value):
     if language == "es" and value.startswith("el "):
         # Authored slots use the lowercase article, never an El in a name.
         before = prefix[:-1].rsplit(" ", 1)[-1] if prefix.endswith(" ") else ""
-        if before in {"a", "de", "A", "De"}:
+        if before.lstrip("¿¡(«“‘\"'") in {"a", "de", "A", "De"}:
             return prefix[:-1] + "l ", value[3:]
     return prefix, value
 

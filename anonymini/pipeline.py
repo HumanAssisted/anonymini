@@ -158,7 +158,7 @@ def refine(text, s):
         prefix = re.match(r"(?:at|to|on|på|till|al|a) +(?=[+\d(])", text[a:b], re.I)
         if prefix:
             a += prefix.end()
-    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT", "DATE"}:
+    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT", "DATE", "ETHNICITY"}:
         while a < b and text[a] in ".,;:!?() \t":
             a += 1
         while a < b and text[b - 1] in ".,;:!?() \t":

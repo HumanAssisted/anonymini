@@ -390,6 +390,17 @@ class ReviewRegressions(unittest.TestCase):
         with self.assertRaisesRegex(Reject, "conflict"):
             combine("twins rent", known, [Span(0, 10, "JOB")])
 
+    def test_an_ethnicity_prediction_does_not_swallow_the_period(self):
+        class Detector:
+            def detect(self, text):
+                return [Span(5, 12, "ETHNICITY")]
+
+        text = "I am Basque. I want an apology, not a payment."
+        self.assertEqual(
+            render(text, detector=Detector()),
+            ["I am [ETHNICITY_1]. I want an apology, not a payment."],
+        )
+
     def test_relative_schedule_and_units_are_preserved(self):
         for words in ("weekend", "next week", "another", "fines de semana", "helgen", "mañana"):
             for kind in ("DATE", "DURATION", "DETAIL"):

@@ -155,6 +155,10 @@ class CorpusTests(unittest.TestCase):
             slot_boundary("es", "Después de ", "el ensayo"), ("Después del ", "ensayo")
         )
         self.assertEqual(slot_boundary("es", "Voy a ", "el puerto"), ("Voy al ", "puerto"))
+        for prefix in ("A ", "De ", "¿A ", "¿De ", "«De ", "¡A "):
+            self.assertEqual(
+                slot_boundary("es", prefix, "el puerto"), (prefix[:-1] + "l ", "puerto")
+            )
         for text, value in (
             ("La foto de ", "El Prado"),
             ("La foto de ", "la casa"),
@@ -163,7 +167,7 @@ class CorpusTests(unittest.TestCase):
             self.assertEqual(slot_boundary("es", text, value), (text, value))
         for row in paragraphs("train"):
             if row["language"] == "es":
-                self.assertNotRegex(row["text"], r"\b(?:a|de) el\b")
+                self.assertNotRegex(row["text"], r"(?i)\b(?:a|de)\s+el\b")
                 if row["text"].startswith("Después del "):
                     self.assertTrue(render(row).startswith("Después del [EVENT_"))
 
@@ -176,10 +180,21 @@ class CorpusTests(unittest.TestCase):
         negative = next(r for r in paragraphs("train") if not r["spans"])
         conflict = [{"start": 13, "end": 24, "kind": "ORG"}]
         self.assertIn("[ORG_1]", render(dict(row, spans=conflict)))
+        distinct = next(r for r in paragraphs("train") if r["id"] == "5a5a768cf023d8ee1f8df638")
+        self.assertEqual(ticket(distinct)["seed"], [])
+        fused = [{"start": 7, "end": 53, "kind": "PERSON"}]
+        punctuation = dict(
+            row,
+            text="I am Basque. I want an apology, not a payment.",
+            spans=[{"start": 5, "end": 11, "kind": "ETHNICITY"}],
+        )
+        wider = [{"start": 5, "end": 12, "kind": "ETHNICITY"}]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.jsonl"
             for record, spans, reason in (
                 (row, conflict, "conflict"),
+                (distinct, fused, "review_coverage"),
+                (punctuation, wider, "policy_mismatch"),
                 (negative, [], "review_schema"),
             ):
                 decision = {

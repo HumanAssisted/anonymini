@@ -34,7 +34,7 @@ class SupplementTests(unittest.TestCase):
         self.assertEqual(len(training), 12906)
         for r in extra:
             if r["language"] == "es":
-                self.assertNotRegex(r["text"], r"\b(?:de|a) el\b")
+                self.assertNotRegex(r["text"], r"(?i)\b(?:de|a)\s+el\b")
                 if r["text"].startswith("El recibo del "):
                     self.assertTrue(ticket(r)["target"].startswith("El recibo del ["))
         turns = comparison_views()
