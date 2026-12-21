@@ -3,10 +3,15 @@
 import itertools
 import math
 import random
+import tempfile
 import unittest
+from collections import Counter
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from anonymini.schema import MAX_TOKENS, Reject, Span
-from evaluation.decoding import WIDTH, Replay, labels
+from evaluation.decoding import WIDTH, Replay, labels, paired
+from evaluation.diagnostics import budget, write_new
 
 
 def row(*values):
@@ -48,7 +53,10 @@ class DecoderTests(unittest.TestCase):
                         z[k] + weight * (k in {2, 4}) for z, k in zip(emissions, path, strict=True)
                     )
 
-                self.assertEqual(tuple(labels(scores, bonus)), max(paths, key=score))
+                expected = min(
+                    paths, key=lambda path, objective=score: (-objective(path), path[::-1])
+                )
+                self.assertEqual(tuple(labels(scores, bonus)), expected)
 
     def test_bounded_finite_scores_and_single_view(self):
         for bad in (
@@ -58,13 +66,75 @@ class DecoderTests(unittest.TestCase):
             [row(math.nan)],
             [row(-math.inf)],
             [row(1e30)],
+            [row(1e20)],
+            [row(-1e30)],
+            [row(math.inf)],
+            [row(True)],
+            [row(None)],
+            [row(10**500)],
+            [None],
+            None,
+            3,
         ):
+            for bonus in (None, 0.0, 0.5):
+                with self.assertRaises(Reject):
+                    labels(bad, bonus)
+        for bonus in (0.75, False, True, "0.5", {}):
             with self.assertRaises(Reject):
-                labels(bad, None)
-        with self.assertRaises(Reject):
-            labels([row(1)], 0.75)
+                labels([row(1)], bonus)
         reader = Replay("Mira", [Span(0, 4, "PERSON")])
         reader.detect("Mira").clear()
         self.assertEqual(reader.detect("Mira"), [Span(0, 4, "PERSON")])
         with self.assertRaises(ValueError):
             reader.detect("Mina")
+
+    def test_ties_prefer_lower_last_state_then_predecessor(self):
+        scores = [
+            row(0, 0, -100, 0, -100),
+            row(-100, -100, 0, -100, 1),
+            row(0, -100, 1, -100, -100),
+        ]
+        self.assertEqual(labels(scores, 0), [3, 4, 0])
+
+    def test_every_category_can_be_continued(self):
+        for start in range(1, WIDTH, 2):
+            scores = [row(0), row(0), row(0)]
+            scores[0][start], scores[1][start + 1], scores[2][start + 1] = 5, 7, 8
+            self.assertEqual(labels(scores, 0), [start, start + 1, start + 1])
+
+    def test_refusal_changes_and_unsafe_new_returns_are_counted(self):
+        change = paired(Counter(exposed=1, lost_wording=1), Counter(abstained=1))
+        self.assertEqual(+change, Counter(new_exposed=1, new_lost_wording=1, dropped_abstained=1))
+        self.assertEqual(
+            paired(Counter(abstained=1), Counter(exact_text=1))["dropped_exact_text"], 1
+        )
+
+    def test_atomic_write_never_follows_symlinks_or_clobbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "file"
+            with self.assertRaises(ValueError):
+                write_new(path, {"bad": math.nan})
+            self.assertEqual(list(path.parent.iterdir()), [])
+            write_new(path, {"ok": 1})
+            with self.assertRaises(FileExistsError):
+                write_new(path, {})
+            link = path.with_name("link")
+            link.symlink_to(path.with_name("missing"))
+            with self.assertRaises(FileExistsError):
+                write_new(link, {})
+            with self.assertRaises(FileExistsError):
+                write_new(path / "child", {})
+            self.assertIn('"ok": 1', path.read_text())
+
+    def test_streamed_budget_disallows_dense_base(self):
+        for system, units in (("darwin", 2**30), ("linux", 2**20)):
+            with (
+                self.subTest(system=system),
+                patch("evaluation.diagnostics.sys.platform", system),
+                patch(
+                    "evaluation.diagnostics.resource.getrusage",
+                    return_value=Mock(ru_maxrss=6 * units),
+                ),
+                self.assertRaisesRegex(SystemExit, "memory limit"),
+            ):
+                budget(Path.cwd(), "e2b")

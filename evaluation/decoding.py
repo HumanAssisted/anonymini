@@ -8,9 +8,12 @@ from pathlib import Path
 
 from anonymini.schema import KINDS, LANGUAGES, MAX_TOKENS, Reject, parse
 from research.corpus import annotations, digest
-from research.infer import model_arguments, model_session, validate_arguments
+from research.infer import model_arguments, validate_arguments
+from research.resources import runtime_limits
 from research.review import VALIDATION_REVIEW, reviewed, ticket
 
+from .diagnostics import development_model, vacant, write_new
+from .hardware import hardware, python_version
 from .score import run, score
 from .validation import assessment
 
@@ -19,16 +22,21 @@ VARIANTS = {"greedy": None, "legal": 0.0, "extend": 0.5}
 
 
 def labels(scores, bonus):
-    """Decode O,B-X,I-X,... in O(words * labels). Break ties by lowest index.
+    """Decode O,B-X,I-X,... in O(words * labels). Break ties from the last token
+    to the first, choosing the lowest state, then its lowest legal parent.
 
     Only B-X or I-X may precede I-X. A local continuation bonus tests for
     descriptions ending too soon. This can also absorb unrelated words.
     """
     if (
-        bonus not in VARIANTS.values()
+        (bonus is not None and type(bonus) not in (int, float))
+        or bonus not in VARIANTS.values()
+        or not isinstance(scores, (list, tuple))
         or not 1 <= len(scores) <= MAX_TOKENS
         or any(
-            len(row) != WIDTH or any(not math.isfinite(x) or abs(x) > 1e20 for x in row)
+            not isinstance(row, (list, tuple))
+            or len(row) != WIDTH
+            or any(type(x) not in (int, float) or not -1e6 <= x <= 1e6 for x in row)
             for row in scores
         )
     ):
@@ -72,7 +80,7 @@ class Replay:
 def metrics(row, view, tags, spans, target):
     actual, expected = set(spans), set(annotations(row))
     text = row["text"]
-    output, _ = run(view, Replay(text, spans))
+    output, reason = run(view, Replay(text, spans))
     draft = score(assessment(row), output)
     return Counter(
         cases=1,
@@ -90,12 +98,21 @@ def metrics(row, view, tags, spans, target):
         exposed=draft["exposed_cases"],
         lost_wording=draft["anchor_error"],
         overedited=draft["overredacted"],
-    )
+    ), reason
 
 
 def f2(stats):
     tp = stats["tp"]
     return round(5 * tp / max(1, 5 * tp + 4 * stats["fn"] + stats["fp"]), 5)
+
+
+def paired(result, baseline):
+    """Count both gains and regressions on the same paragraph."""
+    gains = Counter()
+    for key in ("exposed", "lost_wording", "overedited", "abstained", "exact_text"):
+        gains["new_" + key] = int(result[key] and not baseline[key])
+        gains["dropped_" + key] = int(baseline[key] and not result[key])
+    return gains
 
 
 def evaluate(model, check):
@@ -108,9 +125,9 @@ def evaluate(model, check):
         raise ValueError("incorrect tagger")
     rows = reviewed("validation", VALIDATION_REVIEW, require_all=True)
     totals = {name: {lang: Counter() for lang in (*LANGUAGES, "all")} for name in VARIANTS}
-    for i, row in enumerate(rows):
-        if i % 4 == 0:
-            check()
+    refusals = {name: Counter() for name in VARIANTS}
+    for row in rows:
+        check()
         text = row["text"]
         view = parse(
             {
@@ -122,46 +139,65 @@ def evaluate(model, check):
         with torch.inference_mode():
             scores = model([text])[0].tolist()
         target = ticket(row)["target"]
+        by_variant = {}
         for name, bonus in VARIANTS.items():
             tags = labels(scores, bonus)
-            result = metrics(row, view, tags, decode_labels(text, tags), target)
-            if name == "greedy":
-                baseline = result.copy()
-            result.update(
-                new_exposure=int(result["exposed"] and not baseline["exposed"]),
-                gained_text=int(result["exact_text"] and not baseline["exact_text"]),
-                lost_text=int(baseline["exact_text"] and not result["exact_text"]),
-            )
+            result, reason = metrics(row, view, tags, decode_labels(text, tags), target)
+            if reason is not None:
+                refusals[name][reason] += 1
+            by_variant[name] = result
+        for name, result in by_variant.items():
+            result.update(paired(result, by_variant["greedy"]))
             totals[name]["all"].update(result)
             totals[name][row["language"]].update(result)
     for part in totals.values():
-        part["all"]["macro_f2"] = round(sum(f2(part[lang]) for lang in LANGUAGES) / 3, 5)
+        for group in part.values():
+            group["f2"] = f2(group)
+        part["all"]["macro_f2"] = round(
+            sum(part[lang]["f2"] for lang in LANGUAGES) / len(LANGUAGES), 5
+        )
     check()
-    return {"validation_sha256": digest(rows), "development": totals}
+    return {"validation_sha256": digest(rows), "development": totals, "refusals": refusals}
 
 
 def main():
-    from anonymini.model import checksum
-    from evaluation.report import code_provenance
-
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     validate_arguments(args)
-    if args.output.exists() or args.output.is_symlink():
-        parser.error("choose a new local result")
-    with model_session(args) as (model, check):
+    vacant(args.output)
+
+    with development_model(args) as (model, selection, limits):
+        from anonymini.model import checksum
+        from evaluation.report import code_provenance
+
+        provenance = code_provenance()["sha256"]
         result = {
             "base": model.base,
+            "selection": selection,
             "revision": model.revision,
             "adapter_sha256": args.expected_sha256,
-            "implementation": code_provenance()["sha256"],
+            "implementation": provenance,
+            "size": args.size,
+            "hardware": hardware(),
+            "python": python_version(),
+            "limits": runtime_limits(),
             "decoder_sha256": checksum(Path(__file__)),
-            **evaluate(model, check),
+            "diagnostics_sha256": checksum(Path(__file__).with_name("diagnostics.py")),
+            "variants": VARIANTS,
+            "validation_review_sha256": checksum(VALIDATION_REVIEW),
+            **evaluate(model, limits),
+            "peak_mib": limits(),
         }
-    with args.output.open("x", encoding="utf-8") as stream:
-        print(json.dumps(result, indent=2, sort_keys=True), file=stream)
+        if (
+            provenance != code_provenance()["sha256"]
+            or result["validation_review_sha256"] != checksum(VALIDATION_REVIEW)
+            or result["decoder_sha256"] != checksum(Path(__file__))
+            or result["diagnostics_sha256"] != checksum(Path(__file__).with_name("diagnostics.py"))
+        ):
+            raise ValueError("development inputs changed")
+    write_new(args.output, result)
     print(json.dumps({k: v["all"] for k, v in result["development"].items()}))
 
 

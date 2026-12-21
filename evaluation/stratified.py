@@ -1,0 +1,520 @@
+"""Report a serial multilingual sample. Check batching separately, never for production."""
+
+import argparse
+import json
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from anonymini.rules import screen_view
+from anonymini.schema import Reject, checked
+from research.corpus import digest
+from research.pack import offline, require_digest
+from research.resources import runtime_limits, single_job
+
+from .diagnostics import budget, write_new
+from .field import REASONS, measure, prepare_view
+from .hardware import hardware, python_version
+from .sources import documents, fingerprint
+
+# One document may contain several paragraphs. A bounded block may be retried after
+# memory pressure. Only counters and the digest covering the whole block leave RAM.
+BLOCK = 64
+BATCH = 8
+SHAPES = {
+    "sample": (2170, 2002, 12053, 1303, 2332),
+    "paired": (2170, 2002, 12053, 1303, 2332),
+    "batch": (24679, 23162, 149278, 13726, 26596),
+}
+FACTS = ("documents", "positive", "targets", "screen_passed", "eligible_paragraphs")
+
+
+def sample(docs, design=None):
+    """Take entire upstream groups, stratified by source and language membership."""
+    lengths = Counter((d.source, d.group) for d in docs)
+    languages = defaultdict(set)
+    for doc in docs:
+        languages[doc.source, doc.group].add(doc.language)
+    strata = defaultdict(list)
+    for (source, key), langs in languages.items():
+        strata[source, tuple(sorted(langs))].append(key)
+    selected = set()
+    for (source, languages_present), keys in strata.items():
+        stride = 1 if source == "maskera" else 16 if "en" in languages_present else 4
+        n = (len(keys) + stride - 1) // stride
+        ranked = sorted(keys, key=lambda key, name=source: fingerprint(name + "\0" + key))
+        selected.update((source, k) for k in ranked[:n])
+        if design is not None:
+            design.append(
+                {
+                    "source": source,
+                    "languages": list(languages_present),
+                    "stride": stride,
+                    "groups": len(keys),
+                    "selected_groups": n,
+                    "documents": sum(lengths[source, k] for k in keys),
+                    "selected_documents": sum(lengths[source, k] for k in ranked[:n]),
+                }
+            )
+    return [d for d in docs if (d.source, d.group) in selected]
+
+
+def inputs(part):
+    """Never present rejected views to the neural detector, even for timing."""
+    views = []
+    for doc in part:
+        try:
+            _, view = prepare_view(doc)
+            screen_view(view)
+        except Reject as exc:
+            if str(exc) not in REASONS:
+                raise
+            views.append([])
+        else:
+            views.append([t.text for t in view.turns])
+    return views
+
+
+def decode(model, texts, check):
+    """Return tuples of spans, or the exact individual refusal reason."""
+    import torch
+
+    from anonymini.model import LABELS, decode_labels, words
+
+    if model.training or not 1 <= len(texts) <= BATCH:
+        raise ValueError("invalid inference batch")
+    check()
+    with torch.inference_mode():
+        try:
+            logits = model(texts)
+        except Reject as exc:
+            if str(exc) not in {"size", "alignment"}:
+                raise
+            if len(texts) == 1:
+                return [str(exc)]
+        else:
+            lengths = [len(words(t)) for t in texts]
+            if (
+                logits.ndim != 3
+                or tuple(logits.shape) != (len(texts), max(lengths), len(LABELS))
+                or not torch.isfinite(logits).all()
+            ):
+                raise Reject("model")
+            ids = logits.argmax(-1).tolist()
+            return [
+                tuple(checked(t, decode_labels(t, row[:length])))
+                for t, row, length in zip(texts, ids, lengths, strict=True)
+            ]
+    # Split only a rejected group. Don't let one long view reject another.
+    pivot = len(texts) // 2
+    return decode(model, texts[:pivot], check) + decode(model, texts[pivot:], check)
+
+
+def predict(views, model, check):
+    """Length sort inside a block. Restore by position, never by text equality."""
+    order = sorted(
+        (len(text), i, j) for i, items in enumerate(views) for j, text in enumerate(items)
+    )
+    values = [[None] * len(texts) for texts in views]
+    for start in range(0, len(order), BATCH):
+        group = order[start : start + BATCH]
+        results = decode(model, [views[i][j] for _, i, j in group], check)
+        for (_, i, j), item in zip(group, results, strict=True):
+            values[i][j] = item
+    return values
+
+
+class Trace:
+    """One view per instance. Record actual serial calls, or replay their batched equivalents."""
+
+    def __init__(self, texts, *, model=None, predictions=None, check):
+        if (model is None) == (predictions is None) or (
+            predictions is not None and len(texts) != len(predictions)
+        ):
+            raise ValueError("missing predictions")
+        self.model = model
+        self.predictions = predictions
+        self.texts = texts
+        self.check = check
+        self.actual = []
+
+    def detect(self, text):
+        n = len(self.actual)
+        if (
+            n >= len(self.texts)
+            or text != self.texts[n]
+            or (n and isinstance(self.actual[-1], str))
+        ):
+            raise ValueError("detector order changed")
+        if self.model is not None:
+            self.check()
+            try:
+                value = tuple(checked(text, self.model.detect(text)))
+            except Reject as exc:
+                if str(exc) not in {"size", "alignment"}:
+                    raise
+                value = str(exc)
+        else:
+            value = self.predictions[n]
+        self.actual.append(value)
+        if isinstance(value, str):
+            raise Reject(value)
+        return list(value)
+
+    def finish(self):
+        # Capture.complete in field.measure stops on the first detector error.
+        if len(self.actual) != len(self.texts) and not (
+            self.actual and isinstance(self.actual[-1], str)
+        ):
+            raise ValueError("missing detector calls")
+        return self.actual
+
+
+def measured(doc, trace):
+    from .compare import check_row
+
+    counts, kinds, reason, micros = measure(doc, trace)
+    check_row([doc.source, doc.language, 0, dict(counts), kinds, reason, micros])
+    if counts["screen_passed"]:
+        counts["eligible_paragraphs"] = counts["paragraphs"]
+    return (counts, kinds, reason), trace.finish() if trace else []
+
+
+def block_results(part, model, mode, check):
+    if mode not in SHAPES or mode != "sample" and model is None:
+        raise ValueError("unknown diagnostic mode")
+    views = inputs(part)
+    timing = Counter()
+    outcomes, reasons = defaultdict(Counter), Counter()
+    by_language = defaultdict(Counter)
+    stats = Counter()
+    earlier = []
+    if mode != "batch":
+        start = time.perf_counter_ns()
+        for doc, texts in zip(part, views, strict=True):
+            trace = Trace(texts, model=model, check=check) if model is not None else None
+            earlier.append(measured(doc, trace))
+        timing["serial_us"] = (time.perf_counter_ns() - start) // 1000
+    if mode != "sample":
+        start = time.perf_counter_ns()
+        predictions = predict(views, model, check)
+        for i, doc in enumerate(part):
+            trace = Trace(views[i], predictions=predictions[i], check=check)
+            replay = measured(doc, trace)
+            if mode == "batch":
+                earlier.append(replay)
+            else:
+                before, actual = earlier[i]
+                stats.update(
+                    compared=len(actual),
+                    changed_calls=sum(
+                        a != b for a, b in zip(actual, predictions[i][: len(actual)], strict=True)
+                    ),
+                    changed_traces=int(actual != replay[1]),
+                    changed_metrics=int(before != replay[0]),
+                )
+        timing["batch_us"] = (time.perf_counter_ns() - start) // 1000
+    for doc, ((counts, _, reason), _) in zip(part, earlier, strict=True):
+        groups = ["all", doc.source, doc.language, doc.source + "/" + doc.language]
+        groups.append("screen_passed" if counts["screen_passed"] else "preflight_withheld")
+        groups.append("risk_label" if counts["risk_label"] else "no_risk_label")
+        if counts["screen_passed"] and not counts["risk_label"]:
+            groups.append("unflagged_after_screen")
+        for key in groups:
+            outcomes[key].update(counts)
+        if reason:
+            reasons[reason] += 1
+            by_language[doc.language][reason] += 1
+    if outcomes["all"]["eligible_paragraphs"] != sum(map(len, views)):
+        raise ValueError("screening or paragraph order changed")
+    return {
+        "scores": dict(outcomes),
+        "refusals": reasons,
+        "by_language": dict(by_language),
+        "parity": stats,
+        "timing": timing,
+    }
+
+
+def implementation():
+    from anonymini.model import checksum
+
+    from .experiment import provenance
+
+    root = Path(__file__).parent
+    return digest(
+        [
+            provenance()["sha256"],
+            *(
+                checksum(root / name)
+                for name in (
+                    "stratified.py",
+                    "diagnostics.py",
+                    "compare.py",
+                )
+            ),
+        ]
+    )
+
+
+def summarize(parts, mode, rules):
+    from .compare import rates
+
+    totals, by_language = defaultdict(Counter), defaultdict(Counter)
+    timing, reasons, parity = Counter(), Counter(), Counter()
+    for part in parts:
+        for key, values in part["scores"].items():
+            totals[key].update(values)
+        for lang, values in part["by_language"].items():
+            by_language[lang].update(values)
+        timing.update(part["timing"])
+        reasons.update(part["refusals"])
+        parity.update(part["parity"])
+    overall = totals["all"]
+    if tuple(overall[k] for k in FACTS) != SHAPES[mode] or (
+        overall["returned"] + sum(reasons.values()) != overall["documents"]
+    ):
+        raise ValueError("incomplete diagnostic")
+    if mode == "paired" and parity["compared"] != (
+        overall["detector_calls"]
+        + overall["detector_failed"]
+        + overall["supplementary_calls"]
+        + overall["supplementary_failed"]
+    ):
+        raise ValueError("incomplete parity check")
+    return {
+        "scores": {
+            key: {"counts": counts, "rates": rates(counts, rules=rules)}
+            for key, counts in totals.items()
+        },
+        "refusals": reasons,
+        "refusals_by_language": dict(by_language),
+        "population": "full_selection" if mode == "batch" else "unweighted_sample",
+        "timing_note": "Diagnostic only. Serial precedes batching. Resource checks run at different frequencies.",
+        "peak_mib": max(p["peak_mib"] for p in parts),
+        "parity": parity,
+        "timing": timing,
+    }
+
+
+def verify_gate(reference, signature):
+    """Only try the full batched secondary when all compared serial calls agree."""
+    if not isinstance(reference, dict) or reference.get("mode") != "paired":
+        raise ValueError("run paired first")
+    result = reference.get("result")
+    if (
+        reference.get("signature") != signature
+        or not isinstance(result, dict)
+        or reference.get("digest") != digest(["paired", signature, result])
+    ):
+        raise ValueError("different paired inputs")
+    counts = Counter(result["scores"]["all"]["counts"])
+    parity = result["parity"]
+    if (
+        tuple(counts[k] for k in FACTS) != SHAPES["paired"]
+        or type(parity.get("compared")) is not int
+        or not counts["screen_passed"] <= parity["compared"] <= counts["eligible_paragraphs"]
+        or parity["compared"]
+        != sum(
+            counts[k]
+            for k in (
+                "detector_calls",
+                "detector_failed",
+                "supplementary_calls",
+                "supplementary_failed",
+            )
+        )
+        or any(
+            type(parity.get(k)) is not int or parity[k] != 0
+            for k in ("changed_calls", "changed_traces", "changed_metrics")
+        )
+    ):
+        raise ValueError("serial/batch disagreement")
+
+
+def order_digest(docs):
+    """No individual identifiers, text or per-document hashes in the report."""
+    return digest([[d.source, d.language, d.group, fingerprint(d.text)] for d in docs])
+
+
+def trial(args, model, meta, check, start_revision, docs, audit):
+    import pyarrow
+
+    from .compare import check_header
+    from .experiment import authored_keys, check_overlap, dialogue_keys, provenance, read
+
+    header = {
+        "model": meta,
+        "implementation": provenance(),
+        "python": python_version(),
+        "hardware": hardware(),
+        "pyarrow": pyarrow.__version__,
+        "limits": runtime_limits(),
+    }
+    check_header(header)
+    design = []
+    selected = sample(docs, design)
+    signature = digest([start_revision, header, audit, order_digest(selected)])
+    gate = None
+    if args.mode == "batch":
+        reference = read(args.paired)
+        verify_gate(reference, signature)
+        gate = reference["digest"]
+    else:
+        docs = selected
+    root = args.output
+    header = {
+        "provenance": header,
+        "audit": audit,
+        "sample_design": design,
+        "paired_digest": gate,
+        "signature": signature,
+        "scope": args.mode,
+        "count": len(docs),
+        "data": order_digest(docs),
+        "implementation": start_revision,
+        "adapter": meta.get("adapter_sha256"),
+        "model": meta["size"],
+    }
+    head = root / "run.json"
+    if args.resume:
+        if read(head) != header:
+            raise ValueError("changed inputs")
+    else:
+        if implementation() != start_revision:
+            raise ValueError("diagnostic changed")
+        root.mkdir(mode=0o700, parents=True)
+        write_new(head, header)
+    authored = authored_keys() | dialogue_keys()
+    parts = []
+    started = time.monotonic()
+    for i in range(0, len(docs), BLOCK):
+        check()
+        part = docs[i : i + BLOCK]
+        for d in part:
+            check_overlap(d.text, authored)
+        path = root / f"{i // BLOCK:04d}.json"
+        key = digest([header, i, order_digest(part)])
+        if path.is_symlink():
+            raise ValueError("unexpected symlink")
+        if args.resume and path.exists():
+            block = read(path)
+            if block["digest"] != digest([key, block["result"]]):
+                raise ValueError("corrupted block")
+            result = block["result"]
+        else:
+            result = block_results(part, model, args.mode, check)
+            result["peak_mib"] = check()
+            if implementation() != start_revision:
+                raise ValueError("diagnostic changed")
+            write_new(path, {"digest": digest([key, result]), "result": result})
+        parts.append(result)
+        if not i % (BLOCK * 4):
+            print(
+                json.dumps(
+                    {
+                        "processed": i + len(part),
+                        "elapsed_s": round(time.monotonic() - started),
+                        "peak_mib": check(),
+                    }
+                ),
+                flush=True,
+            )
+    result = summarize(parts, args.mode, model is None)
+    if implementation() != start_revision:
+        raise ValueError("diagnostic changed")
+    check()
+    report = {
+        "run": header,
+        "mode": args.mode,
+        "signature": signature,
+        "result": result,
+        "digest": digest([args.mode, signature, result]),
+    }
+    write_new(root / "complete.json", report)
+    print(json.dumps({k: v for k, v in result.items() if k != "scores"} | result["scores"]["all"]))
+
+
+def validate_trial(args):
+    if (args.mode == "batch") != bool(args.paired):
+        raise ValueError("paired inputs")
+    if args.size == "rules":
+        if (
+            args.mode != "sample"
+            or args.supplement
+            or args.adapter is not None
+            or args.expected_sha256 is not None
+        ):
+            raise ValueError("rules only")
+    else:
+        require_digest(args.expected_sha256)
+        if args.adapter is None or args.size == "e2b" and not args.supplement:
+            raise ValueError("adapter arguments")
+    if args.paired and (args.paired.is_symlink() or not args.paired.is_file()):
+        raise ValueError("missing parity check")
+    complete = args.output / "complete.json"
+    if (
+        args.output.is_symlink()
+        or complete.is_symlink()
+        or complete.exists()
+        or not args.resume
+        and args.output.exists()
+        or args.resume
+        and not (args.output / "run.json").is_file()
+    ):
+        raise ValueError("result directory")
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--adapter", type=Path)
+    parser.add_argument("--expected-sha256")
+    parser.add_argument("--supplement", action="store_true")
+    parser.add_argument("--mode", choices=SHAPES, required=True)
+    parser.add_argument("--paired", type=Path)
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    try:
+        validate_trial(args)
+    except ValueError:
+        parser.error("invalid diagnostic arguments or result directory")
+
+    def check():
+        directory = next(path for path in (args.output, *args.output.parents) if path.is_dir())
+        return budget(directory, args.size)
+
+    with single_job():
+        check()
+        offline()
+        from .compare import check_selection
+        from .experiment import detector, read
+        from .report import pin_replay
+
+        if args.paired:
+            reference = read(args.paired)
+            verify_gate(
+                reference, reference.get("signature") if isinstance(reference, dict) else None
+            )
+        pin_replay()
+        start_revision = implementation()
+        check()
+        audit = {}
+        docs = list(documents(args.data, audit))
+        check_selection(audit)
+        check()
+        model, meta = detector(
+            args.size, args.adapter, args.expected_sha256, check=check, supplement=args.supplement
+        )
+        try:
+            check()
+            trial(args, model, meta, check, start_revision, docs, audit)
+        finally:
+            if args.size == "e2b":
+                model.close()
+
+
+if __name__ == "__main__":
+    main()
