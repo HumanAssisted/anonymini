@@ -21,7 +21,7 @@ from .review import decisions
 EDITION = "fiction-roles-v1"
 DATA = Path(__file__).with_name("role-frames.jsonl")
 LEDGER = Path(__file__).with_name("role-review.jsonl")
-LEDGER_SHA256 = "a9d75db5e9f9e8b4bd3e93311e0ce2740f5fb3284d0991630913724820874afa"
+LEDGER_SHA256 = "2451c81bb3a8e0a0df910f59208b69f216f2aa40e530b0fb02533100a7de062f"
 # Cycle through the value inventory, four distinct values per frame. Keep groups together in SGD.
 SAMPLES = 4
 KINDS = {
@@ -87,10 +87,13 @@ def inventory(path=DATA):
             # A reviewer's label comes from the position in the authored
             # word list. Cross-check it against the independent age lexicon.
             bands = ((18, 29), (30, 49), (50, 69), (70, 99))
+            numbers = set()
             for j, word in enumerate(values):
                 lo, hi = bands[j % SAMPLES]
-                if not lo <= age_value(word, lang) <= hi:
+                n = age_value(word, lang)
+                if not lo <= n <= hi or n in numbers:
                     raise Reject("role_age")
+                numbers.add(n)
         if topic == "surface" and any(not v.isalpha() or v != v.capitalize() for v in values):
             raise Reject("role_case")
         if topic == "amount" and (

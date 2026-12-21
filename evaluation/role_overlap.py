@@ -9,9 +9,18 @@ from . import overlap
 # Bind the exact membership of each earlier split, including the records
 # without an explicit split field (default, supplemental and objects).
 PRIOR = {
-    "train": "afdf84aef6c20d3d917ff415b40b2d061861b7e116df1f31f95c12ef974d8833",
-    "validation": "c71bfb142a379e534a9d415cca543e6a8899911442d818fecb4e80a64235983f",
+    "train": "aaabeb0690bdf254327ff794892eb4578730fdbcf58412707764f92c0ea2f45a",
+    "validation": "946a9611af38746865c6dbde6ccd71fdaf7d05e8537dd0848a6e9e41b53bdae9",
 }
+
+
+def records(rows):
+    """Bind all reviewed fields. Labels derived by the tokenizer are checked in the fit."""
+    return digest(
+        sorted(
+            ({k: v for k, v in row.items() if k != "labels"} for row in rows), key=lambda r: r["id"]
+        )
+    )
 
 
 def key(text):
@@ -62,9 +71,13 @@ def audit(split, train, validation):
                 raise ValueError("invalid prior split")
             ids.add(row["id"])
             texts.add(clean(row["text"]))
-        membership[s] = digest(sorted((r["id"], clean(r["text"])) for r in prior))
+        membership[s] = records(prior)
         if membership[s] != PRIOR[s]:
             raise ValueError("invalid prior split")
+    role_keys = {row["id"] for row in (*a, *b)}
+    if len(role_keys) != len(a) + len(b) or ids.intersection(role_keys):
+        raise ValueError("invalid role split")
+    fingerprints = {k: records(v) for k, v in split.items()}
     privacy.separate(a, b, base=train, original_validation=validation)
     evidence = overlap.evidence(split)
     if any(evidence[k]["four_word_fragments_shared"] for k in split):
@@ -78,7 +91,8 @@ def audit(split, train, validation):
         "prior": len(earlier),
         "reserved_turns": len(reserved),
         "prior_splits_sha256": membership,
-        "inputs_sha256": digest([membership, sorted(reserved)]),
+        "role_splits_sha256": fingerprints,
+        "inputs_sha256": digest([membership, fingerprints, sorted(reserved)]),
         **{
             name: separate(rows, [*earlier, *reserved, *(r["text"] for r in other)])
             for name, rows, other in (("train", a, b), ("validation", b, a))

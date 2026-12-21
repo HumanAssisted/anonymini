@@ -6,6 +6,8 @@ model output, target, reference, or probe enters the training batches.
 
 import hashlib
 import re
+import unicodedata
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from anonymini.schema import clean, strict_json
@@ -62,22 +64,41 @@ def grams(texts, n):
 
 def role_clues(rows, clues):
     """Fold accents in whole probes, including probes without a reference turn."""
-    phrases = {words(plain(c)) for c in clues} - {()}
-    singles = {key[0] for key in phrases if len(key) == 1}
-    phrases = {key for key in phrases if len(key) > 1}
+    singles = defaultdict(set)
+    phrases = set()
+    for clue in clues:
+        tokens = words(plain(clue))
+        if len(tokens) == 1:
+            singles[tokens[0]].add(clean(clue))
+        elif tokens:
+            phrases.add(tokens)
     # Two common words in the reviewed context collide only after
     # stripping accents across languages. Count those literal nouns.
     # No exemption applies to a focus value, multiword clue or exact probe.
-    nouns = {("sv", "ålder"), ("es", "asa")}  # age, handle
+    nouns = {("sv", "ålder"): "alder", ("es", "asa"): "åsa"}  # age, handle
     ordinary = 0
     folded = []
     for row in rows:
-        folded.append(plain(row["text"]))
-        for token in re.findall(r"[^\W_]+", row["text"]):
-            if plain(clean(token)) in singles:
-                if (row.get("language"), token) not in nouns:
-                    raise ValueError("reused contrast clue")
-                ordinary += 1
+        text = row["text"]
+        folded.append(plain(text))
+        # Fold before tokenization. A combining mark in the middle of a
+        # word can otherwise make the scanner compare two partial tokens.
+        hits = Counter(t for t in words(folded[-1]) if t in singles)
+        if not hits:
+            continue
+        focus = row["focus"]
+        value = words(plain(text[focus["start"] : focus["end"]]))
+        if any(t in singles for t in value):
+            raise ValueError("reused contrast clue")
+        allowed = Counter()
+        for token in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text)):
+            expected = nouns.get((row.get("language"), token))
+            key = plain(token)
+            if expected and singles.get(key) == {expected}:
+                allowed[key] += 1
+        if hits != allowed:
+            raise ValueError("reused contrast clue")
+        ordinary += sum(hits.values())
     for n in {len(p) for p in phrases}:
         if grams(folded, n) & phrases:
             raise ValueError("reused contrast clue")
@@ -98,6 +119,8 @@ def screen(rows, reserved, clues, vocabulary):
 
         if reserved or clues:
             separate(roles, [*reserved, *clues])
+        elif len({words(plain(r["text"])) for r in roles}) != len(roles):
+            raise ValueError("reused role context")
         role_evidence["reviewed_ordinary_nouns"] = role_clues(roles, clues)
     vocabulary = {plain(w) for w in vocabulary}
     texts = [r["text"] for r in rows]

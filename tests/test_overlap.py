@@ -68,6 +68,29 @@ class Overlap(unittest.TestCase):
             with self.assertRaises(ValueError):
                 screen([bad], [], [clue], [])
 
+    def test_decomposed_clues_and_duplicate_rows(self):
+        row = {
+            "topic": "age",
+            "role": "AGE",
+            "language": "es",
+            "text": "Veintidós e\u0301xito total.",
+            "focus": {"start": 0, "end": 9},
+        }
+        for text in (
+            row["text"],
+            "Veintidós éxi\u0301to total.",
+            "Veintidós e\u0301xi\u0338to total.",
+        ):
+            with self.assertRaisesRegex(ValueError, "contrast clue"):
+                screen([dict(row, text=text)], [], ["exito"], [])
+        with self.assertRaisesRegex(ValueError, "role context"):
+            screen([row, row], [], [], [])
+        handle = dict(row, text="Otra cosa con asa.", focus={"start": 0, "end": 4})
+        self.assertEqual(overlap.role_clues([handle], ["Åsa"]), 1)
+        for clues in (["Åsa", "asa"], ["ása"], ["asa"], ["ÁSA"]):
+            with self.assertRaisesRegex(ValueError, "contrast clue"):
+                overlap.role_clues([handle], clues)
+
     def test_generic_four_word_match_is_counted(self):
         row = {"topic": "item", "text": "The suitcase with a striped handle."}
         evidence = screen([row], ["The suitcase with a broken latch."], ["red wheel"], set())

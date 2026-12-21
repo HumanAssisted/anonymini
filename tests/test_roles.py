@@ -69,6 +69,15 @@ class TestRoles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid prior split"):
             role_overlap.audit(self.split, a[:-1] + a[:1], b)
         self.assertEqual(info["prior"], 16425)
+        for key, count in (("train", 88), ("validation", 16)):
+            self.assertEqual(info["public"][key]["reviewed_ordinary_nouns"], count)
+            self.assertEqual(info["role_splits_sha256"][key], role_overlap.records(self.split[key]))
+        altered = dict(a[0], family="wrong family", spans=[])
+        with self.assertRaisesRegex(ValueError, "invalid prior split"):
+            role_overlap.audit(self.split, [altered, *a[1:]], b)
+        validation = self.split["validation"]
+        changed = [dict(validation[0], topic="wrong"), *validation[1:]]
+        self.assertNotEqual(info["role_splits_sha256"]["validation"], role_overlap.records(changed))
         for k, n in roles.SPLITS.items():
             self.assertEqual(info[k]["paragraphs"], n)
             self.assertEqual(info["public"][k]["four_word_fragments_shared"], 0)
@@ -117,26 +126,32 @@ class TestRoles(unittest.TestCase):
         for lang, value in (("en", "twenty-one"), ("es", "veintiuno"), ("sv", "tjugoett")):
             self.assertEqual(roles.age_value(value, lang), 21)
 
-    def test_possessives_alone_are_not_lookup_labels(self):
-        from research.privacy import plain
-
-        for language, terms in (
-            ("en", {"i", "me", "my", "mine"}),
-            ("es", {"mi", "mis", "me", "yo", "conmigo"}),
-            ("sv", {"min", "mina", "mitt", "mig", "jag"}),
-        ):
-            for topic in ("surface", "parcel"):
-                for role in ("ID", "KEEP"):
-                    choices = [
-                        r["text"]
-                        for r in self.split["train"]
-                        if (r["language"], r["topic"], r["role"]) == (language, topic, role)
-                    ]
-                    uses = sum(
-                        bool(terms.intersection(overlap.words(plain(text)))) for text in choices
+    def test_possessive_cues_are_balanced_for_every_topic_and_split(self):
+        pronouns = {
+            "en": ({"my", "mine"}, {"his", "her", "hers"}),
+            "sv": ({"min", "mina", "mitt"}, {"hans", "hennes", "sin", "sitt", "sina"}),
+            "es": ({"mi", "mis"}, {"su", "sus"}),
+        }
+        for (language, topic, split), entry in roles.inventory().items():
+            for terms in pronouns[language]:
+                rates = []
+                for patterns in zip(*entry["frames"], strict=True):
+                    rates.append(
+                        sum(bool(terms.intersection(overlap.words(text))) for text in patterns)
                     )
-                    self.assertGreaterEqual(uses * 6, len(choices))
-                    self.assertGreaterEqual((len(choices) - uses) * 6, len(choices))
+                with self.subTest(language=language, topic=topic, split=split, terms=terms):
+                    self.assertGreater(min(rates), 0)
+                    self.assertLess(max(rates), len(entry["frames"]))
+                    self.assertEqual(len(set(rates)), 1)
+
+    def test_hyphenated_age_and_space_variant_count_as_the_same_number(self):
+        entry = deepcopy(roles.inventory()["en", "age", "train"])
+        entry["values"][4] = entry["values"][0].replace("-", " ")
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "roles.jsonl"
+            file.write_text(json.dumps(entry), encoding="utf-8")
+            with self.assertRaisesRegex(Reject, "role_age"):
+                roles.inventory(file)
 
     def test_canonical_multiword_leaks(self):
         r = {"text": "Someone wrote tréinta y dos.", "focus": {"start": 14, "end": 27}}
