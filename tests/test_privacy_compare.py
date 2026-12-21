@@ -41,6 +41,8 @@ class ComparisonTests(unittest.TestCase):
         out = report.contrasts(row, False, 2)
         self.assertNotIn("secret", out)
         self.assertEqual(out["exposed"], 1)
+        with self.assertRaises(ValueError):
+            report.contrasts(dict(row, raw_refused=2, raw_scored=2), False, 2)
         for k, bad in (
             ("raw_scored", 3),
             ("raw_fn", 0),
@@ -69,7 +71,8 @@ class ComparisonTests(unittest.TestCase):
 
         pin = "a" * 64
         selection = {"seed": 1729, "epoch": 3}
-        parent = {"adapter_sha256": pin, "selection": selection}
+        base = {"base": "name", "base_revision": "revision"}
+        parent = {**base, "adapter_sha256": pin, "selection": selection}
         design = {"arm": "pairs_reason", "updates": 1440}
         plan = {
             "size": "mbert",
@@ -87,6 +90,8 @@ class ComparisonTests(unittest.TestCase):
         }
         binding = digest(plan)
         fit = {
+            **base,
+            "loss_objective": "bio_plus_weighted_reason",
             "binding": binding,
             "plan": plan,
             "validation": {"exact": 18},
@@ -98,6 +103,7 @@ class ComparisonTests(unittest.TestCase):
             for k, v in plan.items()
             if k in ("hardware", "limits", "runtime", "python", "size")
         }
+        r.update(base)
         r.update({k: fit[k] for k in ("validation", "dialogue_validation", "adapter_sha256")})
         r["selection"] = dict(selection, parent=pin, arm="pairs_reason", plan_sha256=binding)
         with (
@@ -110,6 +116,8 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(designs, {"pairs_reason": design})
             for changed in (
                 dict(fit, validation={"exact": 19}),
+                dict(fit, loss_objective="bio"),
+                dict(fit, base_revision="different"),
                 dict(fit, dialogue_validation={}),
                 dict(fit, adapter_sha256="c" * 64),
             ):
@@ -141,7 +149,13 @@ class ComparisonTests(unittest.TestCase):
             "implementation": "stable",
             "decoder": None,
             "adapter_sha256": None,
-            "limits": {"device": "cpu", "threads": dict.fromkeys(THREADS, "1")},
+            "limits": {
+                "device": "cpu",
+                "threads": dict.fromkeys(THREADS, "1"),
+                "monitor_swap": True,
+                "nice": 19,
+                "reserve_override_gib": None,
+            },
         }
         parent = dict(
             rules,
@@ -189,6 +203,8 @@ class ComparisonTests(unittest.TestCase):
                 "plan": plan,
                 "binding": digest(plan),
                 "loss_objective": obj,
+                "base": r["base"],
+                "base_revision": r["base_revision"],
                 "adapter_sha256": r["adapter_sha256"],
                 "validation": r["validation"],
                 "dialogue_validation": r["dialogue_validation"],
@@ -223,6 +239,8 @@ class ComparisonTests(unittest.TestCase):
                     (dict(r, suite="all"), fit),
                     (dict(r, input_audit_sha256="0" * 64), fit),
                     (r, dict(fit, loss_objective="other")),
+                    (r, dict(fit, base="spliced")),
+                    (r, dict(fit, base_revision="spliced")),
                 ):
                     with self.assertRaises(ValueError):
                         report.verified_fit(row, parent, changed, {}, lambda: None)
@@ -249,6 +267,9 @@ class ComparisonTests(unittest.TestCase):
             "raw_tp": 4,
             "group_raw_exact": 2,
         }
+        refused_raw = dict(row, raw_refused=1, raw_scored=5, raw_exact=5, group_raw_exact=1)
+        with self.assertRaises(ValueError):
+            report.role_counts(refused_raw, False, n=6, keep=2, width=3)
         for group_exact in (0, 1):
             v = report.role_counts(dict(row, group_exact=group_exact), False, n=6, keep=2, width=3)
             self.assertEqual(v["group_exact"], group_exact)
@@ -325,6 +346,21 @@ class ComparisonTests(unittest.TestCase):
             },
         }
         summary = report.role_results(score, True)
+        for field, value in (
+            ("raw_refused", 0),
+            ("raw_flagged_MONEY", 0),
+            ("languages", None),
+            ("languages", {**score["quantities"]["languages"], "x": {}}),
+        ):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report.role_results(
+                    dict(score, quantities=dict(score["quantities"], **{field: value})), True
+                )
+        for section in ("en/age", "all", "role/ID"):
+            bad = deepcopy(score)
+            del bad["roles"][section]
+            with self.assertRaises(ValueError):
+                report.role_results(bad, True)
         self.assertEqual(summary["roles"]["all"]["refused"], 432)
         self.assertEqual(summary["quantities"]["es"]["refused_age"], 1)
         model = deepcopy(score)
@@ -343,6 +379,25 @@ class ComparisonTests(unittest.TestCase):
                 refused_residual=0,
             )
         model_summary = report.role_results(model, False)["quantities"]
+        with self.assertRaises(ValueError):
+            report.role_results(dict(model, quantities=dict(q, raw_flagged_UNKNOWN=0)), False)
+        impossible = deepcopy(model)
+        data = impossible["quantities"]
+        for item in (data, *data["languages"].values()):
+            n = item["cases"]
+            item.update(
+                refused=0,
+                refused_age=0,
+                unchanged=n,
+                overedited=0,
+                returned=n,
+                raw_refused=n,
+                raw_any_flagged=0,
+                raw_number_flagged=0,
+                raw_flagged_MONEY=0,
+            )
+        with self.assertRaises(ValueError):
+            report.role_results(impossible, False)
         self.assertEqual(model_summary["all"]["raw_flagged_MONEY"], 36)
         self.assertEqual(model_summary["all"]["overedited"], 35)
         self.assertEqual(model_summary["es"]["refused_age"], 1)
@@ -395,7 +450,13 @@ class ComparisonTests(unittest.TestCase):
             "edition": privacy.lineage(),
             "decoder": None,
             "adapter_sha256": None,
-            "limits": {"device": "cpu", "threads": dict.fromkeys(THREADS, "1")},
+            "limits": {
+                "device": "cpu",
+                "threads": dict.fromkeys(THREADS, "1"),
+                "monitor_swap": True,
+                "nice": 19,
+                "reserve_override_gib": None,
+            },
         }
         with (
             patch.object(report.challengers, "code", return_value="stable"),
@@ -406,4 +467,15 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(results.call_count, 1)
             with self.assertRaises(ValueError):
                 report.compare([rules, rules], [], lambda: None)
+            self.assertEqual(results.call_count, 3)
+            for change in (
+                {"nice": True},
+                {"nice": 19, "monitor_swap": False},
+                {"reserve_override_gib": -1},
+                {"extra": 1},
+            ):
+                with self.assertRaises(ValueError):
+                    report.compare(
+                        [dict(rules, limits=dict(rules["limits"], **change))], [], lambda: None
+                    )
             self.assertEqual(results.call_count, 3)

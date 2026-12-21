@@ -55,6 +55,7 @@ def pin(value):
 
 
 def select(row, fields):
+    require(isinstance(row, dict))
     counts = {k: row.get(k, 0) for k in fields.split()}
     require(all(type(n) is int and 0 <= n <= 240 * 4096 for n in counts.values()))
     return counts
@@ -90,6 +91,7 @@ def contrasts(raw, rules, n):
     if not rules:
         require(
             p["raw_scored"] + p["raw_refused"] == 2 * n
+            and p["raw_refused"] <= p["refused"]
             and p["raw_tp"] + p["raw_fn"] == p["marks"]
             and max(0, p["raw_exact"] - n) <= p["both_raw_exact"] <= p["raw_exact"] // 2
             and p["raw_exact"] <= p["raw_scored"]
@@ -190,6 +192,8 @@ def role_counts(row, rules, *, n, keep, width=None):
         require(
             v["raw_tp"] + v["raw_fn"] == v["marks"]
             and v["raw_scored"] + v["raw_refused"] == n
+            and v["raw_refused"] <= v["refused"]
+            and v["raw_tp"] <= v["raw_scored"]
             and v["raw_exact"] <= v["raw_scored"]
         )
     if width:
@@ -209,8 +213,13 @@ def role_counts(row, rules, *, n, keep, width=None):
 
 def role_results(r, rules):
     """Check all intersections before releasing counts, never examples."""
-    require(r["role_edition"] == roles.lineage())
-    raw = r["roles"]
+    require(isinstance(r, dict) and r.get("role_edition") == roles.lineage())
+    raw = r.get("roles")
+    labels = {"PERSON": 48, "ID": 144, "AGE": 48, "MONEY": 48, "KEEP": 144}
+    expected = set(GROUPS) | set(roles.KINDS)
+    expected.update(f"{lang}/{topic}" for lang in LANGUAGES for topic in roles.KINDS)
+    expected.update("role/" + name for name in labels)
+    require(isinstance(raw, dict) and set(raw) == expected)
     totals = {}
     # 16 groups of each topic per language. A price vs. key has no control.
     for language in (*LANGUAGES, "all"):
@@ -231,7 +240,7 @@ def role_results(r, rules):
         same_totals(totals[language], parts.values())
         totals.update(parts)
     by_role = {}
-    for role, n in (("PERSON", 48), ("ID", 144), ("AGE", 48), ("MONEY", 48), ("KEEP", 144)):
+    for role, n in labels.items():
         by_role[role] = role_counts(
             raw["role/" + role], rules, n=n, keep=n if role == "KEEP" else 0
         )
@@ -244,9 +253,19 @@ def role_results(r, rules):
     if not rules:
         fields += " raw_any_flagged raw_number_flagged raw_refused " + " ".join(flags)
     controls = {}
+    data = r.get("quantities")
+    require(
+        isinstance(data, dict)
+        and isinstance(data.get("languages"), dict)
+        and set(data["languages"]) == set(LANGUAGES)
+    )
+    allowed = set(fields.split())
     for lang in GROUPS:
-        data = r["quantities"]
         sub = data if lang == "all" else data["languages"][lang]
+        # Counters omit zeros. Reject unexpected labels and parent-only
+        # keys in a language or model-only metrics on the rules baseline.
+        keys = allowed | {"languages"} if lang == "all" else allowed
+        require(isinstance(sub, dict) and sub.keys() <= keys)
         item = controls[lang] = select(sub, fields)
         n = 36 if lang == "all" else 12
         require(
@@ -258,7 +277,8 @@ def role_results(r, rules):
             require(item["overedited"] == 0)
         else:
             require(
-                item["overedited"]
+                item["raw_refused"] <= item["refused"]
+                and item["overedited"]
                 <= item["raw_number_flagged"]
                 <= item["raw_any_flagged"]
                 <= n - item["raw_refused"]
@@ -289,7 +309,12 @@ def verified_fit(r, parent, fit, designs, check):
     expected_arms = role_training.ARMS if r.get("suite") == "roles" else reasons.ARMS
     require(arm in expected_arms and size in CONTINUATIONS)
     require(
-        choice["parent"] == parent["adapter_sha256"]
+        isinstance(fit, dict)
+        and all(
+            isinstance(fit.get(k), str) and fit[k] == r.get(k) == parent.get(k)
+            for k in ("base", "base_revision")
+        )
+        and choice["parent"] == parent["adapter_sha256"]
         and choice["plan_sha256"] == fit["binding"] == digest(fit["plan"])
         and r["adapter_sha256"] == fit["adapter_sha256"]
         and r["validation"] == fit["validation"]
@@ -306,12 +331,14 @@ def verified_fit(r, parent, fit, designs, check):
             "roles_row": "bio_row",
             "roles_context": "bio_token_plus_context",
         }[arm]
-        require(fit["loss_objective"] == objective)
         require(
             digest(designs[arm]["overlap"])
             == r["input_audit_sha256"]
             == parent["input_audit_sha256"]
         )
+    else:
+        objective = "bio_plus_weighted_reason" if arm.endswith("_reason") else "bio"
+    require(fit.get("loss_objective") == objective)
     plan = adaptation.recipe(args, selection, designs[arm])
     # Fit and comparison may happen on different machines. The fit and
     # reloaded score must agree. Do not export environment data.
@@ -341,7 +368,7 @@ def selection_id(choice):
 
 
 def compare(parents, fits, check, *, suite="all"):
-    from research.resources import THREADS
+    from research.pack import clean_limits
 
     require(suite in {"all", "roles"})
     runs = {}
@@ -359,9 +386,7 @@ def compare(parents, fits, check, *, suite="all"):
             r["edition"] == privacy.lineage()
             and r["decoder"] == (None if rules else CONTEXT_CONFIG)
         )
-        require(
-            r["limits"]["device"] == "cpu" and r["limits"]["threads"] == dict.fromkeys(THREADS, "1")
-        )
+        clean_limits(r.get("limits"))
         if rules not in digest_by_kind:
             digest_by_kind[rules] = challengers.code(rules)
         require(r["implementation"] == digest_by_kind[rules])

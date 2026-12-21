@@ -52,6 +52,26 @@ class DistributionTests(unittest.TestCase):
         self.assertIn(review["target"], note.replace("`", ""))
         self.assertIn("I need the deposit back.", review["target"])
 
+    def test_failed_overlap_check_discards_partial_draft(self):
+        from unittest.mock import patch
+
+        from evaluation import role_overlap
+
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base)
+            other = root / "keep"
+            other.write_text("unrelated", encoding="utf-8")
+            target = root / "draft"
+            with patch.object(
+                role_overlap, "complete", side_effect=ValueError("overlap")
+            ) as screen:
+                with self.assertRaisesRegex(ValueError, "overlap"):
+                    stage(target)
+            screen.assert_called_once()
+            self.assertFalse(target.exists())
+            self.assertEqual(list(root.iterdir()), [other])
+            self.assertEqual(other.read_text(encoding="utf-8"), "unrelated")
+
     def test_no_holdout_or_extra_content_is_staged(self):
         with tempfile.TemporaryDirectory() as base:
             target = Path(base) / "bundle"

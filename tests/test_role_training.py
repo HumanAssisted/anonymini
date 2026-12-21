@@ -180,6 +180,51 @@ class RoleTraining(unittest.TestCase):
         with self.assertRaises(ValueError):
             role_training.tag(bad)
 
+    def test_recipe_binds_real_role_data_and_code_and_full_schedule(self):
+        from unittest.mock import patch
+
+        from evaluation import role_overlap
+        from research import adaptation
+
+        base = "a" * 64
+        selection = {"epoch": 2}
+        arm = "roles_context"
+        args = Namespace(expected_sha256=base, size="mbert", arm=arm)
+        schedule = {
+            "arm": arm,
+            "edition": roles.lineage(),
+            "objective": role_training.objective(arm),
+            "overlap": {"prior_splits_sha256": role_overlap.PRIOR},
+        }
+        plan = adaptation.recipe(args, selection, schedule)
+        self.assertEqual(plan["scope"], "development-roles-v1")
+        self.assertEqual(plan["parent_sha256"], base)
+        self.assertEqual(plan["selection"], selection)
+        self.assertEqual(plan["schedule"], schedule)
+        self.assertEqual(plan["context_edition"], privacy.lineage())
+        self.assertEqual(digest(adaptation.recipe(args, selection, schedule)), digest(plan))
+        # Substitute the contents of a different input at each path.
+        # Keep real file hashing and recipe construction.
+        from anonymini import model
+
+        checksum = model.checksum
+        for source in (
+            roles.LEDGER,
+            roles.DATA,
+            Path(role_overlap.__file__),
+            Path(role_training.__file__),
+        ):
+            with patch.object(
+                model,
+                "checksum",
+                side_effect=lambda p, source=source: checksum(edge.DATA if p == source else p),
+            ):
+                changed = adaptation.recipe(args, selection, schedule)
+            self.assertNotEqual(changed["implementation_sha256"], plan["implementation_sha256"])
+        self.assertNotEqual(
+            digest(adaptation.recipe(args, selection, dict(schedule, overlap={}))), digest(plan)
+        )
+
     def test_role_arms_resume_bit_for_bit_and_record_each_objective(self):
         import torch
         from torch import nn
@@ -251,7 +296,21 @@ class RoleTraining(unittest.TestCase):
                 "schedule": settings,
             }
             args = Namespace(on_pressure=None, resume_from=None, resume_sha256=None)
-            original, weights = run(lambda: None)
+            import json
+            from contextlib import redirect_stdout
+            from io import StringIO
+
+            out = StringIO()
+            with redirect_stdout(out):
+                original, weights = run(lambda: None)
+            event = json.loads(out.getvalue())
+            self.assertEqual((event["batches"], event["of"]), (10, 10))
+            self.assertIn("bio_loss", event)
+            self.assertNotIn("weighted_reason_loss", event)
+            if arm == "roles_context":
+                self.assertGreater(event["weighted_context_loss"], 0.0)
+            else:
+                self.assertEqual(event["weighted_context_loss"], 0.0)
             self.assertEqual(original["loss_objective"], objective)
             self.assertTrue(original["evaluated"])
             outcomes[arm] = (original["mean_batch_loss"], weights)
