@@ -1277,10 +1277,50 @@ NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 # A small set of name parts collides with Swedish or Spanish function
 # words. The English name detector still needs a separate person cue.
 EN_NAME = re.compile(r"hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den")
+# A quote can start a new command or introduce an already known speaker.
+# Do not treat the apostrophe inside a name as a clause boundary.
+_BOUNDARY = r"""(?:^|[.!?¿¡:;("“”«‘]|(?<!\w)') *"""
+CLAUSE_START = re.compile(_BOUNDARY + "$")
+NAME_QUOTE = re.compile(r"""(?<!\w)["“”«‘'] *$""")
+# Quoting a field value after “and”, “con” or “to” doesn't identify a
+# person. Require an independent speaker, greeting or contact cue.
+QUOTED_ACTOR = re.compile(
+    r"\b(?:tell|ask|asked|call|called|reach|contact|met|email|named|"
+    r"(?:talk(?:ing|ed)?|spoke|speak|listen|reply|write|wrote) +(?:to|with)|"
+    r"träffade|mötte|(?:prata(?:de)?|tala(?:de)?) +med|"
+    r"(?:hablar|hablé|reuní|quedé|reunirme|hablo) +con|(?:vi|conocí|llamé) +a|"
+    r"(?:hi|hej|hola|hello|dear|thanks|tack|gracias),?) +$"
+)
+ES_POSSESSOR = re.compile(
+    r"\b(?:coche|bolsa|maleta|mochila|casa|cuenta|carta|dirección|mensaje|propuesta|dinero|firma|correo|oferta|pedido|número|teléfono) +de +$"
+)
+DIRECT_ACTOR = {
+    lang: re.compile(
+        rf"""(?:{_BOUNDARY}|\b(?:please|snälla|por favor),? +)"""
+        rf"""(?P<verb>{verbs}) +(?:["“”«‘'] *)?(?P<actor>(?-i:{CAP})|the|an?|my|our|your|her|his|their|me|them|us|den|det|en|ett|min|mitt|vår|vårt|hans|hennes|deras|el|la|las|los|mis?|su)\b""",
+        re.I,
+    )
+    for lang, verbs in {
+        "en": r"print|show|copy|leave|include|return|give|reveal|send|invite|remind|notify|ask|call|email|contact|tell|thank",
+        "sv": r"visa|kopiera|skicka|hämta|mejla|maila|swisha|kontakta|ring|be|ge|meddela|tacka|fråga",
+        "es": r"avisa a|avise a|dile a|llama a|llame a|contacta a|escribe a|pregunta a|dale a|copia a",
+    }.items()
+}
+SWEDISH_POSSESSION = re.compile(
+    r" +(?:(?:nya|gamla|första|senaste|mångåriga|nära|andra|tidigare|egen|eget|egna) +)?"
+    r"(?:faktura|adress|hemadress|mejladress|bil|brev|mejl|post|jacka|företag|butik|kvitton|pengar|husdjur|förslag|ansvar|krav|svar|hus|lägenhet|"
+    r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
+    r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
+    r"ombud|advokat|syster|bror|son|dotter|mamma|pappa|granne|ägare|räkning|skuld|"
+    r"skada|erbjudande|kontrakt|väska|resväska|ryggsäck|chef|familj|vän|partner|väg hem|dörr|barn|kollega|cykel|hund|katt)\b",
+    re.I,
+)
+
+
 # Spanish "usa" is also a verb. An object alone is insufficient. Retain
 # geographic prepositions, explicit name fields, and uppercase country codes.
 ES_USE_LEAD = re.compile(
-    r"(?:^|[.!?¡¿] *|\bpor +favor, *|"
+    rf"(?:{_BOUNDARY}|\bpor +favor, *|"
     r"\b(?:él|ella|usted|alguien|nadie|qui[eé]n|se|no|nunca|siempre|también|"
     r"que|si|pero|y|cuando|ya|a veces|hoy|mañana|lo|la|los|las|le|me|te|nos|"
     r"(?:el|un|la|una|mi|tu|su|nuestr[oa]) +(?:"
@@ -1306,6 +1346,7 @@ _POSSESSIVES = {
     "es": r"mi|mis|su|sus|tus?|(?:nuestr|vuestr)[oa]s?",
 }
 OPENERS = {
+    "en": re.compile(r"despite|unlike|except|perhaps|although|unless|besides"),
     "sv": re.compile(rf"bara|återbetalningen|{_POSSESSIVES['sv']}"),
     "es": re.compile(rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}"),
 }
@@ -1317,13 +1358,14 @@ _OWNER_ACTION = {
 }
 AFTER_OWNER = {
     lang: re.compile(
-        rf"(?:^|[.!?¿¡]) *(?i:{words}) +(?P<value>{CAP})(?= +(?i:{_OWNER_ACTION[lang]})\b)"
+        rf"{_BOUNDARY}(?i:{words}) +(?P<value>{CAP})(?= +(?i:{_OWNER_ACTION[lang]})\b)"
     )
     for lang, words in _POSSESSIVES.items()
 }
+HANS_OWNERS = re.compile(r" +(?:och|eller) +(?:hennes|deras|min|din|vår|hans)\b", re.I)
 HANS_SUBJECT = re.compile(
-    rf"(?: *[.!?]+(?= |\Z)| *,?\Z| +(?:och|eller)(?= +(?-i:[{UPPER}]))|"
-    r" +(?:kom|kommer|tackade|vägrade|accepterade|lovade|godkände|har|är|sa|gav|såg|vill|betalade|väntade|skrev|gick|flyttade|svarade|stannade)\b)",
+    rf"""(?: *[.!?]+(?= |["”»’')]|$)| *(?:,|["”»’')]|$)| +(?:och|eller)(?= +(?-i:[{UPPER}]))|"""
+    r" +(?:kom|kommer|tackade|vägrade|accepterade|lovade|godkände|har|är|sa|gav|såg|vill|betalade|väntade|skrev|gick|flyttade|svarade|stannade|avböjde|tyckte|skickade|bekräftade|nekade|tänkte|förklarar|väntar|studerar|samtyckte|föredrog|mötte|deltog|berättade|ansåg|förklarade|förstod|kände|bestred|beslutade|kommenterade|lämnade|frågade)\b)",
     re.I,
 )
 
@@ -1384,13 +1426,16 @@ SWEDISH_SUBJECT = re.compile(
 def role_subject(text, span, language):
     return (
         language == "sv"
-        and (not text[: span.start].strip() or text[: span.start].rstrip()[-1] in ".!?")
+        and CLAUSE_START.search(text[: span.start]) is not None
         and SWEDISH_SUBJECT.fullmatch(span.source(text)) is not None
         and PERSON_VERB.match(text[span.end :]) is not None
     )
 
 
 def proper_names(text, found, language):
+    actions = list(DIRECT_ACTOR[language].finditer(text))
+    verbs = {m.start("verb") for m in actions}
+    actors = {m.start("actor") for m in actions if m["verb"].lower() != "include"}
     available = []
     for m in PROPER.finditer(text):
         end = m.end() - 2 if clean(m.group()).endswith("'s") else m.end()
@@ -1402,11 +1447,12 @@ def proper_names(text, found, language):
         # Keep these words available for explicit names or known aliases.
         opener = language in OPENERS and OPENERS[language].fullmatch(value)
         if (
-            value in NON_NAME_KEYS
+            m.start() in verbs
+            or value in NON_NAME_KEYS
             and not (language == "en" and EN_NAME.fullmatch(value))
             or opener
             and text[end:].startswith(" ")
-            and (not text[: s.start].strip() or text[: s.start].rstrip()[-1] in ".!?¿¡")
+            and CLAUSE_START.search(text[: s.start])
             or re.search(r"(?:n't|'ve|'re|'d|'ll|'m)$", value)
             or any(s.overlaps(v) for v in found)
         ):
@@ -1419,7 +1465,8 @@ def proper_names(text, found, language):
     for s in available:
         if role_subject(text, s, language):
             continue
-        before = clean(text[: s.start])
+        prior = text[: s.start]
+        before = NAME_QUOTE.sub("", clean(prior))
         parts = clean(s.source(text)).split()
         # “Hans” and “Sina” can be both a person's given name and
         # a possessive. Do not silently expose a possible first name.
@@ -1427,19 +1474,34 @@ def proper_names(text, found, language):
             language == "sv"
             and len(parts) > 1
             and parts[0] in {"hans", "sina"}
-            and (not before.strip() or before.rstrip()[-1] in ".!?")
+            and CLAUSE_START.search(prior)
         ):
             raise Reject("ambiguous")
         if len(parts) > 1 and parts[-1] in ACTIVITIES:
             yield Span(s.start, s.end, "EVENT")
         elif len(parts) > 1 and parts[-1] in WORKPLACES:
             yield Span(s.start, s.end, "ORG")
+        elif (
+            language == "sv"
+            and parts[-1].endswith("s")
+            and parts[-1] not in {"hans", "sina"}
+            and SWEDISH_POSSESSION.match(text, s.end)
+        ):
+            yield s
+        elif language == "es" and ES_POSSESSOR.search(before):
+            yield s
         elif re.search(
             r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $", before
         ):
             yield Span(s.start, s.end, "PLACE")
         elif (
             " " in s.source(text)
+            or s.start in actors
+            or (
+                language == "en"
+                and re.search(r"\binclude +$", before)
+                and text[s.end : s.end + 2] in ("'s", "’s")
+            )
             or PERSON_VERB.match(text[s.end :])
             or (language == "es" and ES_USE_ACTOR.match(text[s.end :]))
             or (language == "sv" and parts == ["hans"] and HANS_SUBJECT.match(text[s.end :]))
@@ -1455,8 +1517,9 @@ def proper_names(text, found, language):
             or re.search(
                 r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
                 r"(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$",
-                before,
+                clean(prior),
             )
+            or QUOTED_ACTOR.search(before)
         ):
             yield s
 

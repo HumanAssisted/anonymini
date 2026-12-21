@@ -61,7 +61,7 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
         for part in rx!(r"\S+\s+").all(&text[a..b])? {
             let token = part.as_str().trim().trim_end_matches('.');
-            if prefix_name(p, token, lang)?
+            if (s.kind == "PERSON" && prefix_name(p, token, lang)?)
                 || (matches!(s.kind, "PLACE" | "ORG")
                     && matches!(token, "El" | "La" | "Las" | "Los" | "De" | "Del" | "Den")
                     && text[s.start + part.end()..b].starts_with(char::is_uppercase))
@@ -150,9 +150,7 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
         && (&text[a..b] == "Hans" || text[a..b].starts_with("Hans "))
     {
         let before = text[..a].trim_end();
-        if (before.is_empty() || before.ends_with(['.', '!', '?']))
-            && !hans_actor(p, &text[a + 4..])?
-        {
+        if p.regex["CLAUSE_START"].has(before)? && !hans_actor(p, &text[a + 4..])? {
             return Err("ambiguous");
         }
     }
@@ -267,7 +265,32 @@ fn combine(
     checked(text, seeds)?;
     checked(text, predictions)?;
     let mut merged = seeds.to_vec();
-    for &raw in predictions {
+    let mut actions = Vec::new();
+    if !predictions.is_empty() {
+        for m in p.local("DIRECT_ACTOR", lang)?.groups(text)? {
+            let verb = crate::policy::field(&m, "verb")?;
+            let actor = crate::policy::field(&m, "actor")?;
+            actions.push((verb.start(), verb.end(), actor.start()));
+        }
+    }
+    'prediction: for mut raw in predictions.iter().copied() {
+        if matches!(
+            raw.kind,
+            "PERSON" | "ORG" | "PLACE" | "JOB" | "EVENT" | "DETAIL"
+        ) {
+            for &(start, end, actor) in &actions {
+                if raw.start >= end || raw.end <= start {
+                    continue;
+                }
+                if raw.start < start && !text[raw.start..start].trim_matches(delimiter).is_empty() {
+                    return Err("conflict");
+                }
+                raw.start = actor;
+                if raw.end <= actor {
+                    continue 'prediction;
+                }
+            }
+        }
         let Some(mut pred) = refine(p, lang, text, raw)? else {
             continue;
         };
@@ -487,7 +510,7 @@ fn corroborate(
                 continue;
             }
             let before = text[..s.start].trim_end();
-            let middle = !before.is_empty() && !before.ends_with(['.', '!', '?', '¿', '¡']);
+            let middle = !p.regex["CLAUSE_START"].has(before)?;
             occurrences
                 .entry(word.into())
                 .or_default()

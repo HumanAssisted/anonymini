@@ -23,14 +23,17 @@ from .rules import (
     AFTER_OWNER,
     BUILD_FOR,
     CITY,
+    CLAUSE_START,
     CONTEXT_PLACES,
     COUNTRIES,
     COUNTRY_NAMES,
+    DIRECT_ACTOR,
     DISTRICT,
     DURATION_ID,
     DURATION_RANGE,
     EN_NAME,
     GROUP,
+    HANS_OWNERS,
     HANS_SUBJECT,
     MONTHS,
     NAME_FIELD,
@@ -41,6 +44,7 @@ from .rules import (
     STORY_CUE,
     SV_AREA_NOUN,
     SV_LOCAL_GENITIVES,
+    SWEDISH_POSSESSION,
     age_number,
     deterministic,
     literal_use,
@@ -235,7 +239,8 @@ CLAIM_INTRO = {
     ),
     "sv": re.compile(
         r"^(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
-        r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)(?: +(?:mig|dig|er|oss|dem))? +"
+        r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)"
+        r"(?: +(?:jag|vi|du|de|hon|han|ni))?(?: +(?:mig|dig|er|oss|dem))? +"
         rf"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))",
         re.I,
     ),
@@ -255,9 +260,9 @@ CLAIM_LEAD = {
         rf"""^[.,;:!?¿¡"“”«» \t()'‘’]*(?:(?:{words})\b[.,;:!?¿¡"“”«» \t()'‘’]+){{0,5}}""", re.I
     )
     for lang, words in {
-        "en": "and|then|that|but|so|or|because|when|as|the",
-        "sv": "att|men|och|eller|då|som|när",
-        "es": "que|pero|y|cuando|entonces|lo|al",
+        "en": "and|then|that|but|so|or|because|when|as|the|later|yesterday|today|first|finally",
+        "sv": "att|men|och|eller|då|som|när|igår|idag|sedan|senare|därefter|först",
+        "es": "que|pero|y|cuando|entonces|lo|al|ayer|hoy|después|luego|primero|finalmente",
     }.items()
 }
 
@@ -288,7 +293,7 @@ def refine(text, s, language=None):
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
             token = part.group().strip().rstrip(".")
-            if prefix_name(token, language) or (
+            if (s.kind == "PERSON" and prefix_name(token, language)) or (
                 s.kind in {"PLACE", "ORG"}
                 and token in {"El", "La", "Las", "Los", "De", "Del", "Den"}
                 and text[s.start + part.end() : b][:1].isupper()
@@ -367,7 +372,7 @@ def refine(text, s, language=None):
     value = text[a:b]
     if s.kind == "PERSON" and language == "sv" and (value == "Hans" or value.startswith("Hans ")):
         before = text[:a].rstrip()
-        if (not before or before.endswith((".", "!", "?"))) and not hans_actor(text, a + 4):
+        if CLAUSE_START.search(before) and not hans_actor(text, a + 4):
             raise Reject("ambiguous")
     if s.kind == "PERSON" and prefix_name(value, language):
         if value == "Hans" and language == "sv" and SWEDISH_POSSESSION.match(text, b):
@@ -494,11 +499,31 @@ def can_relabel(text, seed, proposal, language=None):
 _FACT_PREFIX = re.compile(r"(?:on|in|for|of|at|i|på|under|vid|en|de|por|durante) +", re.I)
 
 
+def preserve_action(text, prediction, actions):
+    if prediction.kind not in {"PERSON", "ORG", "PLACE", "JOB", "EVENT", "DETAIL"}:
+        return prediction
+    a, b = prediction.start, prediction.end
+    for action in actions:
+        start, end = action.span("verb")
+        if a >= end or b <= start:
+            continue
+        if text[a:start].strip(DELIMITERS):
+            raise Reject("conflict")
+        a = action.start("actor")
+        if b <= a:
+            return None
+    return Span(a, b, prediction.kind)
+
+
 def combine(text, seeds, predictions, *, language=None):
     """A neural guess can add coverage, never cancel an existing detector."""
     merged = list(checked(text, seeds))
+    actions = list(DIRECT_ACTOR[language].finditer(text)) if predictions and language else []
     for raw in checked(text, predictions):
-        pred = refine(text, raw, language)
+        candidate = preserve_action(text, raw, actions)
+        if candidate is None:
+            continue
+        pred = refine(text, candidate, language)
         if pred is None:
             continue
         overlaps = [s for s in merged if s.overlaps(pred)]
@@ -654,9 +679,7 @@ def corroborate(view, groups, literals):
             stop = m.end() - (2 if clean(m.group()).endswith("'s") else 0)
             if any(start < span.end and span.start < stop for span in spans):
                 continue
-            middle = bool(turn.text[:start].strip()) and not turn.text[:start].rstrip().endswith(
-                (".", "!", "?", "¿", "¡")
-            )
+            middle = not CLAUSE_START.search(turn.text[:start])
             occurrences[word].append((i, start, stop, middle))
     for word, hits in occurrences.items():
         stem = genitive_place(word, view.language)
@@ -692,17 +715,6 @@ def name_key(value):
 
 # An s at the end of a given name is common. Only infer a genitive from a
 # marked name in possessive context and an independent mention of its stem.
-SWEDISH_POSSESSION = re.compile(
-    r" +(?:(?:nya|gamla|första|senaste|andra|tidigare|egen|eget|egna) +)?"
-    r"(?:faktura|bil|brev|mejl|post|förslag|ansvar|krav|svar|hus|lägenhet|"
-    r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
-    r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
-    r"ombud|advokat|syster|bror|son|dotter|mamma|pappa|granne|ägare|räkning|skuld|"
-    r"skada|erbjudande|kontrakt|väska|resväska|ryggsäck|chef|familj|vän|partner|barn|kollega|cykel|hund|katt)\b",
-    re.I,
-)
-
-
 def hans_actor(text, end):
     return HANS_SUBJECT.match(text[end:]) or PERSON_VERB.match(text[end:])
 
@@ -734,6 +746,7 @@ def aliases(view, groups):
     if view.language == "sv":
         mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
     stems = set()
+    genitives = {}
     for name in values:
         parts = name.split()
         actor = name
@@ -743,6 +756,9 @@ def aliases(view, groups):
                 if name not in possessives:
                     raise Reject("ambiguous")
                 stems.add(stem)
+                if len(parts) == 1:
+                    genitives[name] = stem
+                    continue
                 if name[:-1] in values:
                     actor = name[:-1]
                     people[name].add(actor)
@@ -755,6 +771,10 @@ def aliases(view, groups):
                 stem = part.rstrip(".")
                 if len(stem) > 1 and stem not in prefixes and not PROTECTED.fullmatch(stem):
                     people[part].add(actor)
+    # Wait for full names before resolving “Anna”, “Anna Lind” and “Annas”.
+    for name, stem in genitives.items():
+        people.setdefault(stem, {stem})
+        people[name].update(people[stem])
     known = (values | set(people)) - prefixes
     if not known:
         return people
@@ -778,12 +798,18 @@ def aliases(view, groups):
                 continue
             if view.language == "sv" and key == "hans":
                 before = turn.text[: match.start()].rstrip()
-                if (
-                    match["name"].islower()
-                    or (not before or before.endswith((".", "!", "?")))
-                    and not hans_actor(turn.text, match.end())
-                ):
+                if match["name"].islower():
                     continue
+                if not hans_actor(turn.text, match.end()):
+                    if CLAUSE_START.search(before):
+                        if not (
+                            SWEDISH_POSSESSION.match(turn.text, match.end())
+                            or HANS_OWNERS.match(turn.text, match.end())
+                        ):
+                            raise Reject("ambiguous")
+                        continue
+                    if SWEDISH_POSSESSION.match(turn.text, match.end()):
+                        raise Reject("ambiguous")
             if view.language == "sv" and match["suffix"]:
                 if not SWEDISH_POSSESSION.match(turn.text, match.end()):
                     raise Reject("ambiguous")

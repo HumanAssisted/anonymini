@@ -108,3 +108,19 @@
 {"language":"sv","text":"De kände igen mig på mitt kodord. Det var gran och tornet.","mark":"gran","kind":"ID","reject":"recognition"}
 {"language":"es","text":"Me reconoció por mi palabra clave. Era abeto.","mark":"abeto","kind":"ID","output":"Me reconoció por mi palabra clave. Era [ID_1]."}
 {"language":"es","text":"Me reconoció por mi palabra clave. Era abeto y el faro.","mark":"abeto","kind":"ID","reject":"recognition"}
+{"language":"en","text":"Return Mira's bag.","mark":"Return Mira","kind":"PERSON","output":"Return [PERSON_1]'s bag."}
+{"language":"en","text":"I said “Return Mira’s bag.”","mark":"Return Mira’s","kind":"PERSON","output":"I said “Return [PERSON_1]’s bag.”"}
+{"language":"en","text":"Show Talia the receipt.","mark":"Show","kind":"PERSON","output":"Show [PERSON_1] the receipt."}
+{"language":"en","text":"Give Anna her key.","mark":"Give Anna","kind":"PERSON","output":"Give [PERSON_1] her key."}
+{"language":"en","text":"Return the suitcase.","mark":"Return","kind":"PERSON","output":"Return the suitcase."}
+{"language":"sv","text":"Skicka Miras brev.","mark":"Skicka Miras","kind":"PERSON","output":"Skicka [PERSON_1] brev."}
+{"language":"sv","text":"Han sa ”Hämta Miras nyckel.”","mark":"Hämta Miras","kind":"PERSON","output":"Han sa ”Hämta [PERSON_1] nyckel.”"}
+{"language":"sv","text":"Hon sa ”Hans syster kom.”","mark":"Hans","kind":"PERSON","reject":"ambiguous"}
+{"language":"sv","text":"Hon sa ”Hans Larsson ringde.”","mark":"Hans Larsson","kind":"PERSON","reject":"ambiguous"}
+{"language":"es","text":"Ella dijo «Usa la puerta».","mark":"Usa","kind":"PLACE","output":"Ella dijo «Usa la puerta»."}
+{"language":"es","text":"Ella dijo «Avisa a Marisa».","mark":"Avisa a Marisa","kind":"PERSON","output":"Ella dijo «Avisa a [PERSON_1]»."}
+{"language":"es","text":"Devuelve el coche de Mira.","mark":"Mira","kind":"PERSON","output":"Devuelve el coche de [PERSON_1]."}
+{"language":"sv","text":"Då lämnade jag Mira.","mark":"Då lämnade jag Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Ayer, vi a Mira.","mark":"Ayer, vi a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"sv","text":"Då behöll jag min Samsonite-resväska.","mark":"Då behöll jag min Samsonite-resväska","kind":"DETAIL","output":"Då behöll jag min [SUITCASE_1]."}
+{"language":"en","text":"I left Mira’s suitcase with her.","mark":"I left Mira’s suitcase","kind":"DETAIL","reject":"recognition"}

@@ -136,6 +136,7 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
         }
     }
     let mut stems = HashSet::new();
+    let mut genitives = Vec::new();
     for name in &values {
         let parts: Vec<_> = name.split_whitespace().collect();
         let mut actor = name.as_str();
@@ -149,6 +150,10 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
                     return Err("ambiguous");
                 }
                 stems.insert(stem);
+                if parts.len() == 1 {
+                    genitives.push((name, stem));
+                    continue;
+                }
                 let full = &name[..name.len() - 1];
                 if values.contains(full) {
                     actor = full;
@@ -176,6 +181,13 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             }
         }
     }
+    for (name, stem) in genitives {
+        let actors = people
+            .entry(stem.into())
+            .or_insert_with(|| HashSet::from([stem.to_string()]))
+            .clone();
+        people.entry(name.clone()).or_default().extend(actors);
+    }
     let mut allowed = Vec::new();
     for name in values.iter().chain(people.keys()) {
         if alias_allowed(name)? {
@@ -193,11 +205,21 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             }
             if sv && name == "hans" {
                 let before = text[..m.start].trim_end();
-                if raw.chars().all(char::is_lowercase)
-                    || (before.is_empty() || before.ends_with(['.', '!', '?']))
-                        && !crate::rules::hans_actor(p, &text[m.end..])?
-                {
+                if raw.chars().all(char::is_lowercase) {
                     continue;
+                }
+                let after = &text[m.end..];
+                if !crate::rules::hans_actor(p, after)? {
+                    let owner = p.regex["SWEDISH_POSSESSION"].begins(after)?;
+                    if p.regex["CLAUSE_START"].has(before)? {
+                        if !owner && !p.regex["HANS_OWNERS"].begins(after)? {
+                            return Err("ambiguous");
+                        }
+                        continue;
+                    }
+                    if owner {
+                        return Err("ambiguous");
+                    }
                 }
             }
             let candidate = Span::new(m.start, m.end, "PERSON");

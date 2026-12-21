@@ -103,7 +103,7 @@ pub(crate) fn without_possessive(raw: &str, end: usize) -> usize {
 pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
     let before = text[..s.start].trim_end();
     Ok(lang == "sv"
-        && (before.is_empty() || before.ends_with(['.', '!', '?']))
+        && p.regex["CLAUSE_START"].has(before)?
         && p.regex["SWEDISH_SUBJECT"].full(s.source(text))?
         && p.regex["PERSON_VERB"].begins(&text[s.end..])?)
 }
@@ -144,6 +144,17 @@ pub(crate) fn hans_actor(p: &Policy, tail: &str) -> Checked<bool> {
 }
 
 fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
+    let mut verbs = std::collections::BTreeSet::new();
+    let mut actors = std::collections::BTreeSet::new();
+    for action in p.local("DIRECT_ACTOR", lang)?.groups(text)? {
+        verbs.insert(field(&action, "verb")?.start());
+        if !field(&action, "verb")?
+            .as_str()
+            .eq_ignore_ascii_case("include")
+        {
+            actors.insert(field(&action, "actor")?.start());
+        }
+    }
     let mut available: Vec<Span> = Vec::new();
     for m in p.regex["PROPER"].all(text)? {
         let end = without_possessive(m.as_str(), m.end());
@@ -152,12 +163,12 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         if value.ends_with("'s") {
             return Err("ambiguous");
         }
-        let opener = matches!(lang, "es" | "sv") && p.local("OPENERS", lang)?.full(&value)?;
+        let opener = p.local("OPENERS", lang)?.full(&value)?;
         let before = text[..s.start].trim_end();
-        if (p.non_names.contains(&value) && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
-            || (opener
-                && text[end..].starts_with(' ')
-                && (before.is_empty() || before.ends_with(['.', '!', '?', '¿', '¡'])))
+        if verbs.contains(&s.start)
+            || (p.non_names.contains(&value)
+                && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
+            || (opener && text[end..].starts_with(' ') && p.regex["CLAUSE_START"].has(before)?)
             || rx!(r"(?:n't|'ve|'re|'d|'ll|'m)$").has(&value)?
             || found.iter().any(|v| s.overlaps(v))
         {
@@ -188,13 +199,14 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
                 }
             }
         }
-        let before = clean(&text[..s.start]);
+        let prior = &text[..s.start];
+        let before = p.regex["NAME_QUOTE"].replace(&clean(prior), "")?;
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
         if lang == "sv"
             && parts.len() > 1
             && matches!(parts[0], "hans" | "sina")
-            && (before.trim().is_empty() || before.trim_end().ends_with(['.', '!', '?']))
+            && p.regex["CLAUSE_START"].has(prior)?
         {
             return Err("ambiguous");
         }
@@ -202,9 +214,14 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             lang == "sv" && value == "hans" && p.regex["HANS_SUBJECT"].begins(&text[s.end..])?;
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
+        else if (lang=="sv" && parts.last().is_some_and(|term|term.ends_with('s') && !matches!(*term,"hans"|"sina")) && p.regex["SWEDISH_POSSESSION"].begins(&text[s.end..])?)
+          || (lang=="es" && p.regex["ES_POSSESSOR"].has(&before)?) {
+            result.push(s);
+            continue;
+        }
         else if rx!(r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
-        else if !(relative_subject || hans || (lang=="es" && p.regex["ES_USE_ACTOR"].begins(&text[s.end..])?) || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
-            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
+        else if !(relative_subject || hans || actors.contains(&s.start) || (lang=="en" && rx!(r"\binclude +$").has(&before)? && (text[s.end..].starts_with("'s") || text[s.end..].starts_with("’s"))) || p.regex["QUOTED_ACTOR"].has(&before)? || (lang=="es" && p.regex["ES_USE_ACTOR"].begins(&text[s.end..])?) || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
+            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&clean(prior))?){
             continue;
         }
         result.push(s);
