@@ -95,7 +95,7 @@ PARTIAL_DESCRIPTION = re.compile(
 # Preserve narrow ordinary continuations, including explicitly described damage.
 ATTACHED_DETAIL = re.compile(
     rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
-    r"(?:(?:with|med|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
+    r"(?:(?:with|med(?! +bud(?=$|[.,!?;:]))|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
     r"(?:bearing|inlaid|engraved|embroidered|embroidered with|lined with|crowned with|painted|decorated|"
     r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?|"
     r"que +(?:tienen?|llevan?)) +)[^\W\d_])",

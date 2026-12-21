@@ -291,5 +291,17 @@
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Account AB-1234 500 000 EUR."}]},"output":["Account [ACCOUNT_1] [MONEY_HUNDREDS_OF_THOUSANDS]."]},
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Phone 612 345 678."}]},"output":["Phone [CONTACT_1]."]},
   {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"Invoice 1234 15 May 2025."},{"speaker":"B","text":"I paid invoice 1234 on 31 May 2025."}]},"output":["Invoice [ID_1] [DATE_ORDER_1].","I paid invoice [ID_1] on [DATE_ORDER_2]."]},
-  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"En kund lämnade väskan med ett målat handtag."},{"speaker":"B","text":"Jag såg väskan igen."}]},"output":["En kund lämnade [BAG_1].","Jag såg [BAG_1] igen."]}
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"En kund lämnade väskan med ett målat handtag."},{"speaker":"B","text":"Jag såg väskan igen."}]},"output":["En kund lämnade [BAG_1].","Jag såg [BAG_1] igen."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I sent my Quenval bag yesterday."},{"speaker":"B","text":"Do you want your bag replaced?"}]},"output":["I sent my [BAG_1] yesterday.","Do you want your [BAG_1] replaced?"]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"My red suitcase with a brass clasp arrived."},{"speaker":"B","text":"I checked the red one twice."}]},"output":["My [SUITCASE_1] arrived.","I checked [SUITCASE_1] twice."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"They put my bag with an engraved gold clasp on the floor."}]},"output":["They put my [BAG_1] on the floor."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"They left my backpack with a steel ivy emblem on the bus."}]},"output":["They left my [BACKPACK_1] on the bus."]},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Jag lämnade min Lunvar-ryggsäck där."},{"speaker":"B","text":"Har de hittat din ryggsäck ännu?"}]},"output":["Jag lämnade min [BACKPACK_1] där.","Har de hittat din [BACKPACK_1] ännu?"]},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag skickade min Lunvar-ryggsäck med bud."}]},"output":["Jag skickade min [BACKPACK_1] med bud."]},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag skickade min Lunvar-ryggsäck med bud från en privat ateljé."}]},"reject":"recognition"},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag lade min väska med ett fastsytt ankare i knät."}]},"output":["Jag lade min [BAG_1] i knät."]},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag glömde min ryggsäck med ett målat spänne på tåget."}]},"output":["Jag glömde min [BACKPACK_1] på tåget."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Mi bicicleta Nelvia se perdió."},{"speaker":"B","text":"¿Está tu bici detrás de la casa?"}]},"output":["Mi [BICYCLE_1] se perdió.","¿Está tu [BICYCLE_1] detrás de la casa?"]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Subí mi equipaje con un cierre de plata al avión."}]},"output":["Subí mi [LUGGAGE_ITEM_1] al avión."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Llevé mi maleta con una hebilla de madera a la estación."}]},"output":["Llevé mi [SUITCASE_1] a la estación."]}
 ]

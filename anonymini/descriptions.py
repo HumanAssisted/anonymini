@@ -282,7 +282,7 @@ _SURFACE = re.compile(
 )
 _FEATURE = re.compile(
     r"\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
-    r"(?:skinn|läder|trä|mässings)?handtag(?:et)?|locket|spänne(?:t)?|fastsydd\w*|broder\w*|måla\w*|graver\w*|"
+    r"(?:skinn|läder|trä|mässings)?handtag(?:et)?|locket|spänne(?:t)?|fastsy(?:dd\w*|tt)|broder\w*|måla\w*|graver\w*|"
     r"asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
@@ -315,7 +315,10 @@ _END = {
         r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
         r"yesterday|today|tomorrow|again|later|now|last|"
         r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
-        r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
+        r"beside|near|during|at|next to|bredvid|under|al lado|junto a|en recepción|en la mudanza|"
+        r"i (?:receptionen|knät|handen|bilen|bussen|tåget|hallen)|på (?:golvet|bussen|tåget|flyget)|"
+        r"al (?:tren|autobús|avión|coche|hotel|aeropuerto)|a (?:casa|la estación|la tienda)|"
+        r"(?:on|onto|in) (?:the (?:train|plane|bus|floor|car)|my (?:lap|hand))|"
         r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
         r"split open|burst open|tore|cracked open|gick sönder|sprack|se rompió|se perdió|se abrió|"
         r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"

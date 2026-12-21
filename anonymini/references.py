@@ -100,6 +100,7 @@ _FOLLOWS = re.compile(
     r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|returned|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
     r"before|after|unless|until|without|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
+    r"once|twice|repaired|fixed|cleaned|replaced|refunded|delivered|behind|beside|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
     re.I,
 )
@@ -109,12 +110,12 @@ _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
         r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
-        r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|igen|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
+        r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|igen|ännu|redan|idag|igår|imorgon|bredvid|bakom|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
         re.I,
     ),
     "es": re.compile(
         r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|volvió|regresó|devolvieron|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
-        r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|sin|desde|hasta|ahora|primero|primera|en|a|al)\b)",
+        r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|detrás|delante|cerca|debajo|si|y|o|pero|para|por|sin|desde|hasta|ahora|primero|primera|en|a|al)\b)",
         re.I,
     ),
 }
