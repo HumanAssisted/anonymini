@@ -20,7 +20,7 @@ class PrivacyExamples(unittest.TestCase):
             ("amount", "4082", "[MONEY_THOUSANDS]", "[ID_1]"),
             ("collection", "pebble", "[ID_1]", "pebble"),
             ("age", "thirty-two", "[AGE_30-49]", "thirty-two"),
-            ("name", "Rose", "[PERSON_1]", "Rose"),
+            ("name", "Dahlia", "[PERSON_1]", "Dahlia"),
             ("origin", "Breton", "[ETHNICITY_1]", "Breton"),
             ("joint", "Stockholm", "a city", "a larger city in Sweden"),
         ):
@@ -40,20 +40,63 @@ class PrivacyExamples(unittest.TestCase):
 
         approved = decisions(data.LEDGER)
         self.assertEqual(
-            Counter(d["reviewer"] for d in approved.values()), {"frontier": 3100, "codex": 20}
+            Counter(d["reviewer"] for d in approved.values()), {"frontier": 3065, "codex": 55}
         )
         self.assertEqual(
             data.lineage()["files"][data.LEDGER.name],
-            "9f681caa3ce68ee9e2ac261e363927978208b17b728886920070c8532e759851",
+            "2589ac1fff5da675a04ce3d6d01236c64e6f6ae590606a33aae848483478d40e",
         )
         records = data.reviewed()
         self.assertEqual(
             {s: data.digest(rows) for s, rows in records.items()},
             {
-                "train": "dc71926ebf8d6e9525df63b9c396fe5fca05c81dc8af99439689b5b1948b14aa",
-                "validation": "39cec48d763e7f59b09f17d787a7ea37edb26490282f247627aacfb77d199899",
+                "train": "0498594b4ebf4c8711b4969933e1b8ebe9d4c3480957389689f30d80c7e9dc2f",
+                "validation": "81e21253a9d856dbddd9c462641da83f81743e01c1eb90eb969b714ce241fa60",
             },
         )
+
+    def test_ledger_integrity_and_structure(self):
+        from research.review import decisions
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.jsonl"
+            original = data.LEDGER.read_bytes()
+            path.write_bytes(original.replace(b'"frontier"', b'"codex"', 1))
+            with self.assertRaisesRegex(Reject, "review_digest"):
+                decisions(path, expected_sha256=data.LEDGER_SHA256)
+            first = json.loads(original.splitlines()[0])
+            for change in (
+                {"binding": ""},
+                {"binding": "g" * 64},
+                {"id": ""},
+                {"id": "1" * 23},
+                {"reviewer": False},
+                {"decision": "correct"},
+                {"decision": ["approve"]},
+                {"spans": [{}]},
+            ):
+                path.write_text(json.dumps({**first, **change}) + "\n", encoding="utf-8")
+                with self.subTest(change=change), self.assertRaisesRegex(Reject, "review_schema"):
+                    decisions(path)
+            path.write_bytes(original + original.splitlines()[0] + b"\n")
+            with self.assertRaisesRegex(Reject, "review_schema"):
+                decisions(path)
+            for content in (b"", json.dumps(dict(first, decision="exclude")).encode()):
+                path.write_bytes(content)
+                with self.assertRaisesRegex(Reject, "contrast_review"):
+                    data.reviewed(path)
+
+    def test_clue_outside_focus_cannot_survive(self):
+        row, target = data.generate(self.table, ("joint", "en", "train"), 0, 0, True)
+        # Isolate the final leak check. The normal target and renderer checks run first.
+        secondary = next(s for s in row["spans"] if s["kind"] == "JOB")
+        unsafe = target + " " + row["text"][secondary["start"] : secondary["end"]]
+        with (
+            patch.object(data, "ticket", return_value={"target": unsafe}),
+            patch.object(data, "validate_policy"),
+            self.assertRaisesRegex(Reject, "contrast_clue"),
+        ):
+            data.review(row, unsafe)
 
     def test_missing_numeric_decision_never_falls_back_to_copying_digits(self):
         from anonymini.pipeline import draft
@@ -106,15 +149,23 @@ class PrivacyExamples(unittest.TestCase):
 
         a = row("Daisy and a small collection of blue stones", 5)
         b = row("Rose likes blue", 4)
+        data.separate([a], [row("New collection of blue shells.", 3)])
+        control = dict(row("Daisy blooms.", 5), spans=[], focus={"start": 0, "end": 5})
+        with self.assertRaisesRegex(Reject, "contrast_leakage"):
+            data.separate([a], [control])
+        # The new contrast splits must be disjoint at four words. Older
+        # corpora can share common four-word wording, never five or a label.
+        four_words = row("New collection of blue stones.", 3)
+        with self.assertRaisesRegex(Reject, "contrast_leakage"):
+            data.separate([a], [four_words])
+        data.separate([b], [four_words], base=[a])
+        data.separate([a], [b], original_validation=[four_words])
         for held in (
             a,
             row("DAISY was away.", 5),
             row("New small collection of blue stones.", 3),
             row("New and a small collection of blue stones!", 3),
         ):
-            if held["text"].startswith("New small"):
-                data.separate([a], [held])
-                continue
             with self.assertRaisesRegex(Reject, "contrast_leakage"):
                 data.separate([a], [held])
             with self.assertRaisesRegex(Reject, "contrast_leakage"):

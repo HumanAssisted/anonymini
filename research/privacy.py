@@ -21,6 +21,8 @@ from .review import decisions, ticket, validate_policy
 EDITION = "fiction-context-v1"
 DATA = Path(__file__).with_name("privacy-pairs.jsonl")
 LEDGER = Path(__file__).with_name("privacy-review.jsonl")
+# Reviewer identity is part of the checked edition, alongside the text and proposal.
+LEDGER_SHA256 = "2589ac1fff5da675a04ce3d6d01236c64e6f6ae590606a33aae848483478d40e"
 SPLITS = {"train": (8, 6), "validation": (2, 2)}
 TOPICS = (
     "collection",
@@ -239,9 +241,8 @@ def review(row, expected):
     if info["target"] != expected or residual([expected]):
         raise Reject("contrast_target")
     validate_policy(row, expected)
-    if row["focus"]["reason"] != "KEEP" and probe_hits(
-        [expected], [row["text"][row["focus"]["start"] : row["focus"]["end"]]]
-    ):
+    protected = [row["text"][s["start"] : s["end"]] for s in row["spans"]]
+    if probe_hits([expected], protected):
         raise Reject("contrast_clue")
     return info
 
@@ -256,8 +257,13 @@ def queue(data=DATA):
         yield row, review(row, expected)
 
 
+def fragments(text, width):
+    tokens = re.findall(r"[^\W_]+", clean(text))
+    return {tuple(tokens[i : i + width]) for i in range(len(tokens) - width + 1)}
+
+
 def signature(rows):
-    """Compare complete text, exact labels and normalized six-word fragments."""
+    """Compare complete text, marked values, control terms and five-word fragments."""
     passages, phrases, parts, families = set(), set(), set(), set()
     for row in rows:
         families.add(row["family"])
@@ -265,13 +271,18 @@ def signature(rows):
         passages.add(clean(text))
         for span in row["spans"]:
             phrases.add(clean(text[span["start"] : span["end"]]))
-        tokens = re.findall(r"[^\W_]+", clean(text))
-        parts.update(tuple(tokens[j : j + 6]) for j in range(len(tokens) - 5))
+        if focus := row.get("focus"):
+            phrases.add(clean(text[focus["start"] : focus["end"]]))
+        parts.update(fragments(text, 5))
     return passages, phrases, parts, families
 
 
 def separate(train, validation, *, base=(), original_validation=()):
     """Reusing ordinary training vocabulary is allowed inside the training pool only."""
+    train, validation = list(train), list(validation)
+    local = {p for row in train for p in fragments(row["text"], 4)}
+    if any(local & fragments(row["text"], 4) for row in validation):
+        raise Reject("contrast_leakage")
     new = signature(train)
     test = signature(validation)
     old = signature(base)
@@ -312,7 +323,7 @@ def require_pair(first, second):
 
 
 def reviewed(path=LEDGER, data=DATA):
-    approved = decisions(path)
+    approved = decisions(path, expected_sha256=LEDGER_SHA256 if path == LEDGER else None)
     result = {k: [] for k in SPLITS}
     for row, proposal in queue(data):
         item = approved.pop(row["id"], None)

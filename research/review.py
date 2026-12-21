@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -84,28 +85,32 @@ _SEED_REVIEWS = {
 }
 
 
-def decisions(path: Path | None):
+def decisions(path: Path | None, *, expected_sha256: str | None = None):
     result = {}
     if path is None:
         return result
-    with path.open(encoding="utf-8") as file:
-        for line in file:
-            item = strict_json(line)
-            if (
-                not isinstance(item, dict)
-                or set(item) != {"id", "binding", "reviewer", "decision", "spans"}
-                or not isinstance(item["decision"], str)
-                or not isinstance(item["reviewer"], str)
-                or item["decision"] not in DECISIONS
-                or item["reviewer"] not in REVIEWERS
-                or not isinstance(item["binding"], str)
-                or not isinstance(item["id"], str)
-                or item["id"] in result
-                or not isinstance(item["spans"], list)
-                or (item["decision"] != "correct" and item["spans"])
-            ):
-                raise Reject("review_schema")
-            result[item["id"]] = item
+    payload = path.read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(payload).hexdigest() != expected_sha256:
+        raise Reject("review_digest")
+    for line in payload.splitlines():
+        item = strict_json(line)
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"id", "binding", "reviewer", "decision", "spans"}
+            or not isinstance(item["decision"], str)
+            or not isinstance(item["reviewer"], str)
+            or item["decision"] not in DECISIONS
+            or item["reviewer"] not in REVIEWERS
+            or not isinstance(item["binding"], str)
+            or not isinstance(item["id"], str)
+            or not re.fullmatch("[a-f0-9]{24}", item["id"])
+            or not re.fullmatch("[a-f0-9]{64}", item["binding"])
+            or item["id"] in result
+            or not isinstance(item["spans"], list)
+            or ((item["decision"] == "correct") != bool(item["spans"]))
+        ):
+            raise Reject("review_schema")
+        result[item["id"]] = item
 
     return result
 

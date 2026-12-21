@@ -134,7 +134,10 @@ class SupplementTests(unittest.TestCase):
             path = Path(tmp) / "ledger.jsonl"
             stale = dict(approval, binding="0" * 64)
             excluded = dict(approval, decision="exclude")
-            extra = dict(approval, id="unrelated")
+            path.write_text(serialized(dict(approval, id="unrelated")) + "\n")
+            with self.assertRaisesRegex(Reject, "review_schema"):
+                supplement.reviewed_rows(path)
+            extra = dict(approval, id="0" * 24)
             for items in ([], [stale], [excluded], [approval, extra]):
                 path.write_text("".join(serialized(x) + "\n" for x in items))
                 with self.assertRaisesRegex(Reject, "supplement_review"):
