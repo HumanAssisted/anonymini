@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, NOUNS, detail_kind, named_item, vehicle_at
+from .descriptions import BRANDED, NOUNS, SV_SUBJECT, detail_kind, named_item, vehicle_at
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -18,11 +18,11 @@ _GENERAL = {
 # Short references must be ordinary nouns, never the rare word that motivated
 # redaction. Keep ownership cues visible when part of a predicted span.
 _ALIASES = {
-    "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
-    "sv": "fiolfodralet|gitarrfodralet|cellofodralet|instrumentfodralet|resväskan|väskan|bagaget|ryggsäcken|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen",
-    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador",
+    "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer|chair|clock|chest|trailer|wheelchair|kettle|bench|jacket|tool box",
+    "sv": "fiolfodralet|gitarrfodralet|cellofodralet|instrumentfodralet|resväskan|väskan|bagaget|ryggsäcken|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen|stolen|klockan|kistan|släpet|rullstolen|vattenkokaren|verktygslådan|jackan|skrivbordet|fordonet|instrumentet|bänken",
+    "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja de herramientas|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador|silla de ruedas|silla|reloj|cofre|baúl|remolque|hervidor|instrumento|vehículo|chaqueta|banco de jardín",
 }
-_SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil"
+_SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil|stol|klocka|kista|släp|rullstol|vattenkokare|verktygslåda|jacka|skrivbord|fordon|instrument|bänk"
 _COLORS = {
     "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold|navy|tan|cream",
     "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|orangea|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
@@ -31,8 +31,17 @@ _COLORS = {
 # Only ordinary shade modifiers can cross a hyphen. Do not take the
 # last word in a model name, or "blue" from "non-blue", as a colour.
 _SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
+_SHADES = {
+    "en": _SHADE,
+    "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|grön|gul|grå))?",
+    "es": "",
+}
 _COLOR_WORD = {
-    lang: re.compile(rf"(?<![\w-]){_SHADE if lang == 'en' else ''}(?:{colors})(?![\w-])")
+    lang: re.compile(rf"(?<![\w-]){_SHADES[lang]}(?P<hue>{colors})(?![\w-])")
+    for lang, colors in _COLORS.items()
+}
+_BRAND_TAIL = {
+    lang: re.compile(rf" +(?:{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)")
     for lang, colors in _COLORS.items()
 }
 # Only treat a lone colour as a reference at a phrase boundary. A following
@@ -49,19 +58,20 @@ _REF = {
         re.I,
     ),
     "sv": re.compile(
-        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
+        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
         rf"(?:{_ALIASES['sv']})\b|"
-        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|deras|en|ett|ingen|inget|annan|annat|andra) +(?:(?:{_COLORS['sv']}) +)?"
+        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett|ingen|inget|annan|annat|andra) +(?:(?:{_COLORS['sv']}) +)?"
         rf"(?:{_SV_OWNED})\b|{_ELLIPSIS['sv'].pattern}",
         re.I,
     ),
     "es": re.compile(
-        rf"\b(?:el|la|mi|tu|su|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b|{_ELLIPSIS['es'].pattern}",
+        rf"\b(?:el|la|mi|tu|su|nuestro|nuestra|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b|{_ELLIPSIS['es'].pattern}",
         re.I,
     ),
 }
 _OWNER = re.compile(
-    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|deras|mi|tu|su) +", re.I
+    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +",
+    re.I,
 )
 _INDEFINITE = {
     "a",
@@ -85,7 +95,7 @@ _QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
 _FOLLOWS = re.compile(
     r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|returned|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
-    r"before|after|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
+    r"before|after|unless|until|without|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
     re.I,
 )
@@ -95,12 +105,12 @@ _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
         r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
-        r"din|min|här|där|i|på|till|för|vid|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker)\b)",
+        r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
         re.I,
     ),
     "es": re.compile(
         r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|volvió|regresó|devolvieron|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
-        r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|en|a|al)\b)",
+        r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|si|y|o|pero|para|por|sin|desde|hasta|ahora|primero|primera|en|a|al)\b)",
         re.I,
     ),
 }
@@ -121,10 +131,10 @@ _MODIFIER = {
 }
 _SECOND_GENDER = {
     "sv": re.compile(
-        r"(?:fodral(?:et)?|bagage(?:t)?|bord(?:et)?|piano(?:t)?|hus(?:et)?|skåp(?:et)?|fordon(?:et)?|ur(?:et)?|släp(?:et)?|smycke(?:t)?)\b"
+        r"(?:fodral(?:et)?|bagage(?:t)?|bord(?:et)?|piano(?:t)?|hus(?:et)?|skåp(?:et)?|fordon(?:et)?|ur(?:et)?|släp(?:et)?|instrument(?:et)?|smycke(?:t)?)\b"
     ),
     "es": re.compile(
-        r"\b(?:estuche|equipaje|bolso|barco|piano|violín|coche|armario|abrigo|escritorio|móvil|teléfono|ordenador|reloj|horno|torno|telar|vehículo|camión|remolque|cuadro|baúl|broche|telescopio|microscopio|portátil|piso|edificio|taller)\b"
+        r"\b(?:estuche|equipaje|bolso|barco|piano|violín|coche|armario|abrigo|escritorio|móvil|teléfono|ordenador|reloj|horno|torno|telar|vehículo|camión|remolque|cuadro|baúl|cofre|hervidor|instrumento|banco|broche|telescopio|microscopio|portátil|piso|edificio|taller)\b"
     ),
 }
 
@@ -173,7 +183,9 @@ def ordinary_reference(text, prediction, language):
         if match.start() <= prediction.start and prediction.end <= match.end():
             if re.search(r"[A-ZÀ-ÖØ-Þ]", match[0][1:]):
                 return False
-            if _QUALIFIER.match(text, match.end()):
+            if _QUALIFIER.match(text, match.end()) and not (
+                language == "sv" and SV_SUBJECT.match(text[match.end() :].lstrip(" ,"))
+            ):
                 return False
             return True
     return False
@@ -208,7 +220,7 @@ def _color(value, lang):
     m = _COLOR_WORD[lang].search(head)
     if not m:
         return ""
-    color = m[0].rsplit("-", 1)[-1].replace("grey", "gray")
+    color = m["hue"].replace("grey", "gray")
     if lang == "sv" and color not in {"lila", "rosa"}:
         color = color.removesuffix("a")
     return color
@@ -233,7 +245,8 @@ class _Object:
 
 
 _PRECEDING_OWNER = re.compile(
-    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|deras|mi|tu|su) +$", re.I
+    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +$",
+    re.I,
 )
 
 
@@ -262,7 +275,7 @@ _CLAUSE = re.compile(
     r"es|era|está|fue|llegó|volvió|regresó|devolvieron|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|primero|aquí|allí|ahora|si|pero|y|o)\b",
     re.I,
 )
-_ARTICLES = set("a an the en ett den det un una el la".split())
+_ARTICLES = set("a an the en ett den det un una el la los las".split())
 _HARDWARE = set(
     "its her his med del con och for handle clasp lining zipper lid handtag lock spänne asa cierre tapa forro "
     "front side outside top costado frente lateral exterior utsida framsida baksida sida".split()
@@ -423,7 +436,7 @@ def object_links(view, groups):
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)
-                and re.match(rf" +(?:(?:{_COLORS[lang]})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)", text[s.end :])
+                and _BRAND_TAIL[lang].match(text[s.end :])
             ):
                 raise Reject("recognition")
             if (

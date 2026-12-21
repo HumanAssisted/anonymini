@@ -117,13 +117,13 @@ def export():
         ),
         (
             descriptions,
-            "_ROLE PRODUCT_HEAD PRODUCT_MODIFIER SELF_DESCRIPTION _HEAD_END "
+            "SV_SUBJECT _ROLE PRODUCT_HEAD PRODUCT_MODIFIER SELF_DESCRIPTION _HEAD_END "
             "_ES_COMPOUND _CRAFT LUGGAGE _SURFACE _FEATURE _END _DAMAGE _DECORATED "
             "_EQUIPMENT BRANDED DRIVEN DAMAGE_TAIL",
         ),
         (
             references,
-            "_QUALIFIER _SV_PRE_MODIFIER _MODIFIER _SECOND_GENDER _ELLIPSIS _REF _OWNER _QUOTED _AFTER _CONNECTOR _PRECEDING_OWNER _FEATURE_CUE _CLAUSE",
+            "_BRAND_TAIL _QUALIFIER _SV_PRE_MODIFIER _MODIFIER _SECOND_GENDER _ELLIPSIS _REF _OWNER _QUOTED _AFTER _CONNECTOR _PRECEDING_OWNER _FEATURE_CUE _CLAUSE",
         ),
         (
             pipeline,
@@ -166,10 +166,6 @@ def export():
     regex["ORNAMENT"] = rf"\b(?:{descriptions._MATERIAL}) +(?:{descriptions._ANIMAL})$"
     regex["CURRENCY"] = _pattern(re.compile(amounts.CURRENCY, re.I))
     localized["COLOR"] = {lang: _pattern(regex) for lang, regex in references._COLOR_WORD.items()}
-    localized["BRAND_TAIL"] = {
-        lang: rf" +(?:(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)"
-        for lang, colors in references._COLORS.items()
-    }
     # Necessary substrings, never sufficient for a match. Check these with
     # regular expressions without lookaround before attempting the larger
     # bounded backtracking expressions on every word in a long paragraph.

@@ -382,8 +382,12 @@ impl<'a> Renderer<'a> {
         // Only allow a Spanish origin followed by a generated place.
         // The same words copied from an input are still a partial description.
         for c in p.regex["PARTIAL_DESCRIPTION"].groups(&result)? {
-            if c.name("origin").is_none() || !destinations.contains(&field(&c, "initial")?.start())
-            {
+            let Some(origin) = c.name("origin") else {
+                return Err("recognition");
+            };
+            let subject =
+                self.lang == "sv" && p.regex["SV_SUBJECT"].begins(&result[origin.start()..])?;
+            if !subject && !destinations.contains(&field(&c, "initial")?.start()) {
                 return Err("recognition");
             }
         }

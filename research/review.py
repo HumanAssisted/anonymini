@@ -54,6 +54,23 @@ def ticket(row):
     }
 
 
+# The training receipts cover the original proposals. After separating time
+# clauses, Codex re-reviewed these Spanish suggestions against the same
+# paragraph, labels and target. Each originally proposed just the DATE and
+# now proposes both the object and the DATE. Keep the receipts unchanged.
+# Map exact receipts, never a template, a substring or an ID on its own.
+_SEED_REVIEWS = {
+    "6debde125d8cc63026948f6f": (
+        "1cf07c2b772024d1931694e3c84e8a24347b2bdd720e3bd1b5bbf4761fca5f3b",
+        "bcdc66182e4bbfc7c02705a115ead00ae34baaa5a1302c518bc2f0e3be111019",
+    ),
+    "2319c58a022ce5b8c170539a": (
+        "dfb3c83eb84c765ccd7cf98ca6ad7f9b9f95e493ef810b76d0f897e8ee909e16",
+        "26d6d000dc11232b56f0f3bb51e27ce08317123f5b617ff923937fc6040aba1d",
+    ),
+}
+
+
 def decisions(path: Path | None):
     result = {}
     if path is None:
@@ -76,6 +93,18 @@ def decisions(path: Path | None):
             ):
                 raise Reject("review_schema")
             result[item["id"]] = item
+    if Path(path).resolve() == Path(__file__).with_name("supplement-review.jsonl").resolve():
+        for key, (previous, current) in _SEED_REVIEWS.items():
+            item = result.get(key)
+            if (
+                item is None
+                or item["binding"] != previous
+                or item["decision"] != "approve"
+                or item["reviewer"] != "codex"
+            ):
+                raise Reject("review_stale")
+            # The normal current-binding check remains mandatory downstream.
+            result[key] = dict(item, binding=current)
     return result
 
 

@@ -9,8 +9,8 @@ from .schema import clean
 NOUNS = {
     "WORKSHOP_EQUIPMENT": (
         "pottery kiln|ceramic kiln|printing press|wood lathe|weaving loom|cider press|fruit press|"
-        "wine press|kiln|lathe|loom|furnace|keramikugnen|glasugnen|vävstolen|tryckpressen|"
-        "svarven|pressen|telar|horno|prensa|torno"
+        "wine press|kiln|lathe|loom|furnace|keramikugn|keramikugnen|glasugn|glasugnen|vävstol|vävstolen|tryckpress|tryckpressen|"
+        "träsvarv|svarven|pressen|telar|horno|prensa|torno"
     ),
     "SUITCASE": "suitcase|resväska|resväskan|maleta|valija",
     "LUGGAGE_ITEM": "luggage|baggage|carry-on|bagage|bagaget|equipaje|bulto",
@@ -38,7 +38,7 @@ NOUNS = {
     "CHAIR": "chair|stol|stolen|silla",
     "CLOCK": "clock|watch|klocka|klockan|tornur|tornuret|fickuret|kyrkuret|vägguret|uret|reloj",
     "LAMP": "lamp|lampa|lampan|kopparlampan|lámpara",
-    "KETTLE": "kettle|vattenkokaren|hervidor",
+    "KETTLE": "kettle|vattenkokare|vattenkokaren|hervidor",
     "KITCHEN_EQUIPMENT": (
         "coffee urn|coffee maker|coffee machine|espresso machine|percolator|samovar|toaster|"
         "kaffebryggaren|kaffeurnan|brödrosten|cafetera|tostadora"
@@ -250,12 +250,12 @@ LUGGAGE = {
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:(?:den|det|min|mitt|din|ditt|en|ett) +(?:(?!(?:min|din|den|det|ett|en)\b)[^\W\d_]+ +){0,2})?"
+        r"\b(?:(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?!(?:min|din|den|det|ett|en)\b)[^\W\d_]+ +){0,2})?"
         r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)) +med +",
         re.I,
     ),
     "es": re.compile(
-        r"\b(?:el|la|mi|tu|su|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo)))"
+        r"\b(?:el|la|mi|tu|su|nuestro|nuestra|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo)))"
         r"(?: +[^\W\d_]+){0,2}? +(?:con|que lleva) +",
         re.I,
     ),
@@ -275,9 +275,22 @@ _FEATURE = re.compile(
     r"asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
+# A Swedish relative clause can omit "som" before a subject. Preserve the
+# action and avoid confusing this pronoun with the Spanish preposition.
+SV_SUBJECT = re.compile(
+    r"de +(?:tog|gav|ville|såg|skulle|hade|har|lämnade|hittade|köpte|lånade|skickade|sålde|fick|glömde|tappade)\b",
+    re.I,
+)
 _END = re.compile(
     r"[,;:.!?]|\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
-    r"yesterday|today|tomorrow|again|later|now|last|igår|idag|ayer|mañana|"
+    rf"{SV_SUBJECT.pattern}|"
+    r"here|there|too|also|still|inside|without|that|which|who|when|where|"
+    r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
+    r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|"
+    r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|"
+    r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
+    r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|"
+    r"yesterday|today|tomorrow|again|later|now|last|"
     r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
     r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
     r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
@@ -289,9 +302,17 @@ _END = re.compile(
     r"si|pero|y|o|es|era|está|porque|antes|para|por|cuesta|tiene)\b",
     re.I,
 )
+# Reuse the same damage vocabulary when excluding decorative matches and
+# restoring an ordinary repair complaint from an overlong prediction.
+_EN_CONDITION = r"broken|missing|damaged|torn|jammed|lost|cracked|loose|dented|scratched|stained|bent|chipped|split|worn|ripped"
+_SV_CONDITION = r"trasig[at]?|skada(?:d[ae]?|t)|bucklig[at]?|repig[at]?|repa(?:d[ae]?|t)|fläckig[at]?|böj[dt]a?|spruck(?:en|et|na)|lös[at]?|slit(?:en|et|na)"
+_ES_CONDITION = r"(?:rot|perdid|dañad|abollad|rayad|doblad|torcid|agrietad|arañad|manchad|suelt|astillad|rasgad)[ao]s?"
+_EN_DEFECT = r"dents?|scratch(?:es)?|stains?|cracks?|tears?|holes?|damage"
+_SV_DEFECT = r"buckl(?:a|or)|rep(?:a|or)|fläck(?:ar)?|sprick(?:a|or)|hål|skad(?:a|or)"
+_ES_DEFECT = r"abolladuras?|grietas?|arañazos?|manchas?|agujeros?|daños?"
 _DAMAGE = re.compile(
-    r"\b(?:broken|missing|damaged|torn|jammed|lost|cracked|loose|"
-    r"trasig\w*|skadad\w*|sakna\w*|rot[oa]|perdid[oa]|dañad[oa])\b",
+    rf"\b(?:{_EN_CONDITION}|{_SV_CONDITION}|{_ES_CONDITION}|{_EN_DEFECT}|{_SV_DEFECT}|{_ES_DEFECT}|"
+    r"sakna\w*|falta[n]?|sin|utan|without)\b",
     re.I,
 )
 
@@ -414,11 +435,15 @@ def named_item(text, span, lang):
 # Only these ordinary damage phrases may be retained as a unit at the end
 # of a predicted description. A damaged item is often the basis of a dispute.
 DAMAGE_TAIL = re.compile(
-    r" +(?:with (?:a |the )?(?:broken|missing|torn|jammed|cracked|loose|damaged) "
-    r"(?:handle|wheel|strap|zipper|zip|clasp|lock|lid|lining|leg|door|bridge|hinge|string)|"
-    r"with (?:a |the )?(?:dent|scratch|crack)|med (?:en )?(?:buckla|repa|spricka)|"
-    r"con (?:una? )?(?:abolladura|grieta|arañazo)|"
-    r"med (?:ett |en )?(?:trasig[t]?|skada[dt]) (?:handtag|hjul|lås|dragkedja)|"
-    r"con (?:el |la )?(?:asa|rueda|cierre|cremallera) (?:rot[ao]|dañad[ao]))$",
+    rf" +(?:with (?:a |the )?(?:(?:{_EN_CONDITION}) "
+    r"(?:handles?|wheels?|straps?|zippers?|zips?|clasps?|locks?|lids?|linings?|legs?|doors?|bridges?|hinges?|strings?|"
+    r"frames?|seats?|shades?|glass|pedals?|chains?|drawers?|keys?|corners?|brakes?)|"
+    rf"(?:{_EN_DEFECT}))|"
+    rf"med (?:ett |en )?(?:(?:{_SV_CONDITION}) (?:handtag|hjul|lås|dragkedjor|dragkedja|spännen?|ben|dörr(?:ar)?|"
+    r"ram(?:ar)?|sits(?:ar)?|skärm(?:ar)?|glas|pedal(?:er)?|kedj(?:a|or)|gångjärn|lock|låda|band|broms(?:ar)?)|"
+    rf"(?:{_SV_DEFECT}))|"
+    r"con (?:el |la |los |las |una? )?(?:(?:asas?|ruedas?|cierres?|cremalleras?|correas?|tapas?|hebillas?|patas?|puertas?|"
+    r"cuadros?|marcos?|asientos?|pantallas?|cristal(?:es)?|pedal(?:es)?|cadenas?|bisagras?|frenos?|cajón|llaves?) "
+    rf"(?:{_ES_CONDITION})|(?:{_ES_DEFECT})))$",
     re.I,
 )

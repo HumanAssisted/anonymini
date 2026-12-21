@@ -14,6 +14,7 @@ from .descriptions import (
     PRODUCT_HEAD,
     PRODUCT_MODIFIER,
     SELF_DESCRIPTION,
+    SV_SUBJECT,
     detail_kind,
 )
 from .references import object_links, ordinary_reference, spans_joined_by_relation
@@ -43,6 +44,11 @@ PROTECTED = re.compile(
     r"accept\w*|withdr\w*|draft|review\w*|declin\w*|ow(?:e[ds]?|ing)|paid|pay|will|can|"
     r"promis(?:e[sd]?|ing)|lovar|lovat|lovades?|löften?|promet\w*|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
+    r"föresl(?:å|og|ag)\w*|erbjud\w*|erbjöd\w*|accepter\w*|avböj\w*|bestri[dt]\w*|återkall\w*|"
+    r"utkast\w*|samtyck\w*|betal\w*|skyldig[a]?|underteckn\w*|signer\w*|lovade|"
+    r"propon\w*|propus\w*|propuest[ao]s?|ofrec\w*|ofert[ao]s?|acuerd\w*|acord\w*|consient\w*|"
+    r"aprob\w*|aprueb\w*|neg(?:ar|ué|ó|ado|ada|amos)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
+    r"pag(?:ar\w*|[oaéó]|amos|aron|ué|ues?|ad[oa]s?)|deb(?:[oe]|en|emos|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
     re.I,
 )
@@ -789,7 +795,14 @@ class Renderer:
         if (
             unfinished_object(result)
             or any(
-                not m["origin"] or m.start("initial") not in destinations
+                not m["origin"]
+                or (
+                    m.start("initial") not in destinations
+                    and not (
+                        LANGUAGES[self.index] == "sv"
+                        and SV_SUBJECT.match(result, m.start("origin"))
+                    )
+                )
                 for m in PARTIAL_DESCRIPTION.finditer(result)
             )
             or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))
@@ -856,6 +869,7 @@ _DAMAGE_WORDS = {
         "fläcken",
         "spricka",
         "sprickan",
+        "skada",
         "skadan",
     },
     "es": {"abolladura", "arañazo", "mancha", "grieta", "daño"},

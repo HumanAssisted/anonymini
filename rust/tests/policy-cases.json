@@ -72,5 +72,14 @@
   {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"€3-5 millones."}]},"reject":"residual"},
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"$3 to 5 hundred."}]},"reject":"residual"},
   {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"€3-5 miljarder."}]},"reject":"residual"},
-  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"My account is GB00 TEST 0000 0000 0000 00. I dispute the fee."}]},"output":["My account is [ACCOUNT_1]. I dispute the fee."]}
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"My account is GB00 TEST 0000 0000 0000 00. I dispute the fee."}]},"output":["My account is [ACCOUNT_1]. I dispute the fee."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"My suitcase with a scratched handle needs repair."}]},"output":["My suitcase with a scratched handle needs repair."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Mi maleta con un asa rayada necesita una reparación."}]},"output":["Mi maleta con un asa rayada necesita una reparación."]},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Jag lämnade min resväska med ett buckligt spänne där."}]},"output":["Jag lämnade min resväska med ett buckligt spänne där."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"The Bright-Red suitcase with a silver clasp arrived."},{"speaker":"B","text":"Where is the red one?"}]},"reject":"ambiguous"},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"Den gröna resväskan med ett målat spänne de tog är min."}]},"output":["[SUITCASE_1] de tog är min."]},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Den ljusgröna resväskan med ett målat spänne stod där."},{"speaker":"B","text":"Ta den gröna efter lunch."}]},"output":["[SUITCASE_1] stod där.","Ta [SUITCASE_1] efter lunch."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I kept my suitcase with an engraved clasp without permission."}]},"output":["I kept my [SUITCASE_1] without permission."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Guardé mi maleta con una hebilla grabada sin permiso."}]},"output":["Guardé mi [SUITCASE_1] sin permiso."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"The bright-red suitcase with a silver clasp arrived."},{"speaker":"B","text":"Where is the red one?"}]},"output":["[SUITCASE_1] arrived.","Where is [SUITCASE_1]?"]}
 ]

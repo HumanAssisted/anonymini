@@ -68,3 +68,56 @@ class ObjectTests(unittest.TestCase):
             self.assertEqual(result["claim_preserved"], 0)
             self.assertEqual(result["returned"], returned)
             self.assertEqual(result["claim_lost_on_return"], returned)
+
+    def test_overlong_object_prediction_cannot_erase_a_decision(self):
+        from anonymini.pipeline import _trace_draft
+        from anonymini.schema import Reject
+
+        # The detector incorrectly includes the speaker's whole clause.
+        for language, subject, verbs in (
+            ("en", "For that chair I", "propose accept promise withdrew approved rejected paid"),
+            (
+                "sv",
+                "För stolen",
+                "föreslår accepterar lovar återkallar godkände bestrider betalade",
+            ),
+            ("es", "Por la silla", "propongo acepto prometo retiré aprobé impugno pagué"),
+        ):
+            for verb in verbs.split():
+                with self.subTest(language=language, verb=verb):
+                    ending = {"en": " the deposit", "sv": " jag depositionen", "es": " el depósito"}
+                    text = f"{subject} {verb}{ending[language]}"
+                    row = {"language": language, "turns": [text + ".", "OK."]}
+                    bad = suite.Replay(row, [[Span(0, len(text), "DETAIL")], []])
+                    with self.assertRaisesRegex(Reject, "^meaning$"):
+                        _trace_draft(suite.request(row), bad)
+
+    def test_gold_anchors_do_not_supply_a_single_follow_up_link(self):
+        totals = suite.compare()
+        self.assertEqual(totals["oracle"]["all"]["exact"], 72)
+        self.assertEqual(totals["oracle"]["all"]["link_cases_right"], 42)
+        self.assertEqual(totals["oracle"]["all"]["ambiguity_preserved"], 6)
+        for name in ("oracle", "rules"):
+            self.assertEqual(totals[name]["control"]["untouched"], 24)
+            self.assertEqual(totals[name]["all"]["claim_lost_on_return"], 0)
+
+    def test_reviewed_seed_changes_only_add_a_gold_object_to_the_date(self):
+        from research import review, supplement
+        from research.corpus import digest
+
+        receipts = review.decisions(supplement.LEDGER)
+        seen = set()
+        for row, _ in supplement.proposals():
+            key = row["id"]
+            if key not in review._SEED_REVIEWS:
+                continue
+            original, updated = review._SEED_REVIEWS[key]
+            current = review.ticket(row)
+            self.assertEqual(receipts[key]["binding"], updated)
+            self.assertEqual(current["binding"], updated)
+            self.assertEqual(current["seed"], row["spans"])
+            self.assertEqual([s["kind"] for s in current["seed"]], ["DETAIL", "DATE"])
+            self.assertEqual(digest([row, current["seed"][1:], current["target"]]), original)
+            self.assertNotEqual(digest([row, current["seed"], current["target"] + "!"]), updated)
+            seen.add(key)
+        self.assertEqual(seen, set(review._SEED_REVIEWS))

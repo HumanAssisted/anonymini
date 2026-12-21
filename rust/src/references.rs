@@ -49,6 +49,9 @@ pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) ->
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
             if rx!(r"[A-ZÀ-ÖØ-Þ]").has(&after_initial)?
                 || p.regex["QUALIFIER"].begins(&text[m.end()..])?
+                    && !(lang == "sv"
+                        && p.regex["SV_SUBJECT"]
+                            .begins(text[m.end()..].trim_start_matches([' ', ',']))?)
             {
                 return Ok(false);
             }
@@ -86,14 +89,13 @@ pub(crate) fn joined_by_relation(
 
 fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
     let head = rx!(r"\b(?:with|med|con|que|bearing)\b").before(value)?;
-    let Some(m) = p.local("COLOR", lang)?.find(head)? else {
+    let Some(m) = p.local("COLOR", lang)?.captures(head)? else {
         return Ok(String::new());
     };
     let mut color = m
-        .as_str()
-        .rsplit('-')
-        .next()
+        .name("hue")
         .ok_or("model")?
+        .as_str()
         .replace("grey", "gray");
     if lang == "sv" && !matches!(color.as_str(), "lila" | "rosa") && color.ends_with('a') {
         color.pop();
