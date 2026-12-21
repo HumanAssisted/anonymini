@@ -1,6 +1,7 @@
 """Compare complete CPU development runs. Export aggregate counts and digests only.
 
-Use --parent once per unadapted run (including rules), then --fit RUN REPORT
+Use --suite roles to audit the matched meaning groups, or the default all
+for earlier context studies. Use --parent once per unadapted run (including rules), then --fit RUN REPORT
 for each continuation. Each REPORT is produced alongside the adapter. Inputs
 are local experiment records. Checks catch stale or mixed experiments but
 cannot authenticate the operator or prove a self-reported run took place.
@@ -13,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 from anonymini.schema import LANGUAGES, strict_json
-from research import privacy, reasons
+from research import privacy, reasons, role_training, roles
 from research.corpus import SEED, digest
 from research.infer import CONTINUATIONS, MODELS
 
@@ -154,6 +155,108 @@ def results(r, rules):
     return scores
 
 
+ROLE_COUNTS = (
+    "rows change change_returned change_right keep keep_returned keep_right "
+    "controls controls_returned untouched_controls returned exact exposed probed "
+    "incomplete non_mention_overwritten changed_keep overedited refused marks"
+)
+ROLE_GROUPS = " groups group_exact group_returned"
+
+
+def role_counts(row, rules, *, n, keep, width=None):
+    fields = ROLE_COUNTS
+    if not rules:
+        fields += " raw_scored raw_refused raw_exact raw_tp raw_fn raw_fp"
+    if width:
+        fields += ROLE_GROUPS + ("" if rules else " group_raw_exact")
+    v = select(row, fields)
+    require(
+        v["rows"] == n == v["keep"] + v["change"] == v["returned"] + v["refused"]
+        and v["marks"] == v["change"] == n - keep
+        and v["keep"] == v["controls"] == keep
+        and v["change_right"] <= v["change_returned"] <= v["change"]
+        and v["change_returned"] + v["keep_returned"] == v["returned"]
+        and v["keep_returned"] == v["controls_returned"] <= keep
+        and v["untouched_controls"] + v["overedited"] == v["keep_returned"]
+        and v["changed_keep"] <= v["overedited"]
+        and v["keep_right"] <= v["untouched_controls"]
+        and v["change_right"] + v["keep_right"] <= v["exact"] <= v["returned"]
+        and v["exposed"] <= v["probed"] <= v["change_returned"]
+        and v["incomplete"] <= v["change_returned"]
+        and v["non_mention_overwritten"] <= v["returned"]
+        and v["overedited"] + v["exposed"] + v["exact"] <= v["returned"]
+    )
+    if not rules:
+        require(
+            v["raw_tp"] + v["raw_fn"] == v["marks"]
+            and v["raw_scored"] + v["raw_refused"] == n
+            and v["raw_exact"] <= v["raw_scored"]
+        )
+    if width:
+        require(v["group_exact"] <= v["group_returned"] <= v["groups"])
+        # Width one denotes totals over mixed pairs and triples. The
+        # per-topic bounds and all language margins are checked below.
+        if width > 1:
+            require(width * v["groups"] == n)
+            for field in ("exact", "returned") + (() if rules else ("raw_exact",)):
+                require(
+                    max(0, v[field] - (width - 1) * v["groups"])
+                    <= v["group_" + field]
+                    <= v[field] // width
+                )
+    return v
+
+
+def role_results(r, rules):
+    """Check all intersections before releasing counts, never examples."""
+    require(r["role_edition"] == roles.lineage())
+    raw = r["roles"]
+    totals = {}
+    # 16 groups of each topic per language. A price vs. key has no control.
+    for language in (*LANGUAGES, "all"):
+        parts = {}
+        n = 16 * (len(LANGUAGES) if language == "all" else 1)
+        for topic, options in roles.KINDS.items():
+            key = topic if language == "all" else language + "/" + topic
+            part = parts[key] = role_counts(
+                raw[key],
+                rules,
+                n=n * len(options),
+                keep=n * options.count("KEEP"),
+                width=len(options),
+            )
+            if language == "all":
+                same_totals(part, (totals[lang + "/" + topic] for lang in LANGUAGES))
+        totals[language] = role_counts(raw[language], rules, n=n * 9, keep=n * 3, width=1)
+        same_totals(totals[language], parts.values())
+        totals.update(parts)
+    by_role = {}
+    for role, n in (("PERSON", 48), ("ID", 144), ("AGE", 48), ("MONEY", 48), ("KEEP", 144)):
+        by_role[role] = role_counts(
+            raw["role/" + role], rules, n=n, keep=n if role == "KEEP" else 0
+        )
+    same_totals({k: totals["all"][k] for k in by_role["ID"]}, by_role.values())
+    fields = "cases returned refused unchanged overedited"
+    if not rules:
+        fields += " raw_any_flagged raw_number_flagged raw_refused"
+    controls = {}
+    for lang in GROUPS:
+        data = r["quantities"]
+        sub = data if lang == "all" else data["languages"][lang]
+        item = controls[lang] = select(sub, fields)
+        n = 36 if lang == "all" else 12
+        require(
+            item["cases"] == n == item["returned"] + item["refused"]
+            and item["unchanged"] + item["overedited"] == item["returned"]
+        )
+        if not rules:
+            require(
+                item["raw_number_flagged"] <= item["raw_any_flagged"] <= n - item["raw_refused"]
+            )
+    same_totals(controls["all"], (controls[k] for k in LANGUAGES))
+    return {"roles": totals, "by_role": by_role, "quantities": controls}
+
+
 def expected_base(size):
     from anonymini import model
     from research import gemma4, mbert, qwen, scale
@@ -170,7 +273,8 @@ def verified_fit(r, parent, fit, designs, check):
     size = r["size"]
     choice = r["selection"]
     arm = choice["arm"]
-    require(arm in reasons.ARMS and size in CONTINUATIONS)
+    expected_arms = role_training.ARMS if r.get("suite") == "roles" else reasons.ARMS
+    require(arm in expected_arms and size in CONTINUATIONS)
     require(
         choice["parent"] == parent["adapter_sha256"]
         and choice["plan_sha256"] == fit["binding"] == digest(fit["plan"])
@@ -183,6 +287,18 @@ def verified_fit(r, parent, fit, designs, check):
     if arm not in designs:
         designs[arm] = adaptation.inputs(arm, selection, check)[3]
     args = argparse.Namespace(size=size, arm=arm, expected_sha256=choice["parent"])
+    if arm in role_training.ARMS:
+        objective = {
+            "roles_token": "bio_token",
+            "roles_row": "bio_row",
+            "roles_context": "bio_token_plus_context",
+        }[arm]
+        require(fit["loss_objective"] == objective)
+        require(
+            digest(designs[arm]["overlap"])
+            == r["input_audit_sha256"]
+            == parent["input_audit_sha256"]
+        )
     plan = adaptation.recipe(args, selection, designs[arm])
     # Fit and comparison may happen on different machines. The fit and
     # reloaded score must agree. Do not export environment data.
@@ -211,19 +327,21 @@ def selection_id(choice):
     }
 
 
-def compare(parents, fits, check):
+def compare(parents, fits, check, *, suite="all"):
     from research.resources import THREADS
 
+    require(suite in {"all", "roles"})
     runs = {}
     designs = {}
     ids = None
     digest_by_kind = {}
     reference = {}
+    audit_id = None
     for r, fit in [(p, None) for p in parents] + list(fits):
         check()
         size = r["size"]
         rules = size == "rules"
-        require(size in (*MODELS, "rules") and r["scope"] == "development" and r["suite"] == "all")
+        require(size in (*MODELS, "rules") and r["scope"] == "development" and r["suite"] == suite)
         require(
             r["edition"] == privacy.lineage()
             and r["decoder"] == (None if rules else CONTEXT_CONFIG)
@@ -239,6 +357,8 @@ def compare(parents, fits, check):
             "implementation": r["implementation"],
             **results(r, rules),
         }
+        if suite == "roles":
+            record.update(role_results(r, rules))
         key = size
         if rules:
             require(fit is None and r["adapter_sha256"] is None)
@@ -248,8 +368,20 @@ def compare(parents, fits, check):
             choice = r["selection"]
             source = selection_id(choice)
             if ids is None:
-                challengers.validation(choice, check)
+                train, val = challengers.validation(choice, check)
+                if suite == "roles":
+                    from research import edge
+
+                    from .role_overlap import complete
+
+                    audit_id = digest(
+                        complete(
+                            roles.reviewed(), train, val, edge.reviewed_rows(), privacy.reviewed()
+                        )
+                    )
                 ids = source
+            if suite == "roles":
+                require(r["input_audit_sha256"] == audit_id)
             require(source == ids)
             check_validation(r["validation"])
             record.update(
@@ -279,6 +411,7 @@ def compare(parents, fits, check):
         "contrasts": privacy.lineage(),
         "ownership_sha256": ownership.PIN,
         "retired_sha256": frontier.DATA_SHA,
+        **({"role_edition": roles.lineage(), "suite": "roles"} if suite == "roles" else {}),
         "inputs": ids,
         "schedules": designs,
         "runs": runs,
@@ -290,6 +423,7 @@ def main():
     from research.resources import check_pressure, single_job
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--suite", choices=("all", "roles"), default="all")
     parser.add_argument("--parent", action="append", type=Path, required=True)
     parser.add_argument(
         "--fit", action="append", nargs=2, metavar=("RUN", "REPORT"), type=Path, default=[]
@@ -297,7 +431,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     vacant(args.output)
-    if len(args.parent) > 1 + len(MODELS) or len(args.fit) > len(CONTINUATIONS) * len(reasons.ARMS):
+    arms = role_training.ARMS if args.suite == "roles" else reasons.ARMS
+    if len(args.parent) > 1 + len(MODELS) or len(args.fit) > len(CONTINUATIONS) * len(arms):
         parser.error("too many comparisons")
     with single_job():
         offline()
@@ -313,6 +448,7 @@ def main():
             [read(p) for p in args.parent],
             [(read(p), read(q)) for p, q in args.fit],
             check_pressure,
+            suite=args.suite,
         )
         write_new(args.output, report)
 

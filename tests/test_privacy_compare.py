@@ -123,6 +123,114 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.verified_fit(r, parent, fit, designs, lambda: None)
 
+    def test_one_triple_or_two_correct_rows_is_not_a_complete_group(self):
+        # Six rows, two of each semantic role, only four exact.
+        row = {
+            "rows": 6,
+            "groups": 2,
+            "keep": 2,
+            "change": 4,
+            "change_returned": 4,
+            "controls": 2,
+            "controls_returned": 2,
+            "keep_returned": 2,
+            "untouched_controls": 2,
+            "returned": 6,
+            "probed": 4,
+            "marks": 4,
+            "exact": 4,
+            "group_returned": 2,
+            "raw_scored": 6,
+            "raw_exact": 6,
+            "raw_tp": 4,
+            "group_raw_exact": 2,
+        }
+        for group_exact in (0, 1):
+            v = report.role_counts(dict(row, group_exact=group_exact), False, n=6, keep=2, width=3)
+            self.assertEqual(v["group_exact"], group_exact)
+        for k, value in (
+            ("group_exact", 2),
+            ("group_raw_exact", 1),
+            ("groups", 3),
+            ("change_returned", 3),
+            ("exposed", 3),
+            ("controls_returned", 1),
+            ("raw_scored", False),
+        ):
+            with self.subTest(k=k), self.assertRaises(ValueError):
+                report.role_counts(dict(row, **{k: value}), False, n=6, keep=2, width=3)
+
+    def test_role_margins_and_quantities_bind_all_outputs(self):
+        from copy import deepcopy
+
+        from research import roles
+
+        raw = {}
+        for lang in report.GROUPS:
+            n = 48 if lang == "all" else 16
+            raw[lang] = {
+                "rows": n * 9,
+                "refused": n * 9,
+                "keep": n * 3,
+                "controls": n * 3,
+                "change": n * 6,
+                "marks": n * 6,
+                "groups": n * 4,
+            }
+            for topic, labels in roles.KINDS.items():
+                m = n * len(labels)
+                k = n * labels.count("KEEP")
+                name = topic if lang == "all" else lang + "/" + topic
+                raw[name] = {
+                    "rows": m,
+                    "groups": n,
+                    "refused": m,
+                    "keep": k,
+                    "controls": k,
+                    "change": m - k,
+                    "marks": m - k,
+                }
+        for label in ("KEEP", "AGE", "ID", "PERSON", "MONEY"):
+            n = 144 if label in ("KEEP", "ID") else 48
+            k = n if label == "KEEP" else 0
+            raw["role/" + label] = {
+                "rows": n,
+                "refused": n,
+                "keep": k,
+                "change": n - k,
+                "controls": k,
+                "marks": n - k,
+            }
+        score = {
+            "roles": raw,
+            "role_edition": roles.lineage(),
+            "quantities": {
+                "cases": 36,
+                "refused": 36,
+                "languages": {k: {"cases": 12, "refused": 12} for k in report.LANGUAGES},
+            },
+        }
+        self.assertEqual(report.role_results(score, True)["roles"]["all"]["refused"], 432)
+        for section in ("sv/surface", "en", "age", "role/ID"):
+            bad = deepcopy(score)
+            bad["roles"][section]["refused"] -= 1
+            bad["roles"][section].update(returned=1, change_returned=1)
+            with self.assertRaises(ValueError):
+                report.role_results(bad, True)
+        with self.assertRaises(ValueError):
+            report.role_results(
+                dict(score, quantities={"cases": 36, "returned": 36, "refused": 36}), True
+            )
+        with self.assertRaises(ValueError):
+            report.role_results(dict(score, role_edition={}), True)
+        with self.assertRaises(ValueError):
+            report.compare(
+                [{"size": "rules", "scope": "development", "suite": "all"}],
+                [],
+                lambda: None,
+                suite="roles",
+            )
+
     def test_input_digests_cannot_be_paths_or_free_text(self):
         with self.assertRaises(ValueError):
             report.pin("/private/data.json")
