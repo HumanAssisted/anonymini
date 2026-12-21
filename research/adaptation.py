@@ -97,7 +97,9 @@ def recipe(args, selection, design):
             )
         ),
     ]
-    files.append(root / "reasons.py")
+    files.extend([root / "reasons.py", root.parent / "evaluation" / "diagnostics.py"])
+    if args.size == "mbert":
+        files.append(root / "mbert.py")
     return {
         "scope": "development-continuation-v4",
         "context_edition": privacy.lineage() if args.arm in reasons.ARMS else None,
@@ -278,11 +280,13 @@ def score(model, val, check, *, exploratory=False):
 
 
 def destinations(args):
-    from .infer import GEMMA
+    from .infer import CONTINUATIONS
 
     validate_arguments(args)
-    if args.size not in GEMMA or (getattr(args, "exploratory", False) and not args.score_only):
-        raise ValueError("exploration is a separate Gemma evaluation")
+    if args.size not in CONTINUATIONS or (
+        getattr(args, "exploratory", False) and not args.score_only
+    ):
+        raise ValueError("exploration requires a separate evaluation")
     if bool(args.resume_from) != bool(args.resume_sha256):
         raise ValueError("resume requires both a snapshot and its digest")
     if args.resume_from is not None and (
@@ -365,6 +369,7 @@ def score_only(args):
                         for f in (
                             "adaptation.py",
                             "reasons.py",
+                            "mbert.py",
                             "train.py",
                             "infer.py",
                             "expanded.py",
@@ -460,7 +465,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    model_arguments(parser, gemma_only=True)
+    model_arguments(parser, continuation=True)
     parser.add_argument("--score-only", action="store_true")
     parser.add_argument(
         "--exploratory",

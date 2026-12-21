@@ -38,11 +38,12 @@ def write_result(result):
 
 GEMMA = ("270m", "1b", "e2b")
 MODELS = (*GEMMA, "qwen2b", "mbert")
+CONTINUATIONS = (*GEMMA, "mbert")
 DISK_BACKED = ("e2b", "qwen2b")
 
 
-def model_arguments(parser, *, gemma_only=False):
-    parser.add_argument("--size", action=_Once, choices=GEMMA if gemma_only else MODELS)
+def model_arguments(parser, *, continuation=False):
+    parser.add_argument("--size", action=_Once, choices=CONTINUATIONS if continuation else MODELS)
     parser.add_argument("--adapter", type=directory, action=_Once, help="local adapter directory")
     parser.add_argument("--expected-sha256", action=_Once, help="trusted adapter digest")
 
@@ -64,13 +65,30 @@ def load_pinned(args):
     """Only the operator may select the model. Never dispatch from file content."""
     validate_arguments(args)
     if args.size == "qwen2b":
-        from .qwen import load
+        from .qwen import check_load, load
 
-        return load(args.adapter, args.expected_sha256)
+        model, meta = load(args.adapter, args.expected_sha256)
+        try:
+            check_load()
+        except BaseException:
+            model.close()
+            raise
+        return model, meta
 
     if args.size == "mbert":
-        from .mbert import load
+        from anonymini.model import _read
 
+        from .mbert import implementation, load
+
+        # Reject stale training code before allocating the encoder. The
+        # loader also rechecks the exact manifest used to decode the weights.
+        try:
+            meta = strict_json(_read(args.adapter / "adapter.json", 65536))
+        except (Reject, OSError):
+            raise Reject("incompatible_adapter") from None
+        fit = meta.get("experiment") if isinstance(meta, dict) else None
+        if not isinstance(fit, dict) or fit.get("challenger_code") != implementation():
+            raise Reject("incompatible_adapter")
         return load(args.adapter, args.expected_sha256)
 
     from .expanded import load_experiment

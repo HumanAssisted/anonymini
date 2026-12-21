@@ -50,17 +50,19 @@ def write_new(path, data):
 @contextmanager
 def development_model(args, *, training=False):
     """Load a pinned experiment for diagnostics or a guarded development continuation."""
-    from research.infer import DISK_BACKED, GEMMA, load_pinned
+    from research.infer import CONTINUATIONS, DISK_BACKED, load_pinned
     from research.pack import clean_progress, clean_recipe, offline
 
-    if training and args.size not in GEMMA:
-        raise ValueError("the continuation study uses Gemma only")
+    if training and args.size not in CONTINUATIONS:
+        raise ValueError("unsupported continuation backbone")
 
     def check():
         if training:
             from research.scale import budget as fit_budget
 
-            return fit_budget(args.output.parent, args.size)["peak_mib"]
+            # mBERT uses the same 4 GiB resident limit as the small Gemma fit.
+            size = "270m" if args.size == "mbert" else args.size
+            return fit_budget(args.output.parent, size)["peak_mib"]
         return budget(args.output.parent, args.size)
 
     with single_job():

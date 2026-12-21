@@ -275,10 +275,10 @@ class DevelopmentTests(unittest.TestCase):
                     self.fail("challenger must be an expanded fit")
                 self.assertEqual(qmodel.close.call_count, 2)
                 with (
-                    self.assertRaisesRegex(ValueError, "uses Gemma only"),
+                    self.assertRaisesRegex(ValueError, "unsupported continuation"),
                     development_model(args, training=True),
                 ):
-                    self.fail("challenger cannot enter an adaptation arm")
+                    self.fail("the Qwen runner cannot enter an adaptation arm")
                 self.assertEqual(load.call_count, 2)
 
     def test_length_mismatch_fails_before_scoring(self):

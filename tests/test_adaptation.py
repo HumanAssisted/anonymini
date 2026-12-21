@@ -135,6 +135,9 @@ class Matching(unittest.TestCase):
                 on_pressure=None,
             )
             destinations(ns)
+            destinations(Namespace(**{**vars(ns), "size": "mbert", "arm": "pairs_reason"}))
+            with self.assertRaisesRegex(ValueError, "separate evaluation"):
+                destinations(Namespace(**{**vars(ns), "size": "qwen2b", "arm": "pairs_reason"}))
             with self.assertRaisesRegex(ValueError, "exploration"):
                 destinations(Namespace(**{**vars(ns), "exploratory": True}))
             snapshot = root / "snapshot"

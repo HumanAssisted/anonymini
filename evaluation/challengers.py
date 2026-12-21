@@ -19,7 +19,7 @@ from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, parse
 from research import privacy
 from research.corpus import SEED, annotations, digest
-from research.infer import DISK_BACKED, GEMMA, model_arguments, validate_arguments
+from research.infer import CONTINUATIONS, DISK_BACKED, model_arguments, validate_arguments
 from research.resources import runtime_limits, single_job
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, render_with_replacements
 
@@ -268,7 +268,7 @@ def run(args):
     if args.adapter and args.output.resolve().is_relative_to(args.adapter.resolve()):
         raise ValueError("write outside the adapter")
     if args.plan_sha256 is not None and (
-        args.size not in GEMMA or not re.fullmatch("[0-9a-f]{64}", args.plan_sha256)
+        args.size not in CONTINUATIONS or not re.fullmatch("[0-9a-f]{64}", args.plan_sha256)
     ):
         raise ValueError("invalid development plan")
     report = {

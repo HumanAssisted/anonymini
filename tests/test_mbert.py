@@ -1,6 +1,7 @@
 """Offline mBERT regressions. Tiny random tensors, no network or external weights."""
 
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -44,10 +45,17 @@ class EncoderTests(unittest.TestCase):
 
         model = Mock(code=mbert.implementation())
         args = Namespace(size="mbert", adapter=Path("unused"), expected_sha256="a" * 64)
-        with patch.object(mbert, "_load_checked") as load:
+        with patch.object(mbert, "_load_checked") as load, patch("anonymini.model._read") as read:
             with self.assertRaisesRegex(Reject, "incompatible_adapter"):
                 mbert.load(args.adapter, "")
             load.assert_not_called()
+            for blob in (b"bad", b"{}", b"[]", b'{"experiment":{"challenger_code":{}}}'):
+                read.return_value = blob
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    infer.load_pinned(args)
+                load.assert_not_called()
+            read.assert_called_with(args.adapter / "adapter.json", 65536)
+            read.return_value = json.dumps({"experiment": {"challenger_code": model.code}}).encode()
             for exp in (None, [], {}, {"challenger_code": {}}):
                 load.return_value = model, {"experiment": exp}
                 with self.assertRaisesRegex(Reject, "incompatible_adapter"):

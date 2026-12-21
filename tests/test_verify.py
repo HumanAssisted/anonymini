@@ -263,6 +263,12 @@ class ResearchInferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(Reject, "arguments"):
                 infer.load_pinned(args)
             qwen.load.assert_called_once()
+            qwen.check_load.assert_called_once_with()
+            args.expected_sha256 = "1" * 64
+            qwen.check_load.side_effect = SystemExit("pressure")
+            with self.assertRaisesRegex(SystemExit, "pressure"):
+                infer.load_pinned(args)
+            self.assertEqual(model.close.call_count, 2)
 
     def test_bad_arguments_never_reach_loader_or_echo_arguments(self):
         for module, args in (
