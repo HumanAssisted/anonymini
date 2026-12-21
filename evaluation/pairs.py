@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from anonymini.audit import LABEL
+from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, strict_json
 
@@ -149,6 +149,13 @@ def assess(row, model, *, reasons=None):
         counts["ambiguous"] = 1
         counts["ambiguity_preserved"] = int(returned and output[i] == row["turns"][i])
         counts["ambiguous_exact"] = int(exact)
+    if "claim" in row:
+        i, fragment = row["claim"]
+        counts["claims"] = 1
+        counts["claim_preserved"] = int(returned and fragment in output[i])
+        counts["claim_lost_on_return"] = int(returned and fragment not in output[i])
+        counts["probed_returns"] = int(returned and bool(row["probes"]))
+        counts["exposed"] = int(returned and bool(probe_hits(output, row["probes"])))
     links = link_scores(row["mentions"], predicted)
     counts.update(links)
     n = links["same"] + links["distinct"]
