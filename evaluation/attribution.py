@@ -105,7 +105,7 @@ def proposals(probe):
     return anchors, full
 
 
-def measure(probe, detector):
+def measure(probe, detector, *, follow_turn=None):
     """A missed endpoint counts against unconditional accuracy, including on refusal."""
     source = probe.source
     stats = Counter(cases=1, marks=len(probe.mentions))
@@ -152,6 +152,24 @@ def measure(probe, detector):
             changed = any(s.start < b and a < s.end for s, _ in edits[i])
             stats[purpose + ("_overwritten" if changed else "_kept")] += 1
     stats.update(relations(probe.mentions, predicted, output is not None, same_turn=False))
+    if follow_turn is not None:
+        follow = [s for s in probe.mentions if s[0] == follow_turn]
+        anchors = [s for s in probe.mentions if s[0] < follow_turn]
+        if len(follow) != 1 or len(anchors) != 2:
+            raise ValueError("expected two anchors and one follow-up")
+        # Test both links to the last mention only. The initial items being
+        # different is insufficient evidence of resolving the speaker switch.
+        links = [
+            relations([s, *follow], predicted, output is not None, same_turn=False) for s in anchors
+        ]
+        if any(x["link_pairs"] != 1 for x in links):
+            raise ValueError("expected two comparable anchors")
+        stats.update(
+            follow_cases=1,
+            follow_returned=int(output is not None),
+            follow_aligned=int(all(x["aligned"] for x in links)),
+            follow_link_right=int(all(x["right"] for x in links)),
+        )
     local = relations(probe.mentions, predicted, output is not None, same_turn=True)
     stats.update({"within_" + key: count for key, count in local.items()})
     return stats

@@ -70,10 +70,45 @@ class OwnershipTests(unittest.TestCase):
         self.assertEqual(metrics["rules"]["both_link_cases_right"], 0)
         self.assertEqual(metrics["first"]["both_exact"], 1)
 
+    def test_follow_ignores_ambiguous_turns_and_needs_the_right_owner(self):
+        examples = list(ownership.cases())
+        resolved = examples[0]
+        unclear = next(x for x in examples if x[1] == "unclear")
+        first = resolved[2][0]
+        self.assertTrue(any(turn == 3 and tag == "claim" for turn, _, _, tag in first.preserve))
+        groups, _ = proposals(first)
+        with patch.object(ownership, "cases", return_value=[resolved, unclear]):
+            metrics = ownership.compare()
+        counts = metrics["all"]["first"]
+        self.assertEqual(counts["cases"], 4)
+        self.assertEqual(counts["follow_cases"], 2)
+        self.assertEqual(counts["both_follow_right"], 1)
+        self.assertEqual(counts["ambiguous_kept"], 2)
+        self.assertEqual(metrics["en/own"]["first"]["pairs"], 1)
+        with (
+            patch.object(ownership, "cases", return_value=[resolved]),
+            patch.object(
+                ownership,
+                "observed_strategies",
+                return_value={"greedy": groups, "contextual": groups},
+            ) as predict,
+        ):
+            learned = ownership.compare(object())["all"]
+        predict.assert_called_once()
+        for key in ["learned", "contextual"]:
+            self.assertEqual(learned[key]["follow_link_right"], 2)
+            self.assertEqual(learned[key]["anchors"], 2)
+            self.assertEqual(learned[key]["raw_complete"], 2)
+
     def test_corrupt_roles_probes_and_unpinned_inputs(self):
         row = json.loads(ownership.PATH.read_text().splitlines()[0])
         for change in (
             {"role": "unclear"},
+            {"role": []},
+            {"follow": True},
+            {"probes": [False, {}]},
+            {"probes": None},
+            {"context": [["A", 0]]},
             {"probes": ["lost", "lost"]},
             {"follow": "missing"},
             {"role": "unknown"},

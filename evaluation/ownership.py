@@ -10,11 +10,12 @@ from anonymini.descriptions import NOUNS
 from anonymini.schema import LANGUAGES, parse, strict_json
 from research.corpus import digest
 from research.infer import model_arguments, validate_arguments
-from research.resources import single_job
+from research.resources import runtime_limits, single_job
 
 from .attribution import Probe, implementation, measure, proposals
 from .diagnostics import development_model, vacant, write_new
-from .objects import Replay
+from .hardware import hardware, python_version
+from .objects import Replay, boundaries, observed_strategies
 
 PATH = Path(__file__).with_suffix(".jsonl")
 PIN = "70a422ff314bec64d322ac1ff273a340c9dec9782c2139e1bee56ecd571b4442"
@@ -27,12 +28,28 @@ def paired(record):
     Retain the possessive and the entire claim around each noun. Unclear
     pronouns get no link, including when the last speaker changes.
     """
-    if record.keys() != {"id", "language", "kind", "role", "context", "follow", "probes"}:
+    if not isinstance(record, dict) or record.keys() != {
+        "id",
+        "language",
+        "kind",
+        "role",
+        "context",
+        "follow",
+        "probes",
+    }:
         raise ValueError("unexpected record")
     language, kind, role = record["language"], record["kind"], record["role"]
     context, clues = record["context"], record["probes"]
+    if not isinstance(clues, list) or any(
+        not isinstance(s, str) or not s.strip()
+        for s in [record["id"], language, role, kind, record["follow"], *clues]
+    ):
+        raise ValueError("invalid field")
     if not isinstance(context, list) or any(
-        not isinstance(item, list) or len(item) != 2 for item in context
+        not isinstance(item, list)
+        or len(item) != 2
+        or any(not isinstance(x, str) or not x.strip() for x in item)
+        for item in context
     ):
         raise ValueError("invalid context")
     owners = [s for s, _ in context[:2]]
@@ -44,7 +61,6 @@ def paired(record):
         or sorted(owners) != ["A", "B"]
         or len(clues) != 2
         or len(set(clues)) != 2
-        or any(not x.strip() for x in clues)
     ):
         raise ValueError("invalid contrast")
     for speaker in ("A", "B"):
@@ -71,6 +87,9 @@ def paired(record):
                 mentions.append((i, len(before), len(before) + len(phrase), tag))
                 expected = before + tag + after
                 text = before + phrase + after
+                for a, b in ((0, len(before)), (len(before) + len(phrase), len(text))):
+                    if text[a:b].strip():
+                        keep.append((i, a, b, "claim" if i == 3 else "context"))
             target.append(expected)
             turns.append({"speaker": author, "text": text})
         source = parse({"view": "shared", "language": language, "turns": turns})
@@ -103,30 +122,61 @@ def cases():
 def compare(model=None, check=lambda: None):
     totals = defaultdict(lambda: defaultdict(Counter))
     for lang, role, pair in cases():
-        for method in ("rules", "first") if model is None else ("learned",):
-            check()
+        check()
+        # These decoders see only the same ordered texts and language.
+        # The merger and renderer always run twice with the actual speakers.
+        turns = [t.text for t in pair[0].source.turns]
+        anchors, _ = proposals(pair[0])
+        if model is None:
+            variants = {"rules": None, "first": anchors}
+        else:
+            variants = observed_strategies(pair[0].source, model, check, ablate=True)
+            variants["learned"] = variants.pop("greedy")
+        for method, groups in variants.items():
             both = []
             for probe in pair:
-                detector = model
-                if method == "first":
-                    groups, _ = proposals(probe)
-                    detector = Replay({"turns": [t.text for t in probe.source.turns]}, groups)
-                stats = measure(probe, detector)
+                detector = Replay({"turns": turns}, groups) if groups is not None else None
+                stats = measure(probe, detector, follow_turn=3 if role != "unclear" else None)
                 both.append(stats)
-            combined = both[0] + both[1]
-            combined.update(pairs=1, both_exact=int(combined["exact"] == 2))
+            combined = Counter()
+            for stats in both:
+                combined.update(stats)
+            if model is not None:
+                # One boundary audit per two-direction pair, before any identity assignment.
+                combined.update(boundaries(anchors, groups, turns))
+            combined.update(
+                pairs=1,
+                both_exact=int(combined["exact"] == 2),
+                one_exact=int(combined["exact"] == 1),
+            )
             if role != "unclear":
                 combined.update(
-                    resolvable_pairs=1, both_link_cases_right=int(combined["link_cases_right"] == 2)
+                    resolvable_pairs=1,
+                    both_link_cases_right=int(combined["link_cases_right"] == 2),
+                    both_follow_right=int(combined["follow_link_right"] == 2),
                 )
-            for group in ("all", lang, role):
+            for group in ("all", lang, role, f"{lang}/{role}"):
                 totals[group][method].update(combined)
     return totals
 
 
 def fingerprint(rules):
+    root = Path(__file__).resolve().parents[1]
     return digest(
-        [implementation(rules=rules), PIN, hashlib.sha256(Path(__file__).read_bytes()).hexdigest()]
+        [
+            implementation(rules=rules),
+            PIN,
+            *[
+                hashlib.sha256((root / f).read_bytes()).hexdigest()
+                for f in (
+                    "evaluation/ownership.py",
+                    "research/infer.py",
+                    "research/resources.py",
+                    "research/qwen.py",
+                    "research/mbert.py",
+                )
+            ],
+        ]
     )
 
 
@@ -143,9 +193,17 @@ def main():
         "size": args.size or "rules",
     }
     if args.size:
+        python_version()
         with development_model(args) as (model, selection, check):
             result.update(
-                adapter=args.expected_sha256, selection=selection, results=compare(model, check)
+                adapter=args.expected_sha256,
+                selection=selection,
+                base=model.base,
+                base_revision=model.revision,
+                hardware=hardware(),
+                limits=runtime_limits(),
+                results=compare(model, check),
+                peak_mib=check(),
             )
     else:
         from research.pack import offline
