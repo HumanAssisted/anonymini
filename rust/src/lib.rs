@@ -3,16 +3,21 @@
 //! an authorization to share or train. The caller must protect the output.
 //! Set VECLIB_MAXIMUM_THREADS=1 before process startup on Apple Accelerate.
 //! On Linux set OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 before startup.
-//! When other host code can also use BLAS, link a concurrency-safe build.
-//! With the OpenBLAS feature a concurrent forward pass, even on another
-//! Anonymizer in this copy of the crate, returns "busy".
+//! Set TOKENIZERS_PARALLELISM=false in the host before startup too.
+//! Cargo can unify ndarray/blas with features from other dependencies.
+//! Check the resolved features and linked libraries in the final host.
+//! On Linux enable openblas here for a shared OpenBLAS dependency. Other
+//! callers of BLAS must use a concurrency-safe build. With this feature a
+//! complete view owns one slot across all batches, even across independent
+//! workers in this copy of the crate. A competing request returns "busy".
 //! Host logging, panic hooks, swap and crash dumps must also protect source text.
 #[cfg(all(target_os = "macos", feature = "accelerate"))]
 extern crate anonymini_accelerate;
 #[cfg(all(target_os = "linux", feature = "openblas"))]
 extern crate anonymini_openblas;
 
-/// CPU execution backend selected when the host builds the library.
+/// Backend configured by this crate's features. This cannot inspect the
+/// final host's linked symbols or detect Cargo feature unification.
 pub const BACKEND: &str = if cfg!(all(target_os = "macos", feature = "accelerate")) {
     "accelerate"
 } else if cfg!(all(target_os = "linux", feature = "openblas")) {
@@ -64,7 +69,7 @@ fn hex(bytes: &[u8]) -> String {
 use std::{
     fmt,
     path::Path,
-    sync::{Mutex, TryLockError},
+    sync::atomic::{AtomicU8, Ordering},
 };
 
 /// Startup failed before any text could be processed. Deliberately omits
@@ -91,8 +96,13 @@ fn outcome(result: Checked<Vec<DraftTurn>>) -> Outcome {
     }
 }
 
-fn draft(p: &policy::Policy, view: &View, model: &model::Tagger) -> Checked<Vec<DraftTurn>> {
-    let mut groups = merge::detect(p, view, model.detector(view))?;
+fn draft(
+    p: &policy::Policy,
+    view: &View,
+    model: &model::Tagger,
+    execution: &model::Execution,
+) -> Checked<Vec<DraftTurn>> {
+    let mut groups = merge::detect(p, view, model.detector(view, execution))?;
     render::render(p, view, &mut groups)
 }
 
@@ -104,9 +114,68 @@ pub enum SlotStatus {
     Ready,
     /// Another request currently holds the slot or the shared BLAS lock.
     Busy,
-    /// A weight read or integrity check failed, or a mutex was poisoned.
+    /// A weight read or integrity check failed, or a request panicked.
     /// Stop routing work here. Check the installation and replace this worker.
     Unavailable,
+}
+
+// The immutable tagger is Send + Sync. Only requests can claim a slot.
+// A health check reads the state without competing for the reservation.
+struct Gate(AtomicU8);
+struct Reservation<'a> {
+    slot: &'a Gate,
+}
+
+impl Gate {
+    const READY: u8 = 0;
+    const BUSY: u8 = 1;
+    const FAILED: u8 = 2;
+
+    const fn new() -> Self {
+        Self(AtomicU8::new(Self::READY))
+    }
+
+    fn status(&self) -> SlotStatus {
+        match self.0.load(Ordering::Acquire) {
+            Self::READY => SlotStatus::Ready,
+            Self::BUSY => SlotStatus::Busy,
+            _ => SlotStatus::Unavailable,
+        }
+    }
+
+    fn reserve(&self) -> Checked<Reservation<'_>> {
+        match self.0.compare_exchange(
+            Self::READY,
+            Self::BUSY,
+            Ordering::Acquire,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => Ok(Reservation { slot: self }),
+            Err(Self::BUSY) => Err("busy"),
+            Err(_) => Err("unavailable"),
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let next = if std::thread::panicking() {
+            Gate::FAILED
+        } else {
+            Gate::READY
+        };
+        self.slot.0.store(next, Ordering::Release);
+    }
+}
+
+fn availability(local: SlotStatus, shared: SlotStatus, failed: bool) -> SlotStatus {
+    use SlotStatus::{Busy, Ready, Unavailable};
+    match (local, shared) {
+        _ if failed => Unavailable,
+        (Unavailable, _) | (_, Unavailable) => Unavailable,
+        (Busy, _) | (_, Busy) => Busy,
+        _ => Ready,
+    }
 }
 
 /// One local CPU inference slot. Load once and reuse in a bounded worker.
@@ -114,7 +183,8 @@ pub enum SlotStatus {
 /// "busy". Run synchronous calls outside an async executor's core threads.
 pub struct Anonymizer {
     policy: &'static policy::Policy,
-    model: Mutex<model::Tagger>,
+    model: model::Tagger,
+    slot: Gate,
 }
 
 impl Anonymizer {
@@ -155,7 +225,8 @@ impl Anonymizer {
                 .map_err(LoadError)?;
         Ok(Self {
             policy,
-            model: Mutex::new(model),
+            model,
+            slot: Gate::new(),
         })
     }
 
@@ -163,11 +234,11 @@ impl Anonymizer {
     /// A ready slot can become busy before the next call. A poisoned global
     /// OpenBLAS lock requires recycling the host process.
     pub fn status(&self) -> SlotStatus {
-        match self.model.try_lock() {
-            Err(TryLockError::WouldBlock) => SlotStatus::Busy,
-            Err(TryLockError::Poisoned(_)) => SlotStatus::Unavailable,
-            Ok(model) => model.status(),
-        }
+        availability(
+            self.slot.status(),
+            model::backend_status(),
+            self.model.failed(),
+        )
     }
 
     /// Validate and process one complete typed view. Neither aliases nor
@@ -178,23 +249,15 @@ impl Anonymizer {
         if let Err(reason) = view.validate() {
             return Outcome::Abstain { reason };
         }
-        let model = match self.model.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Outcome::Abstain { reason: "busy" },
-            Err(TryLockError::Poisoned(_)) => {
-                return Outcome::Abstain {
-                    reason: "unavailable",
-                };
+        outcome((|| {
+            let _request = self.slot.reserve()?;
+            if self.model.failed() {
+                return Err("base_checkpoint");
             }
-        };
-        if model.failed() {
-            return Outcome::Abstain {
-                reason: "base_checkpoint",
-            };
-        }
-        outcome(
-            rules::screen_view(self.policy, view).and_then(|()| draft(self.policy, view, &model)),
-        )
+            let execution = model::reserve_blas()?;
+            rules::screen_view(self.policy, view)?;
+            draft(self.policy, view, &self.model, &execution)
+        })())
     }
 
     /// For untrusted transport bytes. Rejects duplicate fields, unexpected
@@ -260,13 +323,14 @@ impl Anonymizer {
             view.validate()?;
             let p = policy::policy()?;
             rules::screen_view(p, view)?;
+            let execution = model::reserve_blas()?;
             let model = model::Tagger::for_architecture(
                 architecture,
                 base.as_ref(),
                 adapter.as_ref(),
                 pin,
             )?;
-            draft(p, view, &model)
+            draft(p, view, &model, &execution)
         })())
     }
 }
@@ -274,15 +338,49 @@ impl Anonymizer {
 // Avoid racing the OpenBLAS contention test or loading several real
 // checkpoints when a test harness schedules ignored tests concurrently.
 #[cfg(test)]
-static MODEL_TEST: Mutex<()> = Mutex::new(());
+static MODEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn polling_never_reserves_or_recovers_an_unavailable_slot() {
+        use SlotStatus::{Busy, Ready, Unavailable};
+        use std::sync::Barrier;
+        let gate = Gate::new();
+        let barrier = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..20_000 {
+                    assert!(matches!(gate.status(), Ready | Busy));
+                }
+            });
+            barrier.wait();
+            for _ in 0..20_000 {
+                let _claim = gate.reserve().unwrap();
+                assert_eq!(gate.status(), Busy);
+                assert!(matches!(gate.reserve(), Err("busy")));
+            }
+        });
+        assert_eq!(gate.status(), Ready);
+        assert_eq!(availability(Ready, Ready, true), Unavailable);
+        assert_eq!(availability(Ready, Busy, false), Busy);
+        assert_eq!(availability(Busy, Unavailable, false), Unavailable);
+        let crash = std::panic::catch_unwind(|| {
+            let _claim = gate.reserve().unwrap();
+            panic!("synthetic failure");
+        });
+        assert!(crash.is_err());
+        assert_eq!(gate.status(), Unavailable);
+        assert!(matches!(gate.reserve(), Err("unavailable")));
+    }
+
     fn shareable<T: Send + Sync>() {}
     #[test]
     fn shareable_and_fail_closed() {
+        let _run = MODEL_TEST.lock().unwrap_or_else(|err| err.into_inner());
         shareable::<Anonymizer>();
         let missing = Path::new("nonexistent-private-deployment-path");
         let view = include_bytes!("../../examples/city.json");
@@ -369,7 +467,7 @@ mod tests {
             Outcome::Abstain { reason: "size" }
         ));
         {
-            let _held = runner.model.lock().unwrap();
+            let _held = runner.slot.reserve().unwrap();
             assert_eq!(runner.status(), SlotStatus::Busy);
             for lost in ["\u{fffc}", "\u{fffd}"] {
                 view.turns[1].text = lost.into();
@@ -398,7 +496,7 @@ mod tests {
         ));
         std::thread::scope(|scope| {
             let failure = scope.spawn(|| {
-                let _slot = runner.model.lock().unwrap();
+                let _slot = runner.slot.reserve().unwrap();
                 panic!("synthetic worker failure");
             });
             assert!(failure.join().is_err());

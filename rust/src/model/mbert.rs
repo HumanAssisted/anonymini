@@ -381,11 +381,12 @@ mod tests {
         Ok(())
     }
 
-    // One 64-dimensional head per layer keeps this offline check small.
+    // Exercise multiple heads through every layer on small offline fixtures.
+    const TEST_WIDTH: usize = 2 * HEAD;
     fn norm() -> Norm {
         Norm {
-            weight: Array1::ones(HEAD),
-            bias: Array1::zeros(HEAD),
+            weight: Array1::ones(TEST_WIDTH),
+            bias: Array1::zeros(TEST_WIDTH),
         }
     }
 
@@ -401,17 +402,17 @@ mod tests {
             bias: Array1::from_elem(out, 0.001),
         };
         let low = || LowRank {
-            down: matrix(RANK, HEAD, index),
-            up: matrix(HEAD, RANK, index + 1),
+            down: matrix(RANK, TEST_WIDTH, index),
+            up: matrix(TEST_WIDTH, RANK, index + 1),
         };
         Block {
-            query: linear(HEAD, HEAD),
-            key: linear(HEAD, HEAD),
-            value: linear(HEAD, HEAD),
-            attention: linear(HEAD, HEAD),
+            query: linear(TEST_WIDTH, TEST_WIDTH),
+            key: linear(TEST_WIDTH, TEST_WIDTH),
+            value: linear(TEST_WIDTH, TEST_WIDTH),
+            attention: linear(TEST_WIDTH, TEST_WIDTH),
             first: norm(),
-            up: linear(4 * HEAD, HEAD),
-            down: linear(HEAD, 4 * HEAD),
+            up: linear(4 * TEST_WIDTH, TEST_WIDTH),
+            down: linear(TEST_WIDTH, 4 * TEST_WIDTH),
             last: norm(),
             update: (index >= ADAPTED).then(|| Updates {
                 query: low(),
@@ -427,12 +428,12 @@ mod tests {
         let _guard = super::super::reserve_blas()?;
         assert_eq!((LAYERS, TAP, ADAPTED), (12, 7, 9));
         let mut model = Model {
-            words: matrix(110, HEAD, 3)
+            words: matrix(110, TEST_WIDTH, 3)
                 .iter()
                 .flat_map(|x| x.to_le_bytes())
                 .collect(),
-            positions: matrix(8, HEAD, 0),
-            token_type: Array1::zeros(HEAD),
+            positions: matrix(8, TEST_WIDTH, 0),
+            token_type: Array1::zeros(TEST_WIDTH),
             norm: norm(),
             blocks: (0..LAYERS).map(block).collect(),
         };

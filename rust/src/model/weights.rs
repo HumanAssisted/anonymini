@@ -198,6 +198,94 @@ mod tests {
         );
     }
 
+    // Build the 24 inference tensors without a base model or external files.
+    // The first data value is a LoRA weight, so replacing it with NaN
+    // exercises the per-architecture checks before any base can be opened.
+    fn fixture(graph: crate::Architecture) -> Vec<u8> {
+        use crate::Architecture::*;
+        let (width, first) = match graph {
+            Gemma3Small => (640, 15),
+            Gemma4E2b => (1536, 32),
+            MultilingualBert => (768, 9),
+        };
+        let mut size = 0usize;
+        let mut header = serde_json::Map::new();
+        let mut add = |key: String, shape: &[usize]| {
+            let start = size;
+            size += 4 * shape.iter().product::<usize>();
+            let entry =
+                serde_json::json!({"dtype":"F32","shape":shape,"data_offsets":[start,size]});
+            assert!(header.insert(key, entry).is_none());
+        };
+        for layer in first..first + 3 {
+            let context = if layer == 34 { 4096 } else { 2048 };
+            let (prefix, parts) = match graph {
+                Gemma3Small => (
+                    format!("layers.{layer}.self_attn"),
+                    [("q_proj", width, 1024), ("v_proj", width, 256)],
+                ),
+                Gemma4E2b => (
+                    format!("layers.{layer}.self_attn"),
+                    [("q_proj", width, context), ("o_proj", context, width)],
+                ),
+                MultilingualBert => (
+                    format!("encoder.layer.{layer}.attention.self"),
+                    [("query", width, width), ("value", width, width)],
+                ),
+            };
+            for (name, input, output) in parts {
+                let key = format!("encoder.base_model.model.{prefix}.{name}");
+                add(format!("{key}.lora_A.default.weight"), &[8, input]);
+                add(format!("{key}.lora_B.default.weight"), &[output, 8]);
+            }
+        }
+        for suffix in ["", "_reverse"] {
+            for (kind, input) in [("ih", 160), ("hh", 96)] {
+                add(format!("context.bias_{kind}_l0{suffix}"), &[288]);
+                add(format!("context.weight_{kind}_l0{suffix}"), &[288, input]);
+            }
+        }
+        add("head.1.weight".into(), &[31, 192]);
+        add("head.1.bias".into(), &[31]);
+        add("project.1.weight".into(), &[160, width * 2 + 5]);
+        add("project.1.bias".into(), &[160]);
+        assert_eq!(header.len(), 24);
+        let mut data = serde_json::to_vec(&header).unwrap();
+        data.resize(data.len().next_multiple_of(8), b' ');
+        let mut bytes = (data.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(data);
+        bytes.resize(bytes.len() + size, 0);
+        bytes
+    }
+
+    #[test]
+    fn each_graph_rejects_nonfinite_and_foreign_adapters_before_the_base() {
+        use crate::Architecture::*;
+        let graphs = [Gemma3Small, Gemma4E2b, MultilingualBert];
+        let dir = tmp_dir();
+        let path = dir.join("adapter.safetensors");
+        let check = |graph, pin: &str| {
+            super::super::Tagger::for_architecture(graph, &dir.join("missing"), &dir, pin).err()
+        };
+        for graph in graphs {
+            let mut data = fixture(graph);
+            let pin = crate::hex(&Sha256::digest(&data));
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(check(graph, &pin), Some("base_checkpoint"));
+            for other in graphs.into_iter().filter(|v| *v != graph) {
+                assert_eq!(check(other, &pin), Some("incompatible_adapter"));
+            }
+            let offset = 8 + u64::from_le_bytes(data[..8].try_into().unwrap()) as usize;
+            data[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+            let changed = crate::hex(&Sha256::digest(&data));
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(check(graph, &changed), Some("incompatible_adapter"));
+            assert_eq!(check(graph, &pin), Some("incompatible_adapter"));
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     fn tmp_dir() -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("anonymini-{:x}", getrandom::u64().unwrap()));
         std::fs::create_dir(&path).unwrap();

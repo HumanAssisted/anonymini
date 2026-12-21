@@ -165,13 +165,33 @@ fn decode(text: &str, words: &[Word], logits: &Array2<f32>) -> Checked<Vec<Span>
 // library across independent worker instances, including single-shot loads.
 // Hosts making their own BLAS calls must use a thread-safe distribution.
 #[cfg(all(target_os = "linux", feature = "openblas"))]
-fn reserve_blas() -> Checked<std::sync::MutexGuard<'static, ()>> {
-    use std::sync::{Mutex, TryLockError};
-    static SLOT: Mutex<()> = Mutex::new(());
-    SLOT.try_lock().map_err(|err| match err {
-        TryLockError::WouldBlock => "busy",
-        TryLockError::Poisoned(_) => "unavailable",
+static BLAS: super::Gate = super::Gate::new();
+
+/// Borrow this token for every batch of the same view. On backends
+/// without a process-wide slot this is a zero-sized capability.
+pub(super) struct Execution {
+    #[cfg(all(target_os = "linux", feature = "openblas"))]
+    _reservation: super::Reservation<'static>,
+    _private: (),
+}
+
+pub(super) fn reserve_blas() -> Checked<Execution> {
+    Ok(Execution {
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        _reservation: BLAS.reserve()?,
+        _private: (),
     })
+}
+
+pub(super) fn backend_status() -> crate::SlotStatus {
+    #[cfg(all(target_os = "linux", feature = "openblas"))]
+    {
+        BLAS.status()
+    }
+    #[cfg(not(all(target_os = "linux", feature = "openblas")))]
+    {
+        crate::SlotStatus::Ready
+    }
 }
 
 impl Small {
@@ -215,22 +235,6 @@ impl Small {
 impl Tagger {
     pub(crate) fn failed(&self) -> bool {
         matches!(&self.encoder, Encoder::E2b(graph) if graph.failed())
-    }
-
-    pub(crate) fn status(&self) -> crate::SlotStatus {
-        use crate::SlotStatus;
-        if self.failed() {
-            return SlotStatus::Unavailable;
-        }
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        if let Err(reason) = reserve_blas() {
-            return if reason == "busy" {
-                SlotStatus::Busy
-            } else {
-                SlotStatus::Unavailable
-            };
-        }
-        SlotStatus::Ready
     }
 
     pub(crate) fn for_architecture(
@@ -375,9 +379,11 @@ impl Tagger {
         Ok(batch)
     }
 
-    fn forward(&self, batch: &[Input<'_>]) -> Checked<Vec<Checked<Array2<f32>>>> {
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        let _guard = reserve_blas()?;
+    fn forward(
+        &self,
+        batch: &[Input<'_>],
+        _execution: &Execution,
+    ) -> Checked<Vec<Checked<Array2<f32>>>> {
         let mut total = 0;
         let mut paragraphs = Vec::with_capacity(batch.len());
         for input in batch {
@@ -418,13 +424,14 @@ impl Tagger {
     pub(crate) fn detector<'a>(
         &'a self,
         view: &'a crate::View,
+        execution: &'a Execution,
     ) -> impl FnMut(&str) -> Checked<Vec<Span>> + 'a {
         let mut inputs = view.turns.iter().map(|t| self.encode(&t.text)).peekable();
         let mut pending = VecDeque::new();
         move |text| {
             if pending.is_empty() {
                 let batch = Self::pack(&mut inputs, crate::MAX_TURNS)?;
-                let outputs = self.forward(&batch)?;
+                let outputs = self.forward(&batch, execution)?;
                 for (input, logits) in batch.into_iter().zip(outputs) {
                     pending.push_back((
                         input.text,
@@ -451,8 +458,21 @@ mod tests {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let guard = super::reserve_blas().unwrap();
-        assert!(matches!(super::reserve_blas(), Err("busy")));
+        for _ in 0..3 {
+            assert_eq!(backend_status(), crate::SlotStatus::Busy);
+            assert!(matches!(super::reserve_blas(), Err("busy")));
+        }
+        // Single-shot review should skip even an attempted model load.
+        assert!(matches!(
+            crate::Anonymizer::review_once(
+                "missing",
+                "missing",
+                include_bytes!("../../../examples/city.json")
+            ),
+            crate::Outcome::Abstain { reason: "busy" }
+        ));
         drop(guard);
+        assert_eq!(backend_status(), crate::SlotStatus::Ready);
         assert!(super::reserve_blas().is_ok());
     }
 
@@ -595,6 +615,7 @@ mod tests {
             }
         }
         let model = Tagger::for_architecture(graph, base, path, pin).unwrap();
+        let execution = reserve_blas().unwrap();
         let examples: Vec<Example> =
             serde_json::from_slice(&std::fs::read(read("ANONYMINI_TEST_LOGITS")).unwrap()).unwrap();
         assert!(examples.len() >= minimum);
@@ -623,7 +644,7 @@ mod tests {
             while !remaining.is_empty() {
                 let batch = Tagger::pack(&mut inputs, limit).unwrap();
                 calls += 1;
-                let outputs = model.forward(&batch).unwrap();
+                let outputs = model.forward(&batch, &execution).unwrap();
                 assert_eq!(batch.len(), outputs.len());
                 let (cases, next) = remaining.split_at(batch.len());
                 remaining = next;
