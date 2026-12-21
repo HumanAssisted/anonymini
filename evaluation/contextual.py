@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from anonymini.audit import probe_hits
+from anonymini.descriptions import NOUNS
 from anonymini.schema import Reject, parse
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER, view
@@ -19,9 +20,33 @@ from .decoding import observed
 from .diagnostics import development_model, vacant, write_new
 from .field import REASONS
 from .hardware import hardware, python_version
+from .pairs import kind
 from .score import fixtures, request, score
 from .utility import examples, labels_by_turn
 from .validation import _utility_probes, assessment
+
+
+def clue(label, phrase, first):
+    """Track distinguishing words separately from generic referring phrases."""
+    if kind(label) not in NOUNS:
+        return phrase
+    feature = re.match(
+        r"^(?:the one with (?:the |an? )?|de[nt] med |(?:el|la) (?:del |de (?:la |las |los |el )?))(.+)$",
+        phrase,
+        re.I,
+    )
+    if feature:
+        return feature[1]
+    if first:
+        return phrase
+    words = phrase.split()
+    if len(words) == 1 and "-" in phrase and phrase[0].isupper():
+        return phrase.split("-", 1)[0]
+    if 2 <= len(words) <= 3 and words[0].lower() in {"the", "el", "la", "den", "det"}:
+        for word in words[1:]:
+            if word[0].isupper():
+                return word.split("-", 1)[0]
+    return None
 
 
 def reference(source, target, probes):
@@ -55,6 +80,7 @@ def cases():
         for row in records:
             target = [t["target"] for t in row["turns"]]
             probes = []
+            seen = set()
             ambiguous = False
             for turn in row["turns"]:
                 for m in turn["mentions"]:
@@ -62,7 +88,11 @@ def cases():
                         ambiguous |= len(m["referents"]) > 1
                         continue
                     phrase = turn["text"][m["start"] : m["end"]]
-                    probes.append(phrase)
+                    label = m["referents"][0]
+                    value = clue(label, phrase, label not in seen)
+                    if value:
+                        probes.append(value)
+                    seen.add(label)
             source = view(row)
             gold = reference(source, target, probes)
             gold["marks"] = [

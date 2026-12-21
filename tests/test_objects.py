@@ -111,11 +111,13 @@ class ObjectTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
 
+        from anonymini.rules import CONTEXT_CITIES
         from anonymini.schema import Reject
         from research import review
+        from research.corpus import digest
 
-        pairs = review._rechecks()
-        by_id = {key: (old, new) for key, old, new in pairs}
+        by_id = review._rechecks()
+        changed_target = changed_seed_only = validation = 0
         self.assertEqual(len(by_id), 63)
         checked = set()
         for split, ledger in (
@@ -129,8 +131,25 @@ class ObjectTests(unittest.TestCase):
                     old, new = by_id[key]
                     self.assertEqual(approvals[key]["binding"], old)
                     self.assertNotEqual(old, new)
-                    self.assertEqual(review.ticket(row)["binding"], new)
+                    current = review.ticket(row)
+                    self.assertEqual(current["binding"], new)
+                    validation += split == "validation"
+                    names = {
+                        row["text"][s["start"] : s["end"]]
+                        for s in row["spans"]
+                        if s["kind"] == "PLACE"
+                    }
+                    if names.intersection(CONTEXT_CITIES):
+                        self.assertNotIn("[PLACE_1]", current["target"])
+                        changed_target += 1
+                    else:
+                        self.assertEqual(row["language"], "sv")
+                        self.assertIn(" lovade ", row["text"])
+                        self.assertEqual(current["seed"], row["spans"])
+                        self.assertEqual(digest([row, [], current["target"]]), old)
+                        changed_seed_only += 1
                     checked.add(key)
+        self.assertEqual((changed_target, changed_seed_only, validation), (57, 6, 3))
         self.assertEqual(checked, set(by_id))
         row = next(r for r in review.paragraphs("train") if r["id"] in by_id)
         original = review.decisions(review.TRAIN_REVIEW)[row["id"]]
@@ -138,9 +157,10 @@ class ObjectTests(unittest.TestCase):
         with patch.object(review, "paragraphs", return_value=[row]):
             with patch.object(review, "decisions", side_effect=lambda _: {row["id"]: original}):
                 self.assertEqual(review.reviewed("train"), [row])
-                with patch.object(review, "ticket", return_value=dict(expected, binding="0" * 64)):
-                    with self.assertRaisesRegex(Reject, "^review_stale$"):
-                        review.reviewed("train")
+                for bad in ("0" * 64, original["binding"]):
+                    with patch.object(review, "ticket", return_value=dict(expected, binding=bad)):
+                        with self.assertRaisesRegex(Reject, "^review_stale$"):
+                            review.reviewed("train")
             for field, value in (
                 ("binding", "0" * 64),
                 ("decision", "exclude"),
@@ -227,14 +247,25 @@ class ObjectTests(unittest.TestCase):
             for t in r["turns"]
         )
         passages.extend(r["text"] for r, _ in proposals())
-        passages.extend(
+        extra = [
             r["text"] for line in DATA.read_text().splitlines() for r, _ in pair(json.loads(line))
-        )
+        ]
+        passages.extend(extra)
+        # Require a contiguous phrase check even for short anchors. Four
+        # single material or object words recur in the original corpus.
+        joined = "\n".join(" " + " ".join(words(t)) + " " for t in passages)
+        shared_words = set()
         exact = {words(t) for t in passages}
         phrases = set().union(*(grams(t) for t in passages))
         for row, anchors in suite.cases():
+            for probe in row["initial_probes"]:
+                if " " + " ".join(words(probe)) + " " in joined:
+                    self.assertEqual(len(words(probe)), 1)
+                    shared_words.add(probe)
             for text, group in zip(row["turns"], anchors, strict=True):
                 self.assertNotIn(words(text), exact)
                 self.assertFalse(grams(text) & phrases)
                 for anchor in group:
                     self.assertNotIn(words(anchor.source(text)), exact)
+                    self.assertNotIn(" " + " ".join(words(anchor.source(text))) + " ", joined)
+        self.assertEqual(shared_words, {"nácar", "latón", "cometas", "ekollon"})

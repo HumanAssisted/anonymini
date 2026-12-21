@@ -25,6 +25,7 @@ from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
 
 from . import objects
+from .contextual import clue
 from .decoding import coverage
 from .diagnostics import development_model, vacant, write_new
 from .field import REASONS, effective_edits
@@ -41,21 +42,6 @@ class Probe:
     # Each item is a turn, a source interval, and a reason to retain it.
     preserve: list
     clues: list
-
-
-def clue(label, phrase, first):
-    """Track literal values and identifying features, not bare noun anaphora."""
-    if kind(label) not in NOUNS:
-        return phrase
-    for prefix in ("the one with the ", "den med ", "la de la "):
-        if phrase.casefold().startswith(prefix):
-            return phrase[len(prefix) :]
-    if first:
-        return phrase
-    words = phrase.split()
-    if len(words) == 2 and words[0].lower() in {"the", "la"} and words[1][0].isupper():
-        return words[1]
-    return None
 
 
 def examples():
@@ -96,7 +82,7 @@ def proposals(probe):
     full = [[] for _ in probe.source.turns]
     known = set()
     for i, start, end, tag in probe.mentions:
-        if tag.startswith(("[MONEY_", "[PERCENT_")):
+        if tag.removeprefix("-").removeprefix("+").startswith(("[MONEY_", "[PERCENT_")):
             role = "MONEY"
         elif kind(tag) in NOUNS:
             role = "DETAIL"
@@ -227,6 +213,8 @@ def implementation(rules=False):
         root / "research/dialogues.py",
         root / "research/dialogue_frames.py",
         root / "research/review.py",
+        root / "research/sweden-rechecks.jsonl",
+        root / "evaluation/contextual.py",
         root / "research/corpus.py",
     ]
     return digest(
@@ -298,6 +286,8 @@ def main():
                         "wrong_relation",
                         "within_wrong_relation",
                         "ambiguous_returned",
+                        "ambiguous_overwritten",
+                        "controls_returned",
                         "claim_returned",
                         "claim_overwritten",
                         "overedited",

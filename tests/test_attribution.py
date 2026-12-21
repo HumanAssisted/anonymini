@@ -154,9 +154,34 @@ class AttributionTests(unittest.TestCase):
 
         self.assertIsNone(study.clue("[BAG_1]", "bag", False))
         self.assertEqual(study.clue("[BAG_1]", "the one with the sundial", False), "sundial")
+        for phrase, expected in (
+            ("the one with an acorn", "acorn"),
+            ("the one with bells", "bells"),
+            ("det med örat", "örat"),
+            ("el de los pavos", "pavos"),
+            ("la del barco", "barco"),
+            ("la de las flores", "flores"),
+            ("el Solaro", "Solaro"),
+            ("den Kalvo", "Kalvo"),
+            ("Kalvo-väskan", "Kalvo"),
+            ("la maleta Kalvo", "Kalvo"),
+            ("the Kalvo bag", "Kalvo"),
+            ("the red one", None),
+        ):
+            self.assertEqual(study.clue("[BAG_1]", phrase, False), expected)
         for row, _ in cases():
             if row["id"] in FOLLOW_UP:
                 self.assertTrue(probe_hits(row["turns"][1:], row["probes"]))
+            else:
+                self.assertFalse(probe_hits(row["turns"][1:], row["probes"]), row["id"])
+            for key, parts in {
+                "object-es-10": ["rayos", "cobre"],
+                "object-es-05": ["huerto"],
+                "object-sv-15": ["trappa", "trappan"],
+            }.items():
+                if row["id"] == key:
+                    for part in parts:
+                        self.assertTrue(probe_hits([part], row["probes"]))
             if row["id"] == "object-en-01":
                 self.assertTrue(probe_hits(["I left my [CHAIR_1] compass."], row["probes"]))
         self.assertEqual(len(FOLLOW_UP), 12)

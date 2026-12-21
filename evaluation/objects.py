@@ -80,6 +80,14 @@ def decode(raw):
     initial = list(probes)
     if raw["language"] == "en":
         probes.extend(x.split()[-1] for x in initial)
+    elif raw["language"] == "es":
+        # "rayos de cobre" can survive as either "rayos" or "cobre".
+        for x in initial:
+            probes.append(x.split()[0])
+            if " de " in x:
+                probes.append(x.split()[-1])
+    elif raw["id"] == "object-sv-15":
+        probes.append("trappa")
     if feature := FOLLOW_UP.get(raw["id"]):
         if not any(i > 0 and feature in turns[i][a:b] for i, a, b, _ in mentions):
             raise ValueError("missing follow-up feature")
@@ -145,6 +153,8 @@ class Replay:
 def boundaries(anchors, predictions, turns=None):
     """Attribute misses before the merger. One prediction may straddle two descriptions."""
     result = Counter()
+    if len(anchors) != len(predictions) or (turns is not None and len(turns) != len(anchors)):
+        raise ValueError("unaligned boundary input")
     if any(isinstance(group, Reject) for group in predictions):
         # A partial view cannot be scored as if full-context processing ran.
         n = sum(map(len, anchors))
@@ -166,7 +176,7 @@ def boundaries(anchors, predictions, turns=None):
                 and hits[0].start < mark.start
                 and hits[0].end == mark.end
                 and re.fullmatch(
-                    r"(?:my|your|our|his|her|their|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +",
+                    r"(?:my|your|our|his|her|their|min|mitt|mina|din|ditt|dina|hans|hennes|vår|vårt|våra|deras|mis?|tus?|sus?|nuestr[oa]s?|vuestr[oa]s?) +",
                     turns[i][hits[0].start : mark.start],
                     re.I,
                 )

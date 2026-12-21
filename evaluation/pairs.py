@@ -147,6 +147,7 @@ def assess(row, model, *, reasons=None):
     if "open_turn" in row:
         i = row["open_turn"]
         counts["ambiguous"] = 1
+        counts["ambiguous_returned"] = int(returned)
         counts["ambiguity_preserved"] = int(returned and output[i] == row["turns"][i])
         counts["ambiguous_exact"] = int(exact)
     if "claim" in row:

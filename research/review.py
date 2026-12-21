@@ -144,12 +144,20 @@ def _rechecks(path=_RECHECKS):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != _RECHECK_SHA256:
         raise Reject("review_stale")
-    pairs = set()
+    pairs = {}
     for line in raw.decode("utf-8").splitlines():
         row = strict_json(line)
-        if row["decision"] != "approve" or row["reviewer"] != "codex":
+        if (
+            not isinstance(row, dict)
+            or row.keys() != {"id", "previous", "binding", "decision", "reviewer"}
+            or any(not isinstance(v, str) or not v for v in row.values())
+            or row["decision"] != "approve"
+            or row["reviewer"] != "codex"
+            or row["previous"] == row["binding"]
+            or row["id"] in pairs
+        ):
             raise Reject("review_schema")
-        pairs.add((row["id"], row["previous"], row["binding"]))
+        pairs[row["id"]] = (row["previous"], row["binding"])
     return pairs
 
 
@@ -166,11 +174,16 @@ def reviewed(split, path=None, *, require_all=False):
                 raise Reject("review_missing")
         else:
             proposal = ticket(row)
-            if item["binding"] != proposal["binding"] and not (
-                item["decision"] == "approve"
-                and item["reviewer"] == "codex"
-                and (row["id"], item["binding"], proposal["binding"]) in rechecks
-            ):
+            if row["id"] in rechecks:
+                # Check the new proposal even if it happens to agree with
+                # a superseded approval. A rollback needs its own review.
+                if (
+                    item["decision"] != "approve"
+                    or item["reviewer"] != "codex"
+                    or (item["binding"], proposal["binding"]) != rechecks[row["id"]]
+                ):
+                    raise Reject("review_stale")
+            elif item["binding"] != proposal["binding"]:
                 raise Reject("review_stale")
             if item["decision"] == "exclude":
                 continue
