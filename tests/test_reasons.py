@@ -59,6 +59,52 @@ class Matched(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "insufficient controls"):
             reasons.schedule([r for r in base if not r["spans"]], pairs, "replay")
 
+    def test_exact_multisets_reserved_before_length_matching(self):
+        table = privacy.inventory()
+        contrasts = []
+        base = []
+        for lang in LANGUAGES:
+            for side in (True, False):
+                row = privacy.generate(table, ("repeat", lang, "train"), 0, 0, side)[0]
+                contrasts.append(dict(row, labels=[1, 0, 1]))
+            for i, kinds in enumerate(
+                [("DETAIL", "DETAIL"), ("DETAIL",), ("PERSON",), ("DETAIL", "JOB"), (), (), (), ()]
+            ):
+                base.append(
+                    {
+                        "id": lang + str(i),
+                        "language": lang,
+                        "labels": [1] * len(kinds) + [0] * (30 if i == 0 else 2),
+                        "spans": [{"kind": k} for k in kinds],
+                    }
+                )
+        batches, _, design = reasons.schedule(base, contrasts, "replay")
+        self.assertEqual(design["matched_kinds"], 6)
+        self.assertEqual(design["available_exact_kind_matches"], 6)
+        self.assertTrue(all([len(x["spans"]) for x in b[:2]] == [2, 1] for b in batches))
+        # Missing double DETAIL analogues must not consume the only exact
+        # single DETAIL in the matched negative-reference slot.
+        for row in base:
+            if len(row["spans"]) == 2:
+                row["spans"][1] = {"kind": "JOB"}
+        batches, _, design = reasons.schedule(base, contrasts, "replay")
+        self.assertEqual(design["matched_kinds"], 3)
+        self.assertTrue(all(b[1]["spans"] == [{"kind": "DETAIL"}] for b in batches))
+
+    def test_supervision_reports_multilabel_paragraph_and_word_counts(self):
+        rows = [
+            {"why": [0, 0], "spans": []},
+            {"why": [0, 4, 4, 3], "spans": [{"kind": "PLACE"}, {"kind": "JOB"}]},
+        ]
+        result = reasons.supervision(iter(rows))
+        self.assertEqual(result["rows"], 2)
+        self.assertEqual(result["spans_by_kind"], {"PLACE": 1, "JOB": 1})
+        self.assertEqual(list(result["reason_words"].values()), [3, 0, 0, 1, 2, 0])
+        self.assertEqual(list(result["reason_paragraphs"].values()), [1, 0, 0, 1, 1, 0])
+        self.assertEqual(
+            reasons.paragraph_targets([0, 1, 5, 5]), [False, True, False, False, False, True]
+        )
+
     def test_legacy_projection_and_reviewed_spans(self):
         table = privacy.inventory()
         for topic in privacy.TOPICS:
@@ -184,24 +230,68 @@ class Matched(unittest.TestCase):
             self.assertFalse(any("reason" in k for k in model.adapter()))
             return metrics, model.state_dict()
 
-        expected, state = run(lambda: None)
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "stop"
-            args.on_pressure = path
-            checks = 0
+        settings = plan["schedule"]
+        for k, bad in (
+            ("warmup_batches", 10),
+            ("warmup_batches", True),
+            ("warmup_batches", -1),
+            ("auxiliary_weight", 0.0),
+            ("auxiliary_weight", True),
+            ("auxiliary_weight", 1.1),
+        ):
+            saved = settings[k]
+            settings[k] = bad
+            with self.assertRaisesRegex(ValueError, "reason schedule"):
+                run(lambda: None)
+            settings[k] = saved
 
-            def stop():
-                nonlocal checks
-                checks += 1
-                if checks == 3:
-                    raise MemoryPressure("test")
+        control = None
+        for arm, warmup, point in (
+            ("pairs", 0, 3),
+            ("pairs_reason", 3, 3),
+            ("pairs_reason", 9, 3),
+            ("pairs_reason", 9, 4),
+            ("pairs_reason", 9, 5),
+        ):
+            settings.update(arm=arm, warmup_batches=warmup)
+            args = Namespace(on_pressure=None, resume_from=None, resume_sha256=None)
+            expected, state = run(lambda: None)
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "stop"
+                args.on_pressure = path
+                checks = 0
 
-            with self.assertRaises(MemoryPressure):
-                run(stop)
-            args.on_pressure = None
-            args.resume_from = path
-            args.resume_sha256 = checksum(path)
-            actual, recovered = run(lambda: None)
-            self.assertEqual(expected, actual)
-            for k in state:
-                self.assertTrue(torch.equal(state[k], recovered[k]))
+                def stop(point=point):
+                    nonlocal checks
+                    checks += 1
+                    if checks == point:
+                        raise MemoryPressure("test")
+
+                with self.assertRaises(MemoryPressure):
+                    run(stop)
+                args.on_pressure = None
+                args.resume_from = path
+                args.resume_sha256 = checksum(path)
+                from research import recovery
+                from research.corpus import digest
+
+                saved, snap = recovery.read(path, args.resume_sha256, digest(plan))
+                self.assertEqual(saved["next_batch"], 8 if point == 3 else 10)
+                if point == 3:
+                    params = {
+                        k: v
+                        for k, v in snap.items()
+                        if k.startswith("p.") and not k.startswith("p.reason.")
+                    }
+                    self.assertEqual(len(params), len(state))
+                    if arm == "pairs":
+                        control = params
+                    elif warmup == 9:
+                        self.assertIsNotNone(control)
+                        self.assertEqual(params.keys(), control.keys())
+                        for k in control:
+                            self.assertTrue(torch.equal(control[k], params[k]))
+                actual, recovered = run(lambda: None)
+                self.assertEqual(expected, actual)
+                for k in state:
+                    self.assertTrue(torch.equal(state[k], recovered[k]))

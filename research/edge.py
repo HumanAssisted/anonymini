@@ -14,6 +14,7 @@ from .review import decisions, ticket, validate_policy
 EDITION = "fiction-edge-v2"
 DATA = Path(__file__).with_name("edge-contrasts.jsonl")
 LEDGER = Path(__file__).with_name("edge-review.jsonl")
+LEDGER_SHA256 = "d3a210963f1f0e7e1790f98d5125464e2dc12f403e8961408f0608523d88b5ab"
 
 
 # These are annotation constraints, independent of the runtime being evaluated.
@@ -102,7 +103,7 @@ def queue(data=DATA):
 
 def reviewed_rows(path=LEDGER):
     """No rule can certify its own output. Require a decision per paragraph."""
-    approved = decisions(path)
+    approved = decisions(path, expected_sha256=LEDGER_SHA256)
     result = []
     for row, proposal in queue():
         item = approved.pop(row["id"], None)

@@ -8,6 +8,7 @@ metadata. They never select spans for the model or change the runtime policy.
 import argparse
 import hashlib
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -22,7 +23,7 @@ EDITION = "fiction-context-v1"
 DATA = Path(__file__).with_name("privacy-pairs.jsonl")
 LEDGER = Path(__file__).with_name("privacy-review.jsonl")
 # Reviewer identity is part of the checked edition, alongside the text and proposal.
-LEDGER_SHA256 = "2589ac1fff5da675a04ce3d6d01236c64e6f6ae590606a33aae848483478d40e"
+LEDGER_SHA256 = "66959ac534c02892f1efce706f1ec2a62eb7df9a0041579e1d005da996f2eb2c"
 SPLITS = {"train": (8, 6), "validation": (2, 2)}
 TOPICS = (
     "collection",
@@ -262,13 +263,33 @@ def fragments(text, width):
     return {tuple(tokens[i : i + width]) for i in range(len(tokens) - width + 1)}
 
 
+def phrase_key(text):
+    """Compare words even when case, punctuation or spacing differ."""
+    return tuple(re.findall(r"[^\W_]+", clean(text)))
+
+
+def plain(word):
+    return "".join(c for c in unicodedata.normalize("NFD", word) if not unicodedata.combining(c))
+
+
+def keywords(rows):
+    # Single-word labels that can also function as ordinary vocabulary.
+    for r in rows:
+        if r.get("topic") in {"name", "collection", "origin"}:
+            a, b = r["focus"]["start"], r["focus"]["end"]
+            terms = phrase_key(r["text"][a:b])
+            if len(terms) != 1:
+                raise Reject("contrast_leakage")
+            yield terms[0]
+
+
 def signature(rows):
     """Compare complete text, marked values, control terms and five-word fragments."""
     passages, phrases, parts, families = set(), set(), set(), set()
     for row in rows:
         families.add(row["family"])
         text = row["text"]
-        passages.add(clean(text))
+        passages.add(phrase_key(text))
         for span in row["spans"]:
             phrases.add(clean(text[span["start"] : span["end"]]))
         if focus := row.get("focus"):
@@ -280,9 +301,21 @@ def signature(rows):
 def separate(train, validation, *, base=(), original_validation=()):
     """Reusing ordinary training vocabulary is allowed inside the training pool only."""
     train, validation = list(train), list(validation)
+    original_validation, base = list(original_validation), list(base)
     local = {p for row in train for p in fragments(row["text"], 4)}
-    if any(local & fragments(row["text"], 4) for row in validation):
+    held = {p for row in validation for p in fragments(row["text"], 4)}
+    both = local | held
+    if local & held or any(both & fragments(r["text"], 4) for r in original_validation):
         raise Reject("contrast_leakage")
+    # A held-out code, name, or origin must not appear as one word of
+    # a training name, even without its accents. Check both directions.
+    for fresh, others in (
+        (train, original_validation),
+        (validation, [*train, *base, *original_validation]),
+    ):
+        terms = {plain(w) for w in keywords(fresh)}
+        if terms and any(plain(word) in terms for r in others for word in phrase_key(r["text"])):
+            raise Reject("contrast_leakage")
     new = signature(train)
     test = signature(validation)
     old = signature(base)
@@ -323,11 +356,10 @@ def require_pair(first, second):
 
 
 def reviewed(path=LEDGER, data=DATA):
-    # The shipped ledger may be passed with a relative path or a filesystem alias.
+    # Check the same bytes that were parsed, for copies and aliases alike.
     if path is None:
         raise Reject("review_digest")
-    path = Path(path)
-    approved = decisions(path, expected_sha256=LEDGER_SHA256 if path.samefile(LEDGER) else None)
+    approved = decisions(Path(path), expected_sha256=LEDGER_SHA256)
     result = {k: [] for k in SPLITS}
     for row, proposal in queue(data):
         item = approved.pop(row["id"], None)

@@ -114,6 +114,23 @@ class Matching(unittest.TestCase):
                 with self.assertRaises(OSError):
                     publish(ready, root / "bad")
             self.assertFalse((root / "bad").exists())
+            import os
+
+            real_link = os.link
+            for failed_name in ("report.json", "adapter.json"):
+
+                def partial(source, target, failed=failed_name):
+                    if source.name == failed:
+                        raise OSError("interrupted publish")
+                    real_link(source, target)
+
+                with (
+                    patch("research.adaptation.os.link", side_effect=partial),
+                    self.assertRaisesRegex(OSError, "interrupted publish"),
+                ):
+                    publish(ready, root / "partial")
+                self.assertFalse((root / "partial").exists())
+                self.assertEqual((ready / "adapter.safetensors").read_text(), "ok")
 
     def test_no_write_inside_parent_and_no_repeated_flag(self):
         from anonymini.schema import Reject
@@ -209,6 +226,27 @@ class Adaptation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 weighted_loss(logits, labels, weights, 0.45)
 
+    def test_empty_batches_and_wrong_word_or_label_dimensions_fail(self):
+        import torch
+
+        from anonymini.model import LABELS
+        from research.adaptation import score, weighted_loss
+
+        with self.assertRaisesRegex(ValueError, "batch shape"):
+            weighted_loss(torch.empty(0, 0, 2), [], [], 0.5)
+        row = {"text": "two words", "id": "a"}
+        for shape in [(1, 1, len(LABELS)), (1, 2, len(LABELS) - 1), (2, 2, len(LABELS))]:
+
+            def validate(model, *_, **unused):
+                model([row["text"]])
+
+            with (
+                self.subTest(shape=shape),
+                patch("research.train.validate", side_effect=validate),
+                self.assertRaisesRegex(ValueError, "invalid validation"),
+            ):
+                score(lambda texts, shape=shape: torch.zeros(shape), [row], lambda: None)
+
     def test_global_row_mass_is_not_cancelled_in_short_batches(self):
         import torch
 
@@ -303,7 +341,7 @@ class Adaptation(unittest.TestCase):
         import torch
         from torch import nn
 
-        from anonymini.model import checksum
+        from anonymini.model import LABELS, checksum
         from research.adaptation import continuation
 
         class Tagger(nn.Module):
@@ -311,7 +349,7 @@ class Adaptation(unittest.TestCase):
                 super().__init__()
                 self.encoder = nn.Linear(1, 3)
                 self.dropout = nn.Dropout(0.1)
-                self.head = nn.Linear(3, 2)
+                self.head = nn.Linear(3, len(LABELS))
 
             def adapter(self):
                 return dict(self.named_parameters())

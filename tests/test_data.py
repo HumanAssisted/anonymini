@@ -214,6 +214,44 @@ class CorpusTests(unittest.TestCase):
             with self.assertRaisesRegex(Reject, "review_schema"):
                 reviewed("train", path)
 
+    def test_reflexive_owner_kept_only_for_swedish_description(self):
+        from unittest.mock import patch
+
+        from research import review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "decisions.jsonl"
+            for lang, phrase, rejected in (
+                ("sv", "sin Cetrino resväska", False),
+                ("sv", "sin Cetrino resväska men inte min", True),
+                ("es", "sin una maleta", True),
+            ):
+                row = dict(next(paragraphs("train")), text=phrase + ".", language=lang, spans=[])
+                marks = [{"start": 0, "end": len(phrase), "kind": "DETAIL"}]
+                # A correction must be checked on its own merits even
+                # when there were no proposals in the initial pass.
+                with (
+                    patch.object(review, "paragraphs", return_value=[row]),
+                    patch.object(review, "deterministic", return_value=[]),
+                ):
+                    path.write_text(
+                        serialized(
+                            {
+                                "id": row["id"],
+                                "binding": ticket(row)["binding"],
+                                "reviewer": "human",
+                                "decision": "correct",
+                                "spans": marks,
+                            }
+                        )
+                    )
+                    if rejected:
+                        with self.assertRaisesRegex(Reject, "review_meaning"):
+                            reviewed("train", path)
+                    else:
+                        result = reviewed("train", path)
+                        self.assertEqual(render(result[0]), "sin [SUITCASE_1].")
+
     def test_content_bound_review(self):
         first = next(paragraphs("train"))
         queue = ticket(first)
@@ -242,6 +280,13 @@ class CorpusTests(unittest.TestCase):
                 ),
             ):
                 path.write_text(serialized(dict(valid, decision="correct", spans=[span])))
+                with self.assertRaisesRegex(Reject, reason):
+                    reviewed("train", path)
+            for invalid, reason in (
+                (dict(valid, id="0" * 24), "review_unmatched"),
+                (dict(valid, binding="f" * 64), "review_stale"),
+            ):
+                path.write_text(serialized(invalid))
                 with self.assertRaisesRegex(Reject, reason):
                     reviewed("train", path)
             for invalid in (

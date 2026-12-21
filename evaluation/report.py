@@ -36,7 +36,7 @@ def code_provenance():
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
         "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 mbert qwen release verify infer",
-        "evaluation": "report score utility validation pairs stress field hardware diagnostics",
+        "evaluation": "report score utility validation pairs stress field hardware diagnostics ownership overlap attribution contextual decoding challengers objects narratives",
     }
     values = {
         f"{package}/{module}.py": checksum(root / package / f"{module}.py")

@@ -1,7 +1,11 @@
 """Keep test phrases out of training and allow ordinary repeated nouns."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from evaluation import overlap
 from evaluation.overlap import screen
 
 
@@ -31,3 +35,58 @@ class Overlap(unittest.TestCase):
     def test_probe_cannot_span_split_boundaries(self):
         rows = [{"topic": "item", "text": t} for t in ("A dark green", "clasp will work.")]
         self.assertEqual(screen(rows, [], ["green clasp"], set())["four_word_fragments_shared"], 0)
+
+    def test_iterators_and_short_sentences_cannot_escape_second_pass(self):
+        row = {"topic": "collection", "text": "Maple, please!", "focus": {"start": 0, "end": 5}}
+        for source, clues, vocab, reason in (
+            (["Maple please."], [], [], "wording"),
+            ([], ["Maple"], [], "clue"),
+            ([], [], ["birch", "máple"], "keyword"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                screen(iter([row]), iter(source), iter(clues), iter(vocab))
+        counts = screen(
+            iter([{"text": "A line of text survives."}]),
+            iter(["A line of text changes."]),
+            iter([]),
+            iter([]),
+        )
+        self.assertEqual(counts["four_word_fragments_shared"], 1)
+
+    def test_every_fixture_and_generated_stress_suite_is_bound(self):
+        rows = [{"text": "A neutral invented predicate."}]
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for f in overlap.FIXTURES:
+                name = f + ".jsonl"
+                (folder / name).write_bytes((overlap.ROOT / name).read_bytes())
+            with patch.object(overlap, "ROOT", folder):
+                self.assertEqual(len(overlap.fixtures()), 13)
+                (folder / "transfer.jsonl").write_bytes(b"")
+                with self.assertRaisesRegex(ValueError, "evaluation fixtures"):
+                    overlap.evidence({"train": iter(rows)})
+        with patch("evaluation.stress.cases", return_value=iter([])):
+            with self.assertRaisesRegex(ValueError, "stress cases"):
+                overlap.evidence({"train": rows})
+
+    def test_evidence_covers_each_family_and_materializes_single_pass_splits(self):
+        from evaluation import stress
+        from research import edge, privacy
+
+        data = {"train": [], "validation": []}
+        for row, _ in privacy.proposals():
+            data[row["split"]].append(row)
+        data["edge"] = edge.reviewed_rows()
+        audit = overlap.evidence({k: iter(rows) for k, rows in data.items()})
+        self.assertEqual(audit["public_files"], 13)
+        self.assertEqual(audit["stress_cases"], 1059)
+        self.assertGreaterEqual(audit["probes"], 1359)
+        self.assertEqual(audit["train"]["distinct_keywords"], 46)
+        for key in data:
+            self.assertEqual(audit[key]["retired_shared_five_word_fragments"], 0)
+        for text in ("Lumaro", next(stress.cases())["turns"][0]):
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(ValueError, "contrast (clue|wording)"),
+            ):
+                overlap.evidence({"train": iter([{"topic": "item", "text": text}])})

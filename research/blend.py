@@ -85,7 +85,8 @@ def validate_development(extra, validation, dialogues, objects, *, held_out_clue
     combined = "\n".join(" " + " ".join(words(t)) + " " for t in passages)
 
     def contains(fragment):
-        return " " + " ".join(words(fragment)) + " " in combined
+        tokens = words(fragment)
+        return bool(tokens) and " " + " ".join(tokens) + " " in combined
 
     four = set(grams(passages, 4))
     if four.intersection(grams((r["text"] for r in validation), 4)):

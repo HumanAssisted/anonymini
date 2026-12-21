@@ -1,11 +1,13 @@
 """Check approved contrasts, offset accuracy and retention of ordinary complaints."""
 
+import hashlib
 import importlib.util
 import tempfile
 import unittest
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 from anonymini.descriptions import detail_kind
 from anonymini.schema import LANGUAGES, Reject, Span, strict_json
@@ -21,7 +23,7 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(len({r["id"] for r in rows}), 192)
         self.assertEqual(len({r["family"] for r in rows}), 96)
         self.assertEqual(
-            digest(rows), "c80edae6be54e14e3ad64fd2ccfc830457b2306c99e832d20f16634ed54d2a09"
+            digest(rows), "63831ed6f3a331cb7bec513723ed5a2b6aa9a83f2b621f68ca3b0d544cf88f02"
         )
         groups = Counter()
         for positive, ordinary in zip(rows[::2], rows[1::2], strict=True):
@@ -55,7 +57,14 @@ class EdgeTests(unittest.TestCase):
             lines = edge.LEDGER.read_text().splitlines()
             for changed in (lines[1:], [lines[0].replace("approve", "exclude"), *lines[1:]]):
                 path.write_text("\n".join(changed) + "\n")
-                with self.assertRaisesRegex(Reject, "edge_review"):
+                with self.assertRaisesRegex(Reject, "review_digest"):
+                    edge.reviewed_rows(path)
+                with (
+                    patch.object(
+                        edge, "LEDGER_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()
+                    ),
+                    self.assertRaisesRegex(Reject, "edge_review"),
+                ):
                     edge.reviewed_rows(path)
 
             first = strict_json(lines[0])
@@ -67,7 +76,12 @@ class EdgeTests(unittest.TestCase):
                 ([*lines, serialized(first | {"id": "0" * 24})], "review_unmatched"),
             ):
                 path.write_text("\n".join(rows) + "\n")
-                with self.assertRaisesRegex(Reject, reason):
+                with (
+                    patch.object(
+                        edge, "LEDGER_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()
+                    ),
+                    self.assertRaisesRegex(Reject, reason),
+                ):
                     edge.reviewed_rows(path)
 
     def test_full_owner_and_indirect_object(self):

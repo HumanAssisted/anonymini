@@ -1,5 +1,6 @@
 """Context changes the transformation even with identical words in the focus."""
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -40,18 +41,18 @@ class PrivacyExamples(unittest.TestCase):
 
         approved = decisions(data.LEDGER)
         self.assertEqual(
-            Counter(d["reviewer"] for d in approved.values()), {"frontier": 3065, "codex": 55}
+            Counter(d["reviewer"] for d in approved.values()), {"frontier": 2944, "codex": 176}
         )
         self.assertEqual(
             data.lineage()["files"][data.LEDGER.name],
-            "2589ac1fff5da675a04ce3d6d01236c64e6f6ae590606a33aae848483478d40e",
+            "66959ac534c02892f1efce706f1ec2a62eb7df9a0041579e1d005da996f2eb2c",
         )
         records = data.reviewed()
         self.assertEqual(
             {s: data.digest(rows) for s, rows in records.items()},
             {
-                "train": "0498594b4ebf4c8711b4969933e1b8ebe9d4c3480957389689f30d80c7e9dc2f",
-                "validation": "81e21253a9d856dbddd9c462641da83f81743e01c1eb90eb969b714ce241fa60",
+                "train": "ef9f1e7edc446236b14955302a60de1820dc901150533314b7fe9e69409d0a53",
+                "validation": "dcf0c3dc48a3041f567c2b2feff1b0dffbdef8a352d6e8c2ad9825b002e27c76",
             },
         )
 
@@ -64,6 +65,8 @@ class PrivacyExamples(unittest.TestCase):
             path.write_bytes(original.replace(b'"frontier"', b'"codex"', 1))
             with self.assertRaisesRegex(Reject, "review_digest"):
                 decisions(path, expected_sha256=data.LEDGER_SHA256)
+            with self.assertRaisesRegex(Reject, "review_digest"):
+                data.reviewed(path)
             with self.assertRaisesRegex(Reject, "review_digest"):
                 decisions(None, expected_sha256=data.LEDGER_SHA256)
             with self.assertRaisesRegex(Reject, "review_digest"):
@@ -107,6 +110,7 @@ class PrivacyExamples(unittest.TestCase):
                 patch.object(
                     data, "queue", return_value=[({"id": first["id"], "split": "train"}, first)]
                 ),
+                patch.object(data, "LEDGER_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()),
                 self.assertRaisesRegex(Reject, "review_unmatched"),
             ):
                 data.reviewed(path)
@@ -129,9 +133,19 @@ class PrivacyExamples(unittest.TestCase):
             path.write_bytes(original + original.splitlines()[0] + b"\n")
             with self.assertRaisesRegex(Reject, "review_schema"):
                 decisions(path)
-            for content in (b"", json.dumps(dict(first, decision="exclude")).encode()):
+            for content in (
+                b"",
+                json.dumps(dict(first, decision="exclude")).encode(),
+                json.dumps(dict(first, decision="correct", spans=[span])).encode(),
+            ):
                 path.write_bytes(content)
-                with self.assertRaisesRegex(Reject, "contrast_review"):
+                with (
+                    patch.object(data, "LEDGER_SHA256", hashlib.sha256(content).hexdigest()),
+                    patch.object(
+                        data, "queue", return_value=[({"id": first["id"], "split": "train"}, first)]
+                    ),
+                    self.assertRaisesRegex(Reject, "contrast_review"),
+                ):
                     data.reviewed(path)
 
     def test_clue_outside_focus_cannot_survive(self):
@@ -201,13 +215,22 @@ class PrivacyExamples(unittest.TestCase):
         control = dict(row("Daisy blooms.", 5), spans=[], focus={"start": 0, "end": 5})
         with self.assertRaisesRegex(Reject, "contrast_leakage"):
             data.separate([a], [control])
-        # The new contrast splits must be disjoint at four words. Older
-        # corpora can share common four-word wording, never five or a label.
+        # Keep four-word fragments out of both validation sets. Legacy
+        # training may share generic four-word phrasing with new controls.
         four_words = row("New collection of blue stones.", 3)
         with self.assertRaisesRegex(Reject, "contrast_leakage"):
             data.separate([a], [four_words])
         data.separate([b], [four_words], base=[a])
-        data.separate([a], [b], original_validation=[four_words])
+        with self.assertRaisesRegex(Reject, "contrast_leakage"):
+            data.separate(iter([a]), [b], original_validation=iter([four_words]))
+        word = dict(a, topic="name", focus={"start": 0, "end": 5})
+        for prior in [row("A. Dáisy went home.", 8), row("The award went to Daisy Smith.", 3)]:
+            with self.assertRaisesRegex(Reject, "contrast_leakage"):
+                data.separate([word], [b], original_validation=iter([prior]))
+            with self.assertRaisesRegex(Reject, "contrast_leakage"):
+                data.separate([b], [word], base=iter([prior]))
+        with self.assertRaisesRegex(Reject, "contrast_leakage"):
+            data.separate([b], [dict(row("Rose, likes blue!", 5), spans=[])])
         for held in (
             a,
             row("DAISY was away.", 5),
@@ -241,6 +264,7 @@ class PrivacyExamples(unittest.TestCase):
             path.write_text(json.dumps(receipt) + "\n", encoding="utf-8")
             with (
                 patch.object(data, "queue", return_value=[(altered, new)]),
+                patch.object(data, "LEDGER_SHA256", hashlib.sha256(path.read_bytes()).hexdigest()),
                 self.assertRaisesRegex(Reject, "contrast_review"),
             ):
                 data.reviewed(path)

@@ -3,6 +3,7 @@
 import random
 import re
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 from anonymini.schema import LANGUAGES, clean
 
@@ -91,8 +92,9 @@ def profile(row):
 def schedule(base, extra, arm, *, seed=SEED):
     """Reserve controls first, then form identical replay positions in all variants.
 
-    Exact matches on language and positive/negative status. Greedily prefer a
-    similar number of words, spans and entity words. Disclose remaining differences.
+    Match language and presence of spans. Reserve every available exact
+    multiset of kinds before using the closest alternative. Within each
+    category, minimize differences in total and tagged word counts.
     """
     if arm not in ARMS or not extra or len(extra) % SLOTS:
         raise ValueError("invalid contrast schedule")
@@ -119,31 +121,48 @@ def schedule(base, extra, arm, *, seed=SEED):
         raise ValueError("uneven contrast languages")
     rng.shuffle(pairs)
 
-    def reserve(item):
+    flat = [item for pair in pairs for item in pair]
+    supply = Counter((key(row), profile(row)[3]) for row in pool)
+    demand = Counter((key(row), profile(row)[3]) for row in flat)
+    maximum = sum((supply & demand).values())
+
+    @lru_cache(maxsize=8192)
+    def distance(a, b):
+        first, second = Counter(a), Counter(b)
+        return (first - second).total() + (second - first).total()
+
+    def reserve(item, exact):
         available = groups[key(item)]
         if not available:
             raise ValueError("insufficient controls")
         n, s, k, kinds = profile(item)
-        family = frozenset(kinds)
 
         def discrepancy(t):
-            # Prefer the same span families at a similar length. An exact
-            # kind match can be impossible when a type is rare in the parent.
-            return (
-                abs(n - t[0])
-                + 2 * abs(s - t[1])
-                + abs(k - t[2])
-                + 3 * len(family.symmetric_difference(t[3])),
-                t[3] != kinds,
-            )
+            return distance(kinds, t[3]), abs(t[1] - s), abs(n - t[0]) + abs(k - t[2])
 
-        bucket = min(available, key=discrepancy)
+        options = (t for t in available if not exact or t[3] == kinds)
+        bucket = min(options, key=discrepancy, default=None)
+        if bucket is None:
+            return None
         r = available[bucket].pop()
         if not available[bucket]:
             del available[bucket]
         return r
 
-    controls = [(reserve(a), reserve(b)) for a, b in pairs]
+    # Work in rarity order, then restore the paired position for training.
+    # Reserve exact matches first so unmatched profiles cannot consume
+    # the only example of an otherwise matchable category.
+    priority = sorted(
+        range(len(flat)),
+        key=lambda i: (supply[key(flat[i]), profile(flat[i])[3]], -len(flat[i]["spans"])),
+    )
+    matched = {i: reserve(flat[i], True) for i in priority}
+    if sum(x is not None for x in matched.values()) != maximum:
+        raise ValueError("incomplete control matching")
+    for i in priority:
+        if matched[i] is None:
+            matched[i] = reserve(flat[i], False)
+    controls = [(matched[i], matched[i + 1]) for i in range(0, len(flat), SLOTS)]
     used = {r["id"] for pair in controls for r in pair}
     replay = {
         lang: [r for r in pool if r["language"] == lang and r["id"] not in used]
@@ -152,10 +171,17 @@ def schedule(base, extra, arm, *, seed=SEED):
     if any(len(rows) < 2 * len(pairs) for rows in replay.values()):
         raise ValueError("insufficient replay")
     chosen = pairs if arm.startswith("pairs") else controls
-    batches = []
-    for pair in chosen:
-        batch = [*pair, *(replay[lang].pop() for lang in LANGUAGES for _ in range(2))]
-        batches.append(batch)
+    # Keep the random replay sample and update order fixed. Pair comparable
+    # lengths across all four arms to reduce padding on the CPU.
+    indices = sorted(
+        range(len(pairs)), key=lambda i: max(len(r["labels"]) for r in (*pairs[i], *controls[i]))
+    )
+    batches = [list(pair) for pair in chosen]
+    for lang in LANGUAGES:
+        selected = replay[lang][-2 * len(pairs) :]
+        selected.sort(key=lambda r: len(r["labels"]), reverse=True)
+        for idx in indices:
+            batches[idx].extend([selected.pop(), selected.pop()])
     order = [[r["id"] for r in batch] for batch in batches]
     weights = {i: 1.0 for b in order for i in b}
 
@@ -177,6 +203,8 @@ def schedule(base, extra, arm, *, seed=SEED):
         "new_paragraphs": len(extra) if chosen is pairs else 0,
         "auxiliary_weight": AUXILIARY_WEIGHT if arm.endswith("_reason") else 0.0,
         "matching": ["language", "any_span"],
+        "available_exact_kind_matches": maximum,
+        "padded_words": sum(len(b) * max(len(r["labels"]) for r in b) for b in batches),
         "matched_kinds": sum(
             profile(a)[3] == profile(b)[3]
             for x, y in zip(pairs, controls, strict=True)
@@ -189,6 +217,31 @@ def schedule(base, extra, arm, *, seed=SEED):
         "order_sha256": digest(order),
     }
     return batches, weights, design
+
+
+def paragraph_targets(labels):
+    """A clean paragraph has no positive disclosure reason."""
+    return [not any(labels), *(k in labels for k in range(1, len(privacy.REASONS)))]
+
+
+def supervision(rows):
+    """Record exact counts of both classifiers' targets in a schedule slice."""
+    kinds, words, paragraphs = Counter(), Counter(), Counter()
+    count = 0
+    for row in rows:
+        count += 1
+        y = row["why"]
+        kinds.update(s["kind"] for s in row["spans"])
+        words.update(privacy.REASONS[n] for n in y)
+        paragraphs.update(
+            name for name, hit in zip(privacy.REASONS, paragraph_targets(y), strict=True) if hit
+        )
+    return {
+        "rows": count,
+        "spans_by_kind": dict(kinds),
+        "reason_words": {key: words[key] for key in privacy.REASONS},
+        "reason_paragraphs": {key: paragraphs[key] for key in privacy.REASONS},
+    }
 
 
 def inputs(base, validation, arm, check):
@@ -215,25 +268,24 @@ def inputs(base, validation, arm, check):
         raise ValueError("inconsistent training schedule")
     # All eight paragraphs get the auxiliary label, including shared replay.
     # Construct them in all four arms so the only changes are data and loss.
-    kinds = Counter()
-    counts = Counter()
     for i, batch in enumerate(batches):
         if i % 128 == 0:
             check()
         start = SLOTS if arm.startswith("pairs") else 0
         batch[start:] = [align(r, authored=False) for r in batch[start:]]
-        for row in batch:
-            counts.update(privacy.REASONS[n] for n in row["why"])
-            kinds.update(s["kind"] for s in row["spans"])
-    if set(counts) != set(privacy.REASONS):
+    all_rows = supervision(r for b in batches for r in b)
+    if not all(all_rows["reason_words"].values()) or not all(
+        all_rows["reason_paragraphs"].values()
+    ):
         raise ValueError("missing reason class")
     labels = [[r["why"] for r in b] for b in batches]
     design.update(
         reasons_sha256=digest(labels),
         train_pairs_sha256=digest(extra),
         overlap=audit,
-        reason_words=dict(counts),
-        spans_by_kind=dict(kinds),
+        swap=supervision(r for b in batches for r in b[:SLOTS]),
+        replay=supervision(r for b in batches for r in b[SLOTS:]),
+        **all_rows,
     )
     check()
     return batches, weights, validation, design
@@ -288,8 +340,6 @@ class ReasonLoss:
         # here. Pool all real words so context away from an edit gets a signal.
         pooled = torch.stack([h[: len(y)].mean(dim=0) for h, y in zip(hidden, labels, strict=True)])
         output = self.paragraph(pooled)
-        target = output.new_tensor(
-            [[not any(y), *(k in y for k in range(1, len(privacy.REASONS)))] for y in labels]
-        )
+        target = output.new_tensor([paragraph_targets(y) for y in labels])
         context_loss = torch.nn.functional.binary_cross_entropy_with_logits(output, target)
         return logits, (token_loss + context_loss) * 0.5

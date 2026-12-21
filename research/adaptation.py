@@ -47,6 +47,12 @@ def inputs(arm, selection, check):
     turns = (t["text"] for rows in dialogues().values() for row in rows for t in row["turns"])
     clues = (s for _, probe in examples(validation_only=True) for s in probe.clues)
     overlap = blend.validate_development(extra, val, turns, objects(), held_out_clues=clues)
+    from evaluation.overlap import evidence
+
+    assessed = privacy.reviewed()["validation"]
+    privacy.separate(extra, assessed, original_validation=val)
+    reference_check = evidence({"edge": extra})
+    check()
     for row in extra:
         spans = annotations(row)
         labels = encode_labels(row["text"], spans)
@@ -59,7 +65,12 @@ def inputs(arm, selection, check):
         batches,
         weights,
         val,
-        dict(design, edge_sha256=extra_id, dialogue_four_word_overlaps=overlap),
+        dict(
+            design,
+            edge_sha256=extra_id,
+            dialogue_four_word_overlaps=overlap,
+            overlap=reference_check,
+        ),
     )
 
 
@@ -102,7 +113,14 @@ def recipe(args, selection, design):
             root / "reasons.py",
             *(
                 root.parent / "evaluation" / f
-                for f in ("diagnostics.py", "report.py", "overlap.py")
+                for f in (
+                    "diagnostics.py",
+                    "report.py",
+                    "overlap.py",
+                    "ownership.py",
+                    "objects.py",
+                    "stress.py",
+                )
             ),
         ]
     )
@@ -136,7 +154,12 @@ def weighted_loss(logits, labels, weights, ordinary, *, by_row=False):
     import torch
     from torch import nn
 
-    if logits.ndim != 3 or len(labels) != len(weights) or logits.shape[0] != len(weights):
+    if (
+        not labels
+        or logits.ndim != 3
+        or len(labels) != len(weights)
+        or logits.shape[0] != len(weights)
+    ):
         raise ValueError("batch shape")
     if any(type(i) is not int or not 0 <= i < logits.shape[2] for y in labels for i in y):
         raise ValueError("invalid loss target")
@@ -182,8 +205,8 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     main_parameters = list(params.values())
     if plan.get("schedule", {}).get("arm") in {"replay_reason", "pairs_reason"}:
         settings = plan["schedule"]
-        coefficient = settings["auxiliary_weight"]
-        warmup = settings["warmup_batches"]
+        coefficient = settings.get("auxiliary_weight")
+        warmup = settings.get("warmup_batches")
         if (
             type(coefficient) is not float
             or not 0.0 < coefficient <= 1.0
@@ -271,7 +294,13 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         model.eval()
         metrics = evaluate()
         check()
-        result = {"mean_batch_loss": round(progress.loss_sum / len(batches), 7), **metrics}
+        # This is the optimizer objective, including the weighted temporary
+        # reason heads when enabled. Compare systems on common validation metrics.
+        result = {
+            "mean_batch_loss": round(progress.loss_sum / len(batches), 7),
+            "loss_objective": "bio_plus_weighted_reason" if reason is not None else "bio",
+            **metrics,
+        }
         if finalize is not None:
             finalize(result)
         return result
@@ -286,6 +315,7 @@ def score(model, val, check, *, exploratory=False):
     """Each paragraph gets the same context and padding as a standalone request."""
     import torch
 
+    from anonymini.model import LABELS, words
     from evaluation import attribution
 
     from .train import validate
@@ -300,8 +330,7 @@ def score(model, val, check, *, exploratory=False):
                 check()
                 predictions = model([text])
                 if (
-                    predictions.ndim != 3
-                    or predictions.shape[0] != 1
+                    predictions.shape != (1, len(words(text)), len(LABELS))
                     or not torch.isfinite(predictions).all()
                 ):
                     raise ValueError("invalid validation scores")
@@ -341,8 +370,6 @@ def destinations(args):
         raise ValueError("select an adaptation arm")
     targets = [args.output]
     if args.on_pressure:
-        if args.on_pressure.parent.stat().st_dev != args.output.parent.stat().st_dev:
-            raise ValueError("recovery requires the output volume")
         targets.append(args.on_pressure)
     resolved = [p.resolve() for p in targets]
     if len(set(resolved)) != len(resolved) or any(
@@ -351,6 +378,11 @@ def destinations(args):
         raise ValueError("output and recovery must be distinct and outside the parent adapter")
     for p in targets:
         vacant(p)
+    if (
+        args.on_pressure
+        and args.on_pressure.parent.stat().st_dev != args.output.parent.stat().st_dev
+    ):
+        raise ValueError("recovery requires the output volume")
 
 
 def publish(ready, destination):
