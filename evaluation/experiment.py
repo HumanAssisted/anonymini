@@ -41,13 +41,30 @@ def detector(size, adapter, expected, *, check=None, supplement=False):
         return None, {"size": size}
     if adapter is None or not expected:
         raise ValueError("provide the adapter and its trusted digest")
-    if supplement:
-        from research.expanded import load_experiment as load
+    if size in {"mbert", "qwen2b"}:
+        if not supplement:
+            raise ValueError("challengers require the supplemental experiment")
+        from research import mbert, qwen
+
+        module = mbert if size == "mbert" else qwen
+        model, manifest = module.load(adapter, expected)
     else:
-        if size not in SIZES:
-            raise ValueError("Gemma 4 requires the supplemental experiment")
-        load = load_experiment
-    model, manifest = load(size, adapter, expected)
+        if supplement:
+            from research.expanded import load_experiment as load
+        else:
+            if size not in SIZES:
+                raise ValueError("Gemma 4 requires the supplemental experiment")
+            load = load_experiment
+        model, manifest = load(size, adapter, expected)
+    try:
+        return verified_detector(size, expected, check, supplement, model, manifest)
+    except BaseException:
+        if size in {"e2b", "qwen2b"}:
+            model.close()
+        raise
+
+
+def verified_detector(size, expected, check, supplement, model, manifest):
     if any(p.device.type != "cpu" for p in model.parameters()):
         raise SystemExit("Only CPU evaluation is supported.")
     if check is not None:
@@ -95,6 +112,7 @@ def detector(size, adapter, expected, *, check=None, supplement=False):
         raise ValueError("model selection replay failed")
     return model, {
         **inputs,
+        **({"challenger_code": exp["challenger_code"]} if size in {"mbert", "qwen2b"} else {}),
         "size": size,
         "base": model.base,
         "tap": model.tap,

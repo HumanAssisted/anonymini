@@ -309,6 +309,41 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_header({**valid, "model": {**meta, **change}})
 
+    def test_stratified_challenger_metadata_requires_pinned_code_and_expanded_data(self):
+        from evaluation.compare import check_header
+        from research import mbert, qwen
+        from research.train import expanded_code
+
+        for name, backbone, module in (
+            ("mbert", mbert.Multilingual, mbert),
+            ("qwen2b", qwen.Qwen, qwen),
+        ):
+            header = self.header("270m", supplement=True)
+            model = header["model"]
+            model.update(
+                size=name,
+                base=backbone.base,
+                revision=backbone.revision,
+                tap=backbone.tap,
+                lora_targets=backbone.targets,
+                expanded_code=expanded_code(backbone.base),
+                challenger_code=module.implementation(),
+            )
+            check_header(header, sample=True)
+            with self.assertRaises(ValueError):
+                check_header(header)
+            for bad in (
+                dict(model, challenger_code={}),
+                dict(model, revision="different"),
+                {
+                    k: v
+                    for k, v in model.items()
+                    if k not in ("expanded_code", "supplement", "training_rows")
+                },
+            ):
+                with self.assertRaises(ValueError):
+                    check_header(dict(header, model=bad), sample=True)
+
     def test_early_platform_checks_and_linux_report(self):
         from evaluation.compare import check_header
         from evaluation.hardware import hardware, python_version

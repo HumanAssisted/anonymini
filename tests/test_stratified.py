@@ -346,6 +346,26 @@ class SampleTests(unittest.TestCase):
                 verify_gate(reference, "fixed")
             parity[key] -= 1
 
+    @unittest.skipUnless(HAS_MODEL, "requires model extras")
+    def test_challenger_loader_checks_preflight_and_closes_mapped_model_on_error(self):
+        from unittest.mock import Mock
+
+        from evaluation import experiment
+        from research import mbert, qwen
+
+        for key, module in (("mbert", mbert), ("qwen2b", qwen)):
+            model = Mock()
+            model.parameters.return_value = []
+            with patch.object(module, "load", return_value=(model, {})) as loader:
+                with self.assertRaisesRegex(ValueError, "supplemental"):
+                    experiment.detector(key, "fixture", "a" * 64)
+                loader.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "training recipe"):
+                    experiment.detector(key, "fixture", "a" * 64, supplement=True)
+                loader.assert_called_once_with("fixture", "a" * 64)
+                if key == "qwen2b":
+                    model.close.assert_called_once_with()
+
     def test_reject_bad_combinations_and_broken_symlinks_before_loading(self):
         from evaluation.stratified import validate_trial
 
@@ -362,6 +382,21 @@ class SampleTests(unittest.TestCase):
                 resume=False,
             )
             validate_trial(args)
+            for size in ("mbert", "qwen2b"):
+                option = vars(args) | {
+                    "size": size,
+                    "adapter": root,
+                    "expected_sha256": "a" * 64,
+                    "supplement": True,
+                }
+                validate_trial(Namespace(**option))
+                for override in (
+                    {"mode": "paired"},
+                    {"supplement": False},
+                    {"mode": "batch", "paired": root / "pair"},
+                ):
+                    with self.assertRaisesRegex(ValueError, "expanded serial"):
+                        validate_trial(Namespace(**(option | override)))
             for change in (
                 {"adapter": root},
                 {"size": "270m"},

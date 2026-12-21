@@ -1,4 +1,4 @@
-"""Compare the same stratified serial sample across six systems. Export counts only."""
+"""Compare the same stratified serial sample across six or eight systems. Export counts only."""
 
 import argparse
 import json
@@ -19,6 +19,15 @@ from .hardware import python_version
 from .sources import SOURCES, documents
 
 SYSTEMS = ("rules", "270m-original", "1b-original", "270m-expanded", "1b-expanded", "e2b-expanded")
+CHALLENGERS = ("mbert-expanded", "qwen2b-expanded")
+CHALLENGER_PAIRS = (
+    *(
+        (base, model)
+        for model in CHALLENGERS
+        for base in ("rules", "270m-expanded", "1b-expanded", "e2b-expanded")
+    ),
+    CHALLENGERS,
+)
 PAIRS = (
     *(("rules", key) for key in SYSTEMS[1:]),
     ("270m-original", "270m-expanded"),
@@ -105,7 +114,7 @@ def load_run(root, name, docs, screening, common):
     if not isinstance(header, dict) or not isinstance(header.get("provenance"), dict):
         raise ValueError("invalid sample run")
     env = header["provenance"]
-    compare.check_header(env)
+    compare.check_header(env, sample=mode == "sample")
     model = env["model"]
     size = name.split("-")[0]
     signature = digest([common["implementation"], env, common["audit"], common["data"]])
@@ -173,8 +182,17 @@ def check_models(headers):
         training = (model["train_sha256"], model.get("supplement"))
         if fits.setdefault(edition, training) != training:
             raise ValueError("different training data")
-        if any(
-            model[k] != headers["270m-original"]["model"][k]
+        # The later challenger fits reserved more disk. Keep every
+        # execution limit and every other training setting identical.
+        reference = headers["270m-original"]["model"]
+        baseline_limits = reference["fit_limits"]
+        limits = model["fit_limits"]
+        if name in CHALLENGERS:
+            if not isinstance(limits, dict) or not isinstance(baseline_limits, dict):
+                raise ValueError("invalid challenger limits")
+            limits = {**limits, "reserve_override_gib": baseline_limits.get("reserve_override_gib")}
+        if limits != baseline_limits or any(
+            model[k] != reference[k]
             for k in (
                 "validation_sha256",
                 "review_sha256",
@@ -184,7 +202,6 @@ def check_models(headers):
                 "threads",
                 "recipe",
                 "rank",
-                "fit_limits",
             )
         ):
             raise ValueError("mixed fit settings")
@@ -262,7 +279,7 @@ def intervals(groups, langs):
     return {"effects": effects, "support": support, "singleton_strata": singleton}
 
 
-def report(root, docs, audit):
+def report(root, docs, audit, *, challengers=False):
     python_version()
     compare.check_selection(audit)
     design = []
@@ -278,7 +295,9 @@ def report(root, docs, audit):
     }
     screening = list(map(bool, stratified.inputs(docs)))
     headers, rows, summaries = {}, {}, {}
-    for name in SYSTEMS:
+    systems = SYSTEMS + CHALLENGERS if challengers else SYSTEMS
+    pairs = PAIRS + CHALLENGER_PAIRS if challengers else PAIRS
+    for name in systems:
         env, rows[name], summaries[name] = load_run(root, name, docs, screening, common)
         headers[name] = env
         if name != "rules":
@@ -296,6 +315,8 @@ def report(root, docs, audit):
                 }
             )
             summaries[name]["supplement"] = "supplement" in model
+            if challengers:
+                summaries[name]["fit_reserve_gib"] = model["fit_limits"]["reserve_override_gib"]
     check_models(headers)
     return {
         "population": "unweighted_sample",
@@ -314,7 +335,7 @@ def report(root, docs, audit):
             "note": "Paired, conditional on one fitted seed. Unweighted. Percentile intervals, no multiplicity correction. Only negative_untouched uses negative documents as the denominator.",
         },
         "systems": summaries,
-        "paired": {f"{b}_minus_{a}": compare_rows(docs, rows[a], rows[b]) for a, b in PAIRS},
+        "paired": {f"{b}_minus_{a}": compare_rows(docs, rows[a], rows[b]) for a, b in pairs},
     }
 
 
@@ -323,12 +344,17 @@ def main():
     parser.add_argument("--runs", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--challengers",
+        action="store_true",
+        help="Also require and compare both multilingual BERT and Qwen3.5-2B serial samples",
+    )
     args = parser.parse_args()
     python_version()
     vacant(args.output)
     audit = {}
     selected = list(documents(args.data, audit))
-    result = report(args.runs, selected, audit)
+    result = report(args.runs, selected, audit, challengers=args.challengers)
     write_new(args.output, result)
     print(json.dumps({k: v["scores"]["all"]["counts"] for k, v in result["systems"].items()}))
 

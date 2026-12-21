@@ -606,7 +606,7 @@ def trial(args, model, meta, check, start_revision, docs, audit):
         "pyarrow": pyarrow.__version__,
         "limits": runtime_limits(),
     }
-    check_header(header)
+    check_header(header, sample=args.mode == "sample")
     design = []
     selected = sample(docs, design)
     signature = digest([start_revision, header, audit, order_digest(selected)])
@@ -710,6 +710,8 @@ def validate_trial(args):
             raise ValueError("rules only")
     else:
         require_digest(args.expected_sha256)
+        if args.size in {"mbert", "qwen2b"} and (args.mode != "sample" or not args.supplement):
+            raise ValueError("challengers require an expanded serial sample")
         if args.adapter is None or args.size == "e2b" and not args.supplement:
             raise ValueError("adapter arguments")
     if args.paired and (args.paired.is_symlink() or not args.paired.is_file()):
@@ -730,7 +732,9 @@ def validate_trial(args):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
+    parser.add_argument(
+        "--size", choices=["rules", "270m", "1b", "e2b", "mbert", "qwen2b"], required=True
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--expected-sha256")
@@ -771,7 +775,7 @@ def main():
             check()
             trial(args, model, meta, check, start_revision, docs, audit)
         finally:
-            if args.size == "e2b":
+            if args.size in {"e2b", "qwen2b"}:
                 model.close()
 
 

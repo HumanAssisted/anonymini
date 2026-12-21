@@ -123,7 +123,7 @@ class SampleComparisons(unittest.TestCase):
         ):
             version = stratified.implementation()
             root = Path(temp)
-            for i, name in enumerate(sample_compare.SYSTEMS):
+            for i, name in enumerate(sample_compare.SYSTEMS + sample_compare.CHALLENGERS):
                 mode = "paired" if name == "e2b-expanded" else "sample"
                 args = Namespace(mode=mode, output=root / f"{name}-{mode}", resume=False)
                 meta = {"size": name.split("-")[0]}
@@ -149,6 +149,10 @@ class SampleComparisons(unittest.TestCase):
                         epoch=3,
                         adapter_sha256=str(i) * 64,
                         limits=runtime_limits(),
+                        fit_limits=dict(
+                            runtime_limits(),
+                            reserve_override_gib=48 if name in sample_compare.CHALLENGERS else 12,
+                        ),
                         train_sha256="a" * 64,
                     )
                     if name.endswith("-expanded"):
@@ -156,6 +160,14 @@ class SampleComparisons(unittest.TestCase):
                 stratified.trial(args, NoSpans() if i else None, meta, check, version, docs, {})
             result = sample_compare.report(root, docs, {})
             self.assertEqual(len(result["paired"]), len(sample_compare.PAIRS))
+            extended = sample_compare.report(root, docs, {}, challengers=True)
+            self.assertEqual(len(extended["systems"]), 8)
+            self.assertIn("qwen2b-expanded_minus_mbert-expanded", extended["paired"])
+            for name in sample_compare.CHALLENGERS:
+                self.assertNotIn(name, result["systems"])
+                self.assertEqual(extended["systems"][name]["fit_reserve_gib"], 48)
+                self.assertEqual(extended["systems"][name]["mode"], "sample")
+            self.assertEqual(extended["systems"]["e2b-expanded"]["fit_reserve_gib"], 12)
             self.assertEqual(result["groups"], 2)
             info = result["systems"]["e2b-expanded"]
             self.assertTrue(info["supplement"])
@@ -169,10 +181,16 @@ class SampleComparisons(unittest.TestCase):
                 name: json.loads((root / f"{name}-sample/run.json").read_text())["provenance"]
                 for name in sample_compare.SYSTEMS[:-1]
             }
+            challenger = json.loads((root / "mbert-expanded-sample/run.json").read_bytes())[
+                "provenance"
+            ]
+            challenger["model"]["fit_limits"]["threads"] = {}
+            with self.assertRaisesRegex(ValueError, "mixed fit settings"):
+                sample_compare.check_models({**headers, "mbert-expanded": challenger})
             headers["1b-expanded"]["model"]["adapter_sha256"] = "1" * 64
             with self.assertRaisesRegex(ValueError, "repeated adapter"):
                 sample_compare.check_models(headers)
-            head = args.output / "run.json"
+            head = root / "e2b-expanded-paired" / "run.json"
             original = head.read_text()
             for k, v in (("scope", "batch"), ("sample_design", []), ("paired_digest", "x")):
                 head.write_text(json.dumps(json.loads(original) | {k: v}))
@@ -184,7 +202,7 @@ class SampleComparisons(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "wrong sample"):
                 sample_compare.report(root, docs, {})
             head.write_text(original)
-            block = args.output / "0000.json"
+            block = head.parent / "0000.json"
             data = json.loads(block.read_text())
             data["result"]["rows"][0][0] = 0
             block.write_text(json.dumps(data))

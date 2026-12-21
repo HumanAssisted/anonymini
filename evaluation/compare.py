@@ -561,7 +561,7 @@ def check_selection(audit):
             raise ValueError("incomplete inputs")
 
 
-def check_header(header):
+def check_header(header, *, sample=False):
     """Allow only the fixed local protocol in exported run metadata."""
     from anonymini.model import RANK, runtime
     from research.expanded import SIZES
@@ -601,9 +601,18 @@ def check_header(header):
     if meta == {"size": "rules"}:
         return
     size = meta.get("size") if isinstance(meta, dict) else None
-    if not isinstance(size, str) or size not in SIZES:
+    if not isinstance(size, str):
         raise ValueError("unexpected model")
-    impl = SIZES[size]
+    challenger = {}
+    if sample and size in {"mbert", "qwen2b"}:
+        from research import mbert, qwen
+
+        impl, source = (mbert.Multilingual, mbert) if size == "mbert" else (qwen.Qwen, qwen)
+        challenger["challenger_code"] = source.implementation()
+    elif size in SIZES:
+        impl = SIZES[size]
+    else:
+        raise ValueError("unexpected model")
     hashes = {
         "train_sha256",
         "validation_sha256",
@@ -612,6 +621,7 @@ def check_header(header):
         "adapter_sha256",
     }
     fixed = {
+        **challenger,
         "base": impl.base,
         "revision": impl.revision,
         "tap": impl.tap,
@@ -636,7 +646,7 @@ def check_header(header):
         or any(type(meta[k]) is not int or meta[k] < 1 for k in ("parameters", "seed", "epoch"))
         or meta["epoch"] > EPOCHS
         or meta["seed"] not in SEEDS
-        or size == "e2b"
+        or size in {"e2b", "mbert", "qwen2b"}
         and "supplement" not in recipe
         or "supplement" in recipe
         and (meta["training_rows"] != 12906 or meta["seed"] != SEEDS[0])
