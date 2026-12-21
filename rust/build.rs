@@ -32,6 +32,7 @@ fn sources() -> String {
         "src/model/gemma4.rs",
         "src/model/gemma4/storage.rs",
         "src/model/head.rs",
+        "src/model/mbert.rs",
         "src/model/mod.rs",
         "src/model/weights.rs",
         "src/policy.json",

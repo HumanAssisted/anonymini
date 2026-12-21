@@ -45,6 +45,8 @@ pub enum Architecture {
     Gemma3Small,
     /// The experimental Gemma 4 E2B-it text graph, with a caller-approved adapter digest.
     Gemma4E2b,
+    /// The experimental 177M multilingual cased BERT encoder, with a caller-approved digest.
+    MultilingualBert,
 }
 
 type Checked<T> = Result<T, &'static str>;
@@ -123,6 +125,7 @@ impl Anonymizer {
 
     /// Explicit graph selection for a trusted deployment. E2B keeps approximately
     /// 3.5 GiB of text weights plus a verified, open handle to its token tables.
+    /// Multilingual BERT loads its WordPiece tokenizer and encoder into memory.
     /// Supply a trusted adapter pin and protect both model directories.
     /// E2B verifies the selected token rows on each call. Keep the open
     /// checkpoint immutable. A read error or row mismatch disables this

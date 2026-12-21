@@ -6,6 +6,7 @@ mod storage;
 use super::{
     VOCAB,
     gemma::{Norm, Rotary, causal_softmax},
+    valid_partition,
     weights::{self, Weights},
 };
 use crate::{Checked, schema::MAX_TOKENS};
@@ -290,17 +291,6 @@ pub(super) struct Model {
     blocks: Vec<Block>,
     local: Rotary,
     global: Rotary,
-}
-
-fn valid_partition(tokens: usize, paragraphs: &[Range<usize>]) -> bool {
-    let mut end = 0;
-    for part in paragraphs {
-        if part.start != end || part.is_empty() || part.end > tokens {
-            return false;
-        }
-        end = part.end;
-    }
-    tokens != 0 && end == tokens
 }
 
 impl Model {

@@ -22,17 +22,20 @@ fn run() -> Option<()> {
     // as a measurement of the default graph.
     let mut extra = None;
     if let Some(graph) = args.next() {
-        if graph != "e2b" {
-            return None;
-        }
-        extra = Some(args.next()?.into_string().ok()?);
+        let name = graph.into_string().ok()?;
+        let architecture = match name.as_str() {
+            "e2b" => anonymini::Architecture::Gemma4E2b,
+            "mbert" => anonymini::Architecture::MultilingualBert,
+            _ => return None,
+        };
+        extra = Some((name, architecture, args.next()?.into_string().ok()?));
         if args.next().is_some() {
             return None;
         }
     }
     let model = match &extra {
         None => Anonymizer::load(base, adapter),
-        Some(pin) => Anonymizer::load_for(anonymini::Architecture::Gemma4E2b, base, adapter, pin),
+        Some((_, graph, pin)) => Anonymizer::load_for(*graph, base, adapter, pin),
     }
     .ok()?;
     let mut output = io::stdout().lock();
@@ -46,10 +49,10 @@ fn run() -> Option<()> {
         "default_sha256": anonymini::ADAPTER_SHA256,
         "source_sha256": env!("ANONYMINI_SOURCE_SHA256"),
     });
-    if let Some(pin) = extra {
+    if let Some((name, _, pin)) = extra {
         let fields = header.as_object_mut()?;
         fields.remove("default_sha256");
-        fields.insert("architecture".into(), "e2b".into());
+        fields.insert("architecture".into(), name.into());
         fields.insert("adapter_sha256".into(), pin.into());
     }
     writeln!(output, "{header}").ok()?;

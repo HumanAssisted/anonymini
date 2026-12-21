@@ -265,7 +265,8 @@ class NativeTests(unittest.TestCase):
 
         for arch, module, expected in (
             ("270m", "anonymini", startup.ADAPTER),
-            ("e2b", "research.infer", startup.E2B_ADAPTER),
+            ("e2b", "research.infer", startup.PINS["e2b"]),
+            ("mbert", "research.infer", startup.PINS["mbert"]),
         ):
             pin, cmds = startup.cli_pair(Path("runner"), Path("adapter"), arch)
             self.assertEqual(pin, expected)
@@ -273,7 +274,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(cmds["python"][3:], cmds["rust"][1:])
             for cmd in cmds.values():
                 self.assertEqual(cmd[cmd.index("--expected-sha256") + 1], expected)
-                if arch == "e2b":
+                if arch != "270m":
                     self.assertEqual(cmd[cmd.index("--size") + 1], arch)
                 else:
                     self.assertNotIn("--size", cmd)
@@ -388,7 +389,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(worker_header(valid, True, 101), "portable")
         e2b = dict(valid, architecture="e2b", adapter_sha256=E2B_ADAPTER)
         del e2b["default_sha256"]
-        self.assertEqual(worker_header(e2b, True, 101, e2b=True), "portable")
+        self.assertEqual(worker_header(e2b, True, 101, architecture="e2b"), "portable")
         self.assertEqual(
             worker_header(
                 {
@@ -399,7 +400,7 @@ class NativeTests(unittest.TestCase):
                 },
                 False,
                 11,
-                e2b=True,
+                architecture="e2b",
             ),
             "python",
         )
@@ -412,7 +413,7 @@ class NativeTests(unittest.TestCase):
             dict(e2b, default_sha256=ADAPTER),
         ):
             with self.assertRaisesRegex(ValueError, "worker startup"):
-                worker_header(bad, True, 101, e2b=True)
+                worker_header(bad, True, 101, architecture="e2b")
         with patch("evaluation.native.sys.platform", "linux"), self.assertRaises(ValueError):
             worker_header({**valid, "backend": "accelerate"}, True, 101)
         for bad in (
@@ -668,6 +669,31 @@ class NativeTests(unittest.TestCase):
         truncated["outcomes"] = {"review": len(rows) - 5, "size": 5}
         with self.assertRaisesRegex(ValueError, "near-limit"):
             trial(warm, truncated, {})
+        from evaluation.native import MBERT_ADAPTER
+
+        def encoder_trial(report):
+            edited = deepcopy(report)
+            edited.update(architecture="mbert", adapter_sha256=MBERT_ADAPTER)
+            for i in range(near, len(rows), 205):
+                for j in (i, i + 1):
+                    edited["rows"][j][2:] = ["size", None]
+            edited["outcomes"] = {"review": len(rows) - 10, "size": 10}
+            edited["timing_by_outcome"] = {
+                "review": summary([2345678] * (len(rows) - 10)),
+                "abstain": summary([2345678] * 10),
+            }
+            return edited
+
+        left, right = encoder_trial(warm), encoder_trial(other)
+        bert = trial(left, right, {})
+        self.assertEqual(bert["rust_outcomes"]["size"], 10)
+        self.assertEqual(bert["mismatched_fixtures"], 0)
+        # The Swedish control needs 247 tokens and must still succeed.
+        for i in range(near, len(rows), 205):
+            right["rows"][i + 1][2:] = ["review", "c" * 64]
+            right["rows"][i + 2][2:] = ["size", None]
+        with self.assertRaisesRegex(ValueError, "near-limit"):
+            trial(left, right, {})
         diff = trial(warm, mismatched, {})
         self.assertEqual(diff["mismatched_fixtures"], 2)
         self.assertEqual(diff["parity"]["extra_abstention"], 5)
@@ -808,6 +834,37 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "timed out"):
                 native.exchange(req, res, b"x" * (2**21), ".", timeout=0.03)
 
+    def test_mbert_worker_binding_is_mandatory_and_exclusive(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from evaluation import native
+
+        with (
+            patch.object(native, "mbert_model") as loader,
+            patch.object(native, "serve") as serve,
+            patch.object(native, "supervised_startup") as monitor,
+        ):
+            native.worker(Path("adapter"), architecture="mbert")
+            monitor.assert_called_once_with()
+            header = serve.call_args.args[1]
+            self.assertEqual(header["adapter_sha256"], native.MBERT_ADAPTER)
+            self.assertEqual(
+                native.worker_header(header, False, header["load_ns"], architecture="mbert"),
+                "python",
+            )
+            for other in ("270m", "e2b"):
+                with self.assertRaises(ValueError):
+                    native.worker_header(header, False, header["load_ns"], architecture=other)
+            loader.return_value.close.assert_not_called()
+        with (
+            patch.object(native, "mbert_model") as loader,
+            patch.object(native, "save_logits") as save,
+        ):
+            native.logits(Path("adapter"), Path("output"), architecture="mbert")
+            save.assert_called_once_with(loader.return_value, Path("output"), architecture="mbert")
+            loader.return_value.close.assert_not_called()
+
     def test_e2b_worker_header_and_cleanup_on_success_and_failure(self):
         import sys
         from pathlib import Path
@@ -817,24 +874,26 @@ class NativeTests(unittest.TestCase):
 
         loader = Mock()
         with patch.object(native, "e2b_model", loader), patch.object(native, "serve") as serve:
-            native.worker(None, e2b=True)
+            native.worker(None, architecture="e2b")
             model, header = serve.call_args.args
             self.assertIs(model, loader.return_value)
             self.assertEqual(
-                native.worker_header(header, False, header["load_ns"], e2b=True), "python"
+                native.worker_header(header, False, header["load_ns"], architecture="e2b"), "python"
             )
             for bad in ({"architecture": "270m"}, {"adapter_sha256": "0" * 64}):
                 with self.assertRaisesRegex(ValueError, "invalid worker"):
-                    native.worker_header({**header, **bad}, False, header["load_ns"], e2b=True)
+                    native.worker_header(
+                        {**header, **bad}, False, header["load_ns"], architecture="e2b"
+                    )
             serve.side_effect = OSError
             with self.assertRaises(OSError):
-                native.worker(None, e2b=True)
+                native.worker(None, architecture="e2b")
             self.assertEqual(loader.return_value.close.call_count, 2)
             with (
                 patch.object(native, "save_logits", side_effect=Reject("alignment")),
                 self.assertRaises(Reject),
             ):
-                native.logits(None, None, e2b=True)
+                native.logits(None, None, architecture="e2b")
             self.assertEqual(loader.return_value.close.call_count, 3)
         with (
             patch.dict(native.os.environ),
@@ -859,7 +918,7 @@ class NativeTests(unittest.TestCase):
             native.main()
             self.assertEqual(native.os.environ["ANONYMINI_BASE_E2B"], "local_base")
             self.assertNotIn("ANONYMINI_BASE", native.os.environ)
-            run.assert_called_once_with(Path("adapter"), e2b=True)
+            run.assert_called_once_with(Path("adapter"), architecture="e2b")
 
     def test_e2b_commands_bind_the_same_adapter_and_fail_before_launch_on_stale_reference(self):
         from pathlib import Path
@@ -932,7 +991,7 @@ class NativeTests(unittest.TestCase):
                 stub = (
                     "from evaluation import native;"
                     "native.e2b_model=lambda adapter:type('Stub',(),{'close':lambda x:None,'detect':lambda x,t:[]})();"
-                    "native.worker(None,e2b=True)"
+                    "native.worker(None,architecture='e2b')"
                 )
             with (
                 self.subTest(warning=bool(warning)),

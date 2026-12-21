@@ -41,7 +41,7 @@ pub(super) fn bounded_file(path: &Path, max_bytes: usize) -> Checked<(File, usiz
     Ok((file, bytes))
 }
 
-fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
+pub(super) fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
     let (file, bytes) = bounded_file(path, max_bytes)?;
     let mut data = Vec::new();
     data.try_reserve_exact(bytes.checked_add(1).ok_or(ERROR)?)
@@ -135,7 +135,11 @@ impl<'a> Weights<'a> {
     }
 
     pub(super) fn embedding_offset(&self, bytes: &[u8]) -> Checked<usize> {
-        let tensor = self.tensor("model.embed_tokens.weight", &[VOCAB, WIDTH])?;
+        self.offset(bytes, "model.embed_tokens.weight", &[VOCAB, WIDTH])
+    }
+
+    pub(super) fn offset(&self, bytes: &[u8], key: &str, shape: &[usize]) -> Checked<usize> {
+        let tensor = self.tensor(key, shape)?;
         let offset = (tensor.data().as_ptr() as usize)
             .checked_sub(bytes.as_ptr() as usize)
             .ok_or(ERROR)?;

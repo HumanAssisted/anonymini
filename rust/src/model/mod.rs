@@ -1,8 +1,9 @@
-//! Pinned Gemma 3 270M and Gemma 4 E2B word taggers. All intermediate
+//! Pinned Gemma and multilingual BERT word taggers. All intermediate
 //! activations, offsets and predictions are local to a single call.
 mod gemma;
 mod gemma4;
 mod head;
+mod mbert;
 mod weights;
 
 use crate::{
@@ -32,6 +33,7 @@ pub(crate) struct Tagger {
 enum Encoder {
     Small(Box<Small>),
     E2b(Box<gemma4::Model>),
+    Mbert(Box<mbert::Model>),
 }
 
 struct Small {
@@ -53,6 +55,17 @@ struct Word {
     end: usize,
     column: usize,
     shape: [bool; 5],
+}
+
+fn valid_partition(tokens: usize, paragraphs: &[std::ops::Range<usize>]) -> bool {
+    let mut end = 0;
+    for part in paragraphs {
+        if part.start != end || part.is_empty() || part.end > tokens {
+            return false;
+        }
+        end = part.end;
+    }
+    tokens != 0 && end == tokens
 }
 
 fn word_shape(text: &str, start: usize, end: usize) -> [bool; 5] {
@@ -202,6 +215,23 @@ impl Tagger {
     ) -> Checked<Self> {
         match architecture {
             crate::Architecture::Gemma3Small => Self::load(base, adapter, pin),
+            crate::Architecture::MultilingualBert => {
+                let bytes = weights::adapter(adapter, pin)?;
+                let params =
+                    Weights::new(&bytes, Dtype::F32, 24).map_err(|_| "incompatible_adapter")?;
+                let classifier =
+                    Classifier::load(&params, mbert::WIDTH).map_err(|_| "incompatible_adapter")?;
+                let updates = mbert::Updates::load(&params).map_err(|_| "incompatible_adapter")?;
+                drop(params);
+                drop(bytes);
+                let tokenizer = mbert::tokenizer(base).map_err(|_| "base_checkpoint")?;
+                let model = mbert::Model::load(base, updates).map_err(|_| "base_checkpoint")?;
+                Ok(Self {
+                    tokenizer,
+                    classifier,
+                    encoder: Encoder::Mbert(Box::new(model)),
+                })
+            }
             crate::Architecture::Gemma4E2b => {
                 let bytes = weights::bounded_adapter(adapter, pin, 4 * 1024 * 1024)?;
                 let params =
@@ -269,7 +299,13 @@ impl Tagger {
         if ids.len() > MAX_TOKENS {
             return Err("size");
         }
-        if ids.first() != Some(&2) || ids.iter().any(|&id| id as usize >= VOCAB) {
+        let valid = match &self.encoder {
+            Encoder::Mbert(_) => mbert::valid_ids(ids),
+            Encoder::Small(_) | Encoder::E2b(_) => {
+                ids.first() == Some(&2) && ids.iter().all(|&id| (id as usize) < VOCAB)
+            }
+        };
+        if !valid {
             return Err("alignment");
         }
         let words = align(text, tokens.get_offsets())?;
@@ -327,6 +363,7 @@ impl Tagger {
         let (mid, state) = match &self.encoder {
             Encoder::Small(graph) => graph.forward(&ids, &paragraphs)?,
             Encoder::E2b(graph) => graph.forward(&ids, &paragraphs)?,
+            Encoder::Mbert(graph) => graph.forward(&ids, &paragraphs)?,
         };
         // A classifier failure in a later turn cannot preempt a policy
         // refusal in an earlier turn. The merge consumes these in order.
@@ -484,6 +521,13 @@ mod tests {
         compare_reference(crate::Architecture::Gemma4E2b, &pin, 246);
     }
 
+    #[test]
+    #[ignore = "requires the pinned mBERT base, adapter and synthetic PyTorch fixture"]
+    fn mbert_reference() {
+        let pin = std::env::var("ANONYMINI_MBERT_PIN").expect("pin");
+        compare_reference(crate::Architecture::MultilingualBert, &pin, 248);
+    }
+
     fn compare_reference(graph: crate::Architecture, pin: &str, minimum: usize) {
         let _run = crate::MODEL_TEST
             .lock()
@@ -501,19 +545,33 @@ mod tests {
         let adapter = read("ANONYMINI_ADAPTER");
         let base = Path::new(&root);
         let path = Path::new(&adapter);
-        let other = match graph {
-            crate::Architecture::Gemma4E2b => crate::Architecture::Gemma3Small,
-            crate::Architecture::Gemma3Small => crate::Architecture::Gemma4E2b,
-        };
-        assert!(matches!(
-            Tagger::for_architecture(other, Path::new("missing"), path, pin),
-            Err("incompatible_adapter")
-        ));
+        for other in [
+            crate::Architecture::Gemma3Small,
+            crate::Architecture::Gemma4E2b,
+            crate::Architecture::MultilingualBert,
+        ] {
+            if other != graph {
+                assert!(matches!(
+                    Tagger::for_architecture(other, Path::new("missing"), path, pin),
+                    Err("incompatible_adapter")
+                ));
+            }
+        }
         let model = Tagger::for_architecture(graph, base, path, pin).unwrap();
         let examples: Vec<Example> =
             serde_json::from_slice(&std::fs::read(read("ANONYMINI_TEST_LOGITS")).unwrap()).unwrap();
         assert!(examples.len() >= minimum);
-        if matches!(graph, crate::Architecture::Gemma4E2b) {
+        if graph == crate::Architecture::MultilingualBert {
+            assert!(examples.iter().any(|e| e.ids.len() == MAX_TOKENS));
+            assert!(
+                examples
+                    .iter()
+                    .any(|e| e.ids == [101, 100, 102] && e.text == "a".repeat(110))
+            );
+            let too_long = vec!["offer"; MAX_TOKENS - 1].join(" ");
+            assert!(matches!(model.encode(&too_long), Err("size")));
+        }
+        if graph != crate::Architecture::Gemma3Small {
             assert!(examples.iter().any(|e| e.ids.len() >= 250));
             for marker in ["Åsa", "Devolví", "💡"] {
                 assert!(examples.iter().any(|e| e.text.contains(marker)));

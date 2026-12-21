@@ -53,6 +53,7 @@ fn no_rules_only_fallback_or_unrecognized_arguments() {
     for args in [
         vec!["--rules"],
         vec!["--base", "x", "--adapter", "y", "--size", "e2b"],
+        vec!["--base", "x", "--adapter", "y", "--size", "mbert"],
         vec!["--base", "x", "--adapter", "y", "--size", "1b"],
         vec![
             "--base",
@@ -260,12 +261,16 @@ fn text_cap_is_before_json_escaping() {
 }
 
 #[test]
-fn both_architectures_withhold_inputs_and_paths_on_failure() {
+fn all_architectures_withhold_inputs_and_paths_on_failure() {
     let pin = "0".repeat(64);
     let large = ["--size", "e2b", "--expected-sha256", &pin];
     let city = include_bytes!("../../examples/city.json");
     reject_with(&["--size", "270m"], city, "incompatible_adapter");
     reject_with(&large, city, "incompatible_adapter");
+    let bert = ["--size", "mbert", "--expected-sha256", &pin];
+    reject_with(&bert, city, "incompatible_adapter");
+    reject_with(&bert, b"{input-canary", "schema");
+    reject_with(&bert, &vec![b'x'; MAX_BYTES + 1], "size");
     reject_with(&large, b"{input-canary", "schema");
     reject_with(&large, &vec![b'x'; MAX_BYTES + 1], "size");
     reject_with(
@@ -288,6 +293,30 @@ fn e2b_uses_its_own_base_directory_variable() {
             .args(["--size", "e2b", "--expected-sha256", &"0".repeat(64)])
             .env_remove("ANONYMINI_BASE")
             .env_remove("ANONYMINI_BASE_E2B")
+            .env(name, "unused-path")
+            .env("ANONYMINI_ADAPTER", "unused-adapter")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({"status":"abstain","reason":reason})
+        );
+    }
+}
+
+#[test]
+fn mbert_uses_its_own_base_directory_variable() {
+    for (name, reason) in [
+        ("ANONYMINI_BASE", "arguments"),
+        ("ANONYMINI_BASE_MBERT", "schema"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_anonymini"))
+            .args(["--size", "mbert", "--expected-sha256", &"0".repeat(64)])
+            .env_remove("ANONYMINI_BASE")
+            .env_remove("ANONYMINI_BASE_MBERT")
             .env(name, "unused-path")
             .env("ANONYMINI_ADAPTER", "unused-adapter")
             .stdin(Stdio::null())

@@ -25,7 +25,8 @@ from research.resources import monitoring, single_job
 from .hardware import hardware
 from .native import (
     ADAPTER,
-    E2B_ADAPTER,
+    BASE_VARIABLES,
+    PINS,
     ROOT,
     THREADS,
     check_resources,
@@ -191,7 +192,7 @@ def startup_sources():
 
 
 def cli_pair(runner, adapter, architecture):
-    pin = {"270m": ADAPTER, "e2b": E2B_ADAPTER}[architecture]
+    pin = PINS[architecture]
     args = ["--adapter", str(adapter), "--expected-sha256", pin]
     if architecture != "270m":
         args.extend(["--size", architecture])
@@ -284,7 +285,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("runner", "base", "adapter", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
-    parser.add_argument("--size", choices=("270m", "e2b"), default="270m")
+    parser.add_argument("--size", choices=tuple(PINS), default="270m")
     parser.add_argument("--passes", type=int, choices=range(2, 13, 2), default=4)
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
@@ -295,7 +296,7 @@ def main():
         HF_HUB_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1",
         TOKENIZERS_PARALLELISM="false",
-        **{"ANONYMINI_BASE_E2B" if args.size == "e2b" else "ANONYMINI_BASE": str(args.base)},
+        **{BASE_VARIABLES[args.size]: str(args.base)},
     )
     os.environ.update(dict.fromkeys(THREADS, "1"))
     with single_job():
@@ -304,7 +305,7 @@ def main():
             measure(args.runner, args.adapter, args.output, args.passes)
             return
     # Preserve the parent's nice level and a single swap baseline across
-    # the series. Each E2B CLI takes its own lock and fails if the slot is busy.
+    # the series. Each research CLI takes its own lock and fails if the slot is busy.
     measure(args.runner, args.adapter, args.output, args.passes, architecture=args.size)
 
 

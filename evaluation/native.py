@@ -66,6 +66,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FRAME_LIMIT = 2 * MAX_BYTES
 ADAPTER = "48e253ee81d775fddbceaac9dbe703de20c7c621ffc4cbc3c2d35fcfad073a3b"
 E2B_ADAPTER = "ced55fcabfb3c38d7166fd4a7f806fac19252caf53f68bf0a469f4ecd32d0957"
+MBERT_ADAPTER = "cf688a69de8e276c7f82f3824cc09041d2acbd253d9914cf49e22ae02551a64f"
+PINS = {"270m": ADAPTER, "e2b": E2B_ADAPTER, "mbert": MBERT_ADAPTER}
+BASE_VARIABLES = {
+    "270m": "ANONYMINI_BASE",
+    "e2b": "ANONYMINI_BASE_E2B",
+    "mbert": "ANONYMINI_BASE_MBERT",
+}
 LIBRARIES = ("torch", "transformers", "safetensors", "peft", "tokenizers")
 THREADS = (
     "RAYON_NUM_THREADS",
@@ -210,13 +217,30 @@ def e2b_model(adapter):
     return _load_checked(adapter, E2B_ADAPTER, E2B)[0]
 
 
-def logits(adapter, output, *, e2b=False):
+def mbert_model(adapter):
+    import torch
+
+    from research.infer import load_pinned
+
+    torch.set_num_threads(1)
+    if torch.get_num_interop_threads() != 1:
+        torch.set_num_interop_threads(1)
+    return load_pinned(
+        argparse.Namespace(size="mbert", adapter=adapter, expected_sha256=MBERT_ADAPTER)
+    )[0]
+
+
+def load_reference(adapter, architecture):
+    return {"270m": python_model, "e2b": e2b_model, "mbert": mbert_model}[architecture](adapter)
+
+
+def logits(adapter, output, *, architecture="270m"):
     """Local, temporary fixtures of synthetic text, ids, boundaries and logits."""
-    model = e2b_model(adapter) if e2b else python_model(adapter)
+    model = load_reference(adapter, architecture)
     try:
-        return save_logits(model, output, e2b=e2b)
+        return save_logits(model, output, architecture=architecture)
     finally:
-        if e2b:
+        if architecture == "e2b":
             model.close()
 
 
@@ -247,7 +271,7 @@ def token_columns(model, text, words):
     return tokenized["input_ids"], columns
 
 
-def save_logits(model, output, *, e2b):
+def save_logits(model, output, *, architecture):
     import torch
 
     from anonymini.model import decode_labels, words
@@ -266,10 +290,24 @@ def save_logits(model, output, *, e2b):
             "We paid ¥25.00—then stopped.",
         ]
     )
+    if architecture == "mbert":
+        # WordPiece expands long strings differently and adds both CLS and SEP.
+        # Check the exact boundary without assuming the Gemma token count.
+        limit = " ".join(["offer"] * (MAX_TOKENS - 2))
+        if len(token_columns(model, limit, words)[0]) != MAX_TOKENS:
+            raise Reject("alignment")
+        try:
+            token_columns(model, limit + " offer", words)
+        except Reject as exc:
+            if str(exc) != "size":
+                raise
+        else:
+            raise Reject("size")
+        texts.extend([limit, "a" * 110])
     cases = []
     with torch.inference_mode():
         for idx, text in enumerate(texts):
-            if idx % (4 if e2b else 32) == 0:
+            if idx % (4 if architecture == "e2b" else 32) == 0:
                 check_resources(output.parent)
             # Use the exact training wrapper for each graph, including BOS
             # and the token limit. An isolated paragraph needs no extra padding.
@@ -297,8 +335,8 @@ def save_logits(model, output, *, e2b):
             {
                 "logit_cases": len(cases),
                 "words": sum(len(c["columns"]) for c in cases),
-                "architecture": "e2b" if e2b else "270m",
-                "adapter_sha256": E2B_ADAPTER if e2b else ADAPTER,
+                "architecture": architecture,
+                "adapter_sha256": PINS[architecture],
                 "fixture_sha256": digest(output.read_bytes()),
             }
         )
@@ -314,7 +352,7 @@ def review_wire(raw, model):
         return {"status": "abstain", "reason": str(exc)}
 
 
-def worker(adapter, *, e2b=False):
+def worker(adapter, *, architecture="270m"):
     """Same request boundary and timer placement as rust/examples/measure.rs."""
     import logging
 
@@ -324,17 +362,17 @@ def worker(adapter, *, e2b=False):
         logging.getLogger("torch.distributed.elastic.multiprocessing.redirects").addFilter(
             lambda r: r.getMessage() != "NOTE: Redirects are currently not supported in MacOs."
         )
-    if e2b:
+    if architecture != "270m":
         supervised_startup()
     start = time.perf_counter_ns()
-    model = e2b_model(adapter) if e2b else python_model(adapter)
+    model = load_reference(adapter, architecture)
     header = {"backend": "python", "load_ns": time.perf_counter_ns() - start}
-    if e2b:
-        header.update(architecture="e2b", adapter_sha256=E2B_ADAPTER)
+    if architecture != "270m":
+        header.update(architecture=architecture, adapter_sha256=PINS[architecture])
     try:
         serve(model, header)
     finally:
-        if e2b:
+        if architecture == "e2b":
             model.close()
 
 
@@ -537,13 +575,15 @@ def reference_run(path, protocol):
     return reference
 
 
-def worker_header(intro, native, ready_ns, *, e2b=False):
+def worker_header(intro, native, ready_ns, *, architecture="270m"):
+    if architecture not in PINS:
+        raise ValueError("unknown architecture")
     keys = {"backend", "load_ns"}
-    if e2b:
+    if architecture != "270m":
         keys.update({"architecture", "adapter_sha256"})
     if native:
         keys.update({"debug_assertions", "version", "source_sha256"})
-        if not e2b:
+        if architecture == "270m":
             keys.add("default_sha256")
         expected = tomllib.loads((ROOT / "rust/Cargo.toml").read_text())["package"]["version"]
     if (
@@ -557,12 +597,12 @@ def worker_header(intro, native, ready_ns, *, e2b=False):
             if native
             else ("python",)
         )
-        or e2b
-        and (intro["architecture"] != "e2b" or intro["adapter_sha256"] != E2B_ADAPTER)
+        or architecture != "270m"
+        and (intro["architecture"] != architecture or intro["adapter_sha256"] != PINS[architecture])
         or native
         and (
             intro["debug_assertions"] is not False
-            or (not e2b and intro["default_sha256"] != ADAPTER)
+            or (architecture == "270m" and intro["default_sha256"] != ADAPTER)
             or intro["version"] != expected
             or intro["source_sha256"] != rust_revision()
         )
@@ -599,13 +639,13 @@ def worker_intro(stream, root, *, timeout=300):
 _SWAP_BASELINE = "ANONYMINI_TIMING_SWAPOUTS"
 
 
-def worker_environment(supervised_e2b):
+def worker_environment(supervised_load):
     """Keep the supervisor's swap baseline and pressure policy in the Python loader."""
     from research import resources
 
     env = os.environ.copy()
     env.pop(_SWAP_BASELINE, None)
-    if supervised_e2b and sys.platform == "darwin" and resources.monitoring():
+    if supervised_load and sys.platform == "darwin" and resources.monitoring():
         initial = resources._initial_swapouts
         if initial is not None:
             env[_SWAP_BASELINE] = str(initial)
@@ -670,13 +710,12 @@ def measure(args):
     # Keep one child resident at a time. Do not import torch in the parent
     # and do not let the two backends compete for memory bandwidth.
     architecture = getattr(args, "size", "270m")
-    if architecture not in ("270m", "e2b"):
+    if architecture not in PINS:
         raise ValueError("unsupported benchmark architecture")
-    e2b = architecture == "e2b"
     if args.runner:
         command = [str(args.runner.resolve()), str(args.base), str(args.adapter)]
-        if e2b:
-            command.extend(["e2b", E2B_ADAPTER])
+        if architecture != "270m":
+            command.extend([architecture, PINS[architecture]])
     else:
         command = [
             sys.executable,
@@ -686,8 +725,8 @@ def measure(args):
             "--adapter",
             str(args.adapter),
         ]
-        if e2b:
-            command.extend(["--size", "e2b"])
+        if architecture != "270m":
+            command.extend(["--size", architecture])
     timed = []
     wall = []
     by_group = {}
@@ -721,7 +760,7 @@ def measure(args):
         "repeats": args.repeats if args.suite == "latency" else 1,
         "nice": os.getpriority(os.PRIO_PROCESS, 0),
         "suite": args.suite,
-        "adapter_sha256": E2B_ADAPTER if e2b else ADAPTER,
+        "adapter_sha256": PINS[architecture],
         "implementation": before,
         "cpu_sha256": hardware()["cpu_sha256"],
         "boot_sha256": boot_digest(),
@@ -746,9 +785,9 @@ def measure(args):
     # by wall-time corrections between adjacent measurements.
     process_start = time.monotonic_ns()
     cold = time.perf_counter_ns()
-    environment = worker_environment(e2b and not args.runner)
+    environment = worker_environment(architecture != "270m" and not args.runner)
     if not args.runner and getattr(args, "base", None):
-        environment["ANONYMINI_BASE_E2B" if e2b else "ANONYMINI_BASE"] = str(args.base)
+        environment[BASE_VARIABLES[architecture]] = str(args.base)
     child = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
@@ -763,7 +802,7 @@ def measure(args):
         intro = worker_intro(child.stdout, args.output.parent)
         ready_ns = time.perf_counter_ns() - cold
         check_resources(args.output.parent)
-        backend = worker_header(intro, bool(args.runner), ready_ns, e2b=e2b)
+        backend = worker_header(intro, bool(args.runner), ready_ns, architecture=architecture)
         rss_samples.append(rss_mib(child.pid))
         os.set_blocking(child.stdin.fileno(), False)
         active_ns = ready_ns
@@ -905,7 +944,7 @@ def measure(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
-    parser.add_argument("--size", choices=("270m", "e2b"), default="270m")
+    parser.add_argument("--size", choices=tuple(PINS), default="270m")
     parser.add_argument("--base", type=Path)
     parser.add_argument(
         "--suite",
@@ -930,12 +969,12 @@ def main():
     os.environ.update(
         TOKENIZERS_PARALLELISM="false", HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1"
     )
-    e2b = args.size == "e2b"
+    architecture = args.size
     if args.base:
-        os.environ["ANONYMINI_BASE_E2B" if e2b else "ANONYMINI_BASE"] = str(args.base)
+        os.environ[BASE_VARIABLES[architecture]] = str(args.base)
     python_version()
     if args.worker:
-        worker(args.adapter, e2b=e2b)
+        worker(args.adapter, architecture=architecture)
         return
     if not args.output or args.output.exists() or args.output.is_symlink():
         parser.error("supply a fresh output path under an ignored artifacts directory")
@@ -955,7 +994,7 @@ def main():
         output_directory(args.output)
         check_resources(args.output.parent)
         if args.suite == "logits":
-            logits(args.adapter, args.output, e2b=e2b)
+            logits(args.adapter, args.output, architecture=architecture)
         else:
             measure(args)
 

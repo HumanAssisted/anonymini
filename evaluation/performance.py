@@ -11,10 +11,9 @@ from anonymini.schema import strict_json
 
 from .field import REASONS
 from .native import (
-    ADAPTER,
-    E2B_ADAPTER,
     GROUPS,
     LIBRARIES,
+    PINS,
     SUITES,
     THREADS,
     compare,
@@ -156,10 +155,15 @@ def clean(report, n):
         or len({r[1] for r in report["rows"]}) != SUITES["latency"]
     ):
         raise ValueError("unbalanced latency fixtures")
-    if report["suite"] == "latency" and any(
-        row[0] == "near_limit" and row[2] != "review" for row in report["rows"]
-    ):
-        raise ValueError("near-limit request did not complete")
+    if report["suite"] == "latency":
+        # Identical EN, ES and SV strings. Their WordPiece lengths are
+        # 269, 278 and 247 including CLS and SEP. The limit is 256.
+        expected = (
+            ["size", "size", "review"] if report["architecture"] == "mbert" else ["review"] * 3
+        )
+        near = [row[2] for row in report["rows"] if row[0] == "near_limit"]
+        if near != expected * report["repeats"]:
+            raise ValueError("unexpected near-limit outcomes")
     if sum(sample["count"] for sample in parts.values()) != n:
         raise ValueError("invalid turn counts")
     return measurements
@@ -235,8 +239,7 @@ def validate(report, *, native):
         or not 0 < report["started_ns"] < 2**63
         or type(report["nice"]) is not int
         or report["nice"] != (20 if system == "Darwin" else 19)
-        or (report["architecture"], report["adapter_sha256"])
-        not in (("270m", ADAPTER), ("e2b", E2B_ADAPTER))
+        or (report["architecture"], report["adapter_sha256"]) not in PINS.items()
         or report["thread_limits"] != dict.fromkeys(THREADS, "1")
         or not all(is_digest(report[k]) for k in ("cpu_sha256", "boot_sha256", "requests_sha256"))
     ):
@@ -317,6 +320,8 @@ def trial(reference, native, implementation):
         **{k: native[k] for k in PROTOCOL if k != "python"},
         "comparison_scope": "streamed Python vs resident Rust decoder on this host"
         if native["architecture"] == "e2b"
+        else "matched resident encoders on this host"
+        if native["architecture"] == "mbert"
         else "matched resident decoders on this host",
         "weight_access": (
             {

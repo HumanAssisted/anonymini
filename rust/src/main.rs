@@ -61,6 +61,7 @@ fn run() -> Outcome {
             architecture = Some(match path.to_str() {
                 Some("270m") => Architecture::Gemma3Small,
                 Some("e2b") => Architecture::Gemma4E2b,
+                Some("mbert") => Architecture::MultilingualBert,
                 _ => return usage,
             });
         } else if arg == "--text" && language.is_none() {
@@ -81,6 +82,7 @@ fn run() -> Outcome {
     let base_variable = match graph {
         Architecture::Gemma3Small => "ANONYMINI_BASE",
         Architecture::Gemma4E2b => "ANONYMINI_BASE_E2B",
+        Architecture::MultilingualBert => "ANONYMINI_BASE_MBERT",
         _ => return usage,
     };
     let base = base.or_else(|| {
@@ -96,7 +98,7 @@ fn run() -> Outcome {
     let (Some(base), Some(adapter)) = (base, adapter) else {
         return usage;
     };
-    if graph == Architecture::Gemma4E2b && expected.is_none() {
+    if graph != Architecture::Gemma3Small && expected.is_none() {
         return usage;
     }
     let mut raw = Vec::with_capacity(MAX_BYTES + 1);
