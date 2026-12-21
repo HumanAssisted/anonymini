@@ -21,7 +21,7 @@ from .review import decisions
 EDITION = "fiction-roles-v1"
 DATA = Path(__file__).with_name("role-frames.jsonl")
 LEDGER = Path(__file__).with_name("role-review.jsonl")
-LEDGER_SHA256 = "2451c81bb3a8e0a0df910f59208b69f216f2aa40e530b0fb02533100a7de062f"
+LEDGER_SHA256 = "1381c07bfd4729b2f2580a1cfa031578aa15f1c90e74c87378574954efc85d16"
 # Cycle through the value inventory, four distinct values per frame. Keep groups together in SGD.
 SAMPLES = 4
 KINDS = {

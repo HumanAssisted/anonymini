@@ -239,6 +239,35 @@ class TestRoles(unittest.TestCase):
                     self.assertLess(max(rates), len(entry["frames"]))
                     self.assertEqual(len(set(rates)), 1)
 
+    def test_narrator_and_swedish_reflexive_cues_do_not_indicate_the_role(self):
+        # Count frames, independently of the four interchangeable values.
+        cues = {
+            "en": ({"i"}, {"me"}),
+            "sv": ({"jag"}, {"mig"}, {"sin", "sitt", "sina"}, {"hans", "hennes"}),
+            "es": ({"yo"}, {"me"}, {"mí"}, {"conmigo"}),
+        }
+        for (language, topic, split), entry in roles.inventory().items():
+            for terms in cues[language]:
+                with self.subTest(language=language, topic=topic, split=split, terms=terms):
+                    rates = {
+                        sum(bool(terms.intersection(overlap.words(p))) for p in patterns)
+                        for patterns in zip(*entry["frames"], strict=True)
+                    }
+                    self.assertEqual(len(rates), 1)
+
+    def test_lowercase_lookup_needs_more_than_the_previous_word(self):
+        for (language, topic, split), entry in roles.inventory().items():
+            if topic != "parcel":
+                continue
+            same_prefix = 0
+            for sensitive, ordinary in entry["frames"]:
+                a, b = (x.partition("@")[0] for x in (sensitive, ordinary))
+                with self.subTest(language=language, split=split, sensitive=sensitive):
+                    self.assertTrue(overlap.words(a))
+                    self.assertEqual(overlap.words(a)[-1], overlap.words(b)[-1])
+                    same_prefix += a == b
+            self.assertGreaterEqual(4 * same_prefix, 3 * len(entry["frames"]))
+
     def test_hyphenated_age_and_space_variant_count_as_the_same_number(self):
         entry = deepcopy(roles.inventory()["en", "age", "train"])
         entry["values"][4] = entry["values"][0].replace("-", " ")
