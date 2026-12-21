@@ -11,7 +11,7 @@ from anonymini.schema import LANGUAGES, Reject, strict_json
 
 from . import privacy, roles
 from .corpus import annotations, digest, serialized
-from .review import decisions, ticket
+from .review import decisions, ticket, validate_policy
 
 EDITION = "fiction-bindings-v1"
 DATA = Path(__file__).with_name("binding-frames.jsonl")
@@ -110,6 +110,8 @@ def inventory(path=DATA):
             if not isinstance(frame, str):
                 raise Reject("binding_frame")
             variants(frame)
+        if len(set(frames_)) != n:
+            raise Reject("binding_duplicate")
         groups[key] = entry
     if len(groups) != len(LANGUAGES) * len(TYPES) * len(COUNTS):
         raise Reject("binding_inventory")
@@ -123,7 +125,7 @@ def variants(frame):
     if (
         len(markers) != 2
         or markers[0] != markers[1][::-1]
-        or any(not w.strip() or w != w.strip() for w in markers[0])
+        or any(not w.strip() or w != w.strip() or "@" in w or "%" in w for w in markers[0])
     ):
         raise Reject("binding_frame")
     # One template supplies two assignments, keeping the two values
@@ -266,17 +268,22 @@ def check_quartet(rows):
             if f.get("reason") != reason_for(f["kind"]):
                 raise Reject("binding_reasons")
             a, b = f["start"], f["end"]
-            term = value(r, f)
             if (
-                not 0 <= a < b <= len(text)
-                or text.count(term) != 1
-                or f["expected"] != label(r["language"], f["kind"], term)
+                type(a) is not int
+                or type(b) is not int
+                or not 0 <= a < b <= len(text)
+                or (a and re.match(r"\w", text[a - 1]))
+                or re.match(r"\w", text[b : b + 1])
             ):
+                raise Reject("binding_focus")
+            term = value(r, f)
+            if text.count(term) != 1 or f["expected"] != label(r["language"], f["kind"], term):
                 raise Reject("binding_focus")
         if focus[0]["end"] >= focus[1]["start"] or r["spans"] != [
             {k: f[k] for k in ("start", "end", "kind")} for f in focus if f["kind"] != "KEEP"
         ]:
             raise Reject("binding_roles")
+        annotations(r)
         order = tuple(value(r, f) for f in focus)
         pairs[r["pair"]].append(order)
         terms.update(order)
@@ -312,6 +319,24 @@ def proposals(path=DATA):
         yield examples
 
 
+def verify_identity_policy(row, target):
+    """Only detector supervision. A perfect guess still cannot assert ethnicity.
+
+    Run the production merger on the literal text. It may generalize the
+    term to an origin or withhold the draft. Any other outcome needs review.
+    """
+    if target.count("[ETHNICITY_1]") != 1:
+        raise Reject("binding_target")
+    allowed = target.replace("[ETHNICITY_1]", "[ORIGIN_1]")
+    try:
+        validate_policy(row, allowed)
+    except Reject as err:
+        if str(err) != "unsupported_detail":
+            raise Reject("binding_disclosure") from None
+        return None
+    return allowed
+
+
 def review_frame(examples):
     checks = []
     for r, target in examples:
@@ -325,6 +350,8 @@ def review_frame(examples):
             protected = [s.source(r["text"]) for s in annotations(r)]
             if info["target"] != target or residual([target]) or probe_hits([target], protected):
                 raise Reject("binding_target")
+            if not info["seed"]:
+                verify_identity_policy(r, target)
         else:
             info = privacy.review(r, target)
         if info["seed"]:
@@ -366,8 +393,21 @@ def reviewed_by_frame(path=LEDGER, data=DATA):
             for order in ("same", "reverse")
         }:
             raise Reject("binding_balance")
-    privacy.separate(split["train"], split["validation"])
+    check_separation(split)
     return split, reviewed_by
+
+
+def check_separation(split):
+    """All reads check both focus values, including unmarked controls and ages."""
+    from evaluation.binding_overlap import separation
+
+    a, b = split["train"], split["validation"]
+    privacy.separate(a, b)
+    try:
+        separation(a, [r["text"] for r in b])
+        separation(b, [r["text"] for r in a])
+    except ValueError as err:
+        raise Reject("binding_split") from err
 
 
 def reviewed(path=LEDGER, data=DATA):

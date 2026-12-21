@@ -103,6 +103,8 @@ class BindingTests(unittest.TestCase):
             "@ {x|y} @ {y|x}",
             "% {x|y} @ {y|x}",
             "@ {x|x} % {x|x}",
+            "@ {%|x} {x|%}",
+            "{@|x} {x|@} %",
         ):
             with self.assertRaises(Reject):
                 b.variants(frame)
@@ -123,6 +125,7 @@ class BindingTests(unittest.TestCase):
             reject(lambda g: g["pairs"].pop())
             reject(lambda g: g["pairs"][0].__setitem__(0, g["pairs"][0][1]))
             reject(lambda g: g["frames"].__setitem__(0, "@ and %"))
+            reject(lambda g: g["frames"].__setitem__(0, g["frames"][1]))
             source = [json.loads(line) for line in data]
             row = next(
                 g
@@ -198,6 +201,55 @@ class BindingTests(unittest.TestCase):
         row["scope"] = "pipeline"
         with self.assertRaisesRegex(Reject, "binding_scope"):
             b.review_frame([(row, target)])
+
+    def test_disclosure_checks_apply_to_all_detector_only_records(self):
+        outcomes = Counter()
+        for rows in self.split.values():
+            for row in rows:
+                if row["scope"] != "detector_only":
+                    continue
+                target = b.ticket(row)["target"]
+                draft = b.verify_identity_policy(row, target)
+                if draft is not None:
+                    self.assertNotIn("[ETHNICITY_", draft)
+                    self.assertEqual(draft, target.replace("[ETHNICITY_1]", "[ORIGIN_1]"))
+                outcomes[draft is None] += 1
+        self.assertEqual(outcomes, {False: 138, True: 342})
+        row = next(r for r in self.split["train"] if r["scope"] == "detector_only")
+        original = row["text"]
+        expected = b.ticket(row)["target"]
+        for output in (expected, original, "", expected.replace("[ETHNICITY_1]", "[PERSON_1]")):
+            with (
+                patch("anonymini.pipeline.draft", return_value={"turns": [{"text": output}]}),
+                self.assertRaisesRegex(Reject, "binding_disclosure"),
+            ):
+                b.review_frame([(row, expected)])
+        with (
+            patch.object(b, "validate_policy", side_effect=Reject("ambiguous")),
+            self.assertRaisesRegex(Reject, "binding_disclosure"),
+        ):
+            b.verify_identity_policy(row, expected)
+
+    def test_focus_and_split_checks_cover_unmarked_values(self):
+        for bad in (False, True, None, 0.5, "1"):
+            group = copy.deepcopy(self.groups[0])
+            group[0]["focuses"][0]["start"] = bad
+            with self.assertRaisesRegex(Reject, "binding_focus"):
+                b.check_quartet(group)
+        group = copy.deepcopy(self.groups[0])
+        group[0]["focuses"][0]["start"] += 1
+        with self.assertRaisesRegex(Reject, "binding_focus"):
+            b.check_quartet(group)
+        for left, right in (("train", "validation"), ("validation", "train")):
+            # An unmarked value in other prose counts even without a matching span.
+            first = next(r for r in self.split[left] if r["topic"] == "age")
+            second = next(r for r in self.split[right] if r["topic"] == "price")
+            term = b.value(first, next(f for f in first["focuses"] if f["kind"] == "KEEP"))
+            rows = {left: [first], right: [second]}
+            b.check_separation(rows)
+            rows[right] = [dict(second, text=second["text"] + " (" + term.upper() + ")")]
+            with self.assertRaisesRegex(Reject, "binding_split"):
+                b.check_separation(rows)
 
     def test_prior_membership_and_input_exclusions(self):
         earlier = {s: list(paragraphs(s)) for s in b.COUNTS}

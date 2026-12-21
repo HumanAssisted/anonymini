@@ -34,7 +34,17 @@ class Scores(unittest.TestCase):
         self.assertEqual(res["counts"]["detector_only"]["marks"], 96)
         # Representability is a policy decision. Any change needs explicit review.
         self.assertEqual(res["counts"]["detector_only"]["exact"], 0)
-        self.assertGreater(res["counts"]["detector_only"]["refused"], 0)
+        self.assertEqual(res["counts"]["detector_only"]["refused"], 64)
+        identity = next(r for r in self.rows if r["scope"] == "detector_only")
+        with self.assertRaisesRegex(ValueError, "unverified demographic label"):
+            score.validate(dict(res["groups"][identity["group"]], exact=1), identity, False)
+        with (
+            patch.object(
+                score, "_trace_draft", return_value=({"turns": [{"text": "[ETHNICITY_1]"}]}, [], [])
+            ),
+            self.assertRaisesRegex(ValueError, "unverified demographic label"),
+        ):
+            score.measure(identity, None)
         bounds = res["shortcut_groups"]
         for lang in LANGUAGES:
             self.assertEqual(bounds[lang]["surface"], 0)
@@ -115,6 +125,9 @@ class Scores(unittest.TestCase):
             }
             if len(r["spans"]) == 1:
                 valid["keep"] = 4
+            if r["scope"] == "detector_only":
+                # A legal returned generalization cannot match a detector label.
+                valid.pop("exact")
             left[key], right[key] = dict(valid), dict(valid)
             if r["topic"] in {"age", "price"}:
                 loss = (left if r["topic"] == "price" else right)[key]

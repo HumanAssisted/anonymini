@@ -73,6 +73,8 @@ def measure(row, model):
         stats[f"refusal/{err}"] = 1
         return stats
     output = draft["turns"][0]["text"]
+    if row["scope"] == "detector_only" and "[ETHNICITY_" in output:
+        raise ValueError("unverified demographic label")
     edits = effective_edits(view, groups, replacements)
     covered = coverage(view, [[(s.start, s.end) for s in gold]], edits)
     exposed = bool(probe_hits([output], probes))
@@ -156,6 +158,8 @@ def validate(counts, row, rules):
     ):
         raise ValueError("invalid binding counts")
     c = Counter(counts)
+    if row["scope"] == "detector_only" and c["exact"]:
+        raise ValueError("unverified demographic label")
     keep = 4 if "KEEP" in bindings.TYPES[row["topic"]] else 0
     marks = 8 - keep
     if not (
