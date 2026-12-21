@@ -13,6 +13,8 @@ from anonymini.audit import AuditCase, audit_cohort, probe_hits, validate_envelo
 from anonymini.pipeline import draft
 from anonymini.schema import Reject, parse, strict_json
 
+from .field import REASONS
+
 ROOT = Path(__file__).parent
 SUITES = ("dev", "blind", "replication", "confirmation", "challenge", "transfer")
 BY_LANGUAGE = {"challenge", "transfer"}
@@ -113,6 +115,10 @@ def run(view, model=None, *, audits=None, clues=()):
     try:
         result = draft(view, model)
     except Reject as e:
+        # Only policy refusals count. A broken model or an invalid output
+        # envelope must abort a replay, never earn credit for withholding.
+        if str(e) not in REASONS:
+            raise
         return None, str(e)
     texts = validate_envelope(view, result)
     if audits is not None:
@@ -269,11 +275,19 @@ def reading_pairs(observations):
     return summary
 
 
-def evaluate(detector=None, include_baselines=True, suite="dev"):
+def monitored(rows, check):
+    """Permit bounded local experiments to stop even during long legacy suites."""
+    for index, row in enumerate(rows):
+        if check is not None and index % 16 == 0:
+            check()
+        yield row
+
+
+def evaluate(detector=None, include_baselines=True, suite="dev", *, check=None):
     rows = {}
     observations = {}
     audits = {"rules": [], "gemma": []}
-    for case, answer in fixtures(suite):
+    for case, answer in monitored(fixtures(suite), check):
         view = request(case)
         variants = {}
         if include_baselines:

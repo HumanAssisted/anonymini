@@ -3,6 +3,7 @@
 import argparse
 import gc
 import hashlib
+import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,7 +30,14 @@ def write_text(path, value):
         file.write(value)
 
 
-def dataset(root):
+def dataset(root, *, supplement=False):
+    edition = EDITION
+    extra = {}
+    if supplement:
+        from . import supplement as extension
+
+        edition += " + " + extension.EDITION
+        extra = decisions(extension.LEDGER)
     (root / "data").mkdir(parents=True)
     ledgers = {"train": TRAIN_REVIEW, "validation": VALIDATION_REVIEW}
     disagreements = 0
@@ -39,6 +47,11 @@ def dataset(root):
         ledger = ledgers[split]
         rows = reviewed(split, ledger, require_all=True)
         reviewed_by = decisions(ledger)
+        if split == "train" and supplement:
+            rows.extend(extension.reviewed_rows())
+            if set(reviewed_by) & set(extra) or len({r["id"] for r in rows}) != len(rows):
+                raise Reject("duplicate")
+            reviewed_by.update(extra)
         ids[split] = digest(rows)
         counts[split] = len(rows)
         with (root / "data" / f"{split}.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
@@ -50,7 +63,7 @@ def dataset(root):
                     "target": item["target"],
                     "replacements": item["replacements"],
                     "seed_spans": item["seed"],
-                    "source": EDITION,
+                    "source": extension.EDITION if row["id"] in extra else EDITION,
                     "review": reviewed_by[row["id"]]["reviewer"],
                 }
                 stream.write(serialized(export) + "\n")
@@ -69,7 +82,7 @@ def dataset(root):
             **counts,
             reviewed=sum(counts.values()),
             disagreements=disagreements,
-            edition=EDITION,
+            edition=edition,
         ),
     )
     write_text(root / "LICENSE", (ROOT / "LICENSE").read_text(encoding="utf-8"))
@@ -109,46 +122,140 @@ def comparison(suite):
     return "\n".join(lines)
 
 
+def clean_recipe(meta):
+    """Reconstruct the trusted parts of a fit without exporting free-form metadata."""
+    from .train import expanded_code, recipe
+
+    if not isinstance(meta, dict) or not isinstance(meta.get("experiment"), dict):
+        raise Reject("invalid_fit")
+    exp = meta["experiment"]
+    expected = clean_limits(exp.get("fit_limits"))
+    original = recipe()
+    if exp.get("recipe") != original:
+        raise Reject("recipe_mismatch")
+    result = {"recipe": original, "fit_limits": expected}
+    if "supplement" in exp:
+        from .supplement import lineage
+
+        source = lineage()
+        if exp["supplement"] != source or type(exp.get("training_rows")) is not int:
+            raise Reject("supplement_mismatch")
+        code = expanded_code(meta["base"])
+        if exp.get("expanded_code") != code:
+            raise Reject("recipe_mismatch")
+        result.update(supplement=source, training_rows=exp["training_rows"], expanded_code=code)
+    return result
+
+
+def clean_limits(limits):
+    """Accept only non-identifying CPU settings used by these experiments."""
+    from .resources import MIN_RESERVE_GIB, THREADS
+
+    if not isinstance(limits, dict):
+        raise Reject("fit_limits")
+    expected = {
+        "threads": dict.fromkeys(THREADS, "1"),
+        "device": "cpu",
+        "nice": limits.get("nice"),
+        "monitor_swap": limits.get("monitor_swap"),
+        "reserve_override_gib": limits.get("reserve_override_gib"),
+    }
+    reserve = expected["reserve_override_gib"]
+    if (
+        reserve is not None
+        and (type(reserve) is not int or not MIN_RESERVE_GIB <= reserve <= 9999)
+        or type(expected["nice"]) is not int
+        or expected["nice"] not in (19, 20)
+        or type(expected["monitor_swap"]) is not bool
+        or expected["nice"] == 19
+        and not expected["monitor_swap"]
+        or limits != expected
+    ):
+        raise Reject("fit_limits")
+    return expected
+
+
+def clean_progress(exp):
+    """Only stage or replay complete, internally consistent validation records."""
+    from evaluation.validation import check_validation
+
+    from .scale import SEEDS
+    from .train import BATCH
+
+    fixed = ("seed", "threads", "batch_size", "selected_epoch")
+    if (
+        not isinstance(exp, dict)
+        or any(type(exp.get(k)) is not int for k in fixed)
+        or exp["batch_size"] != BATCH
+        or exp["threads"] not in (1, 2)
+        or exp["seed"] not in SEEDS
+        or "supplement" in exp
+        and (exp["seed"] != SEEDS[0] or exp["threads"] != 1)
+        or not isinstance(exp.get("history"), list)
+        or not 1 <= len(exp["history"]) <= 12
+    ):
+        raise Reject("invalid_fit")
+    history = []
+    for epoch, item in enumerate(exp["history"], 1):
+        if (
+            not isinstance(item, dict)
+            or type(item.get("epoch")) is not int
+            or item["epoch"] != epoch
+            or type(item.get("loss")) is not float
+            or not math.isfinite(item["loss"])
+            or item["loss"] < 0
+        ):
+            raise Reject("invalid_epoch")
+        counts = {k: v for k, v in item.items() if k not in ("loss", "epoch")}
+        check_validation(counts)
+        history.append({"epoch": epoch, "loss": item["loss"], **counts})
+    selected = max(history, key=lambda r: (r["macro_f2"], -r["overredacted"]))
+    if selected["epoch"] != exp["selected_epoch"]:
+        raise Reject("inconsistent model selection")
+    return {k: exp[k] for k in fixed} | {"history": history}
+
+
+def transfer_counts(counts):
+    """A zero can be absent when every transfer case took the same branch."""
+    return dict.fromkeys(
+        (
+            "exposed_cases",
+            "anchor_error",
+            "unsafe_return",
+            "correct_reject",
+            "overredacted",
+            "abstained",
+            "returned_eligible",
+            "returned_probe_cases",
+        ),
+        0,
+    ) | dict(counts)
+
+
 def model(root, adapter, ids):
     from anonymini.model import checksum, load_with_manifest
+    from evaluation.hardware import python_version
     from evaluation.report import replay
 
+    python_version()
     instance, meta = load_with_manifest(adapter)
-    exp = meta["experiment"]
+    exp = meta.get("experiment")
+    clean_exp = clean_progress(exp)
     if (
         exp.get("review_sha256") != checksum(TRAIN_REVIEW)
         or exp.get("validation_review_sha256") != checksum(VALIDATION_REVIEW)
-        or any(exp[f"{name}_sha256"] != value for name, value in ids.items())
+        or any(exp.get(f"{name}_sha256") != value for name, value in ids.items())
     ):
         raise Reject("dataset_mismatch")
     # Re-encode the known parameters to avoid copying arbitrary adjacent files,
     # extra safetensors metadata or text fields supplied in an experiment log.
-    history = []
-    for row in exp["history"]:
-
-        def numeric(record):
-            return {
-                k: int(record[k])
-                for k in ("tp", "fp", "fn", "exact", "paragraphs", "unchanged", "overredacted")
-            } | {"f2": float(record["f2"])}
-
-        history.append(
-            numeric(row)
-            | {
-                "epoch": int(row["epoch"]),
-                "loss": float(row["loss"]),
-                "macro_f2": float(row["macro_f2"]),
-                "languages": {lang: numeric(row["languages"][lang]) for lang in ("en", "sv", "es")},
-            }
-        )
-    clean_exp = {key: int(exp[key]) for key in ("seed", "threads", "batch_size", "selected_epoch")}
     clean_exp.update(
-        history=history,
         review_sha256=checksum(TRAIN_REVIEW),
         validation_review_sha256=checksum(VALIDATION_REVIEW),
         train_sha256=ids["train"],
         validation_sha256=ids["validation"],
     )
+    clean_exp.update(clean_recipe(meta))
     instance.save(root, clean_exp)
     # Keep one base resident. Verify and evaluate the actual staged bytes.
     del instance
@@ -162,7 +269,7 @@ def model(root, adapter, ids):
         root / "README.md",
         card(
             "model",
-            epochs=len(history),
+            epochs=len(clean_exp["history"]),
             selected=clean_exp["selected_epoch"],
             parameters=sum(p.numel() for p in instance.adapter().values()),
             threads=clean_exp["threads"],
@@ -175,14 +282,7 @@ def model(root, adapter, ids):
             reference_exact=report["utility"]["gemma"]["metrics"]["all"]["reference_labels_exact"],
             dialogue_exact=report["coreference"]["gemma"]["metrics"]["all"]["exact"],
             dialogue_labels=report["coreference"]["gemma"]["metrics"]["all"]["labels_exact"],
-            **{
-                "exposed_cases": 0,
-                "anchor_error": 0,
-                "unsafe_return": 0,
-                "correct_reject": 0,
-                "overredacted": 0,
-                **report["transfer"]["gemma"]["metrics"]["all"],
-            },
+            **transfer_counts(report["transfer"]["gemma"]["metrics"]["all"]),
         ),
     )
     write_text(
@@ -201,13 +301,16 @@ def checksums(path):
     )
 
 
-def stage(output, adapter=None):
+def stage(output, adapter=None, *, supplement=False):
+    from evaluation.hardware import python_version
+
+    python_version()
     if output.exists() or output.is_symlink():
         raise FileExistsError("choose a new draft directory")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / "draft"
-        ids = dataset(root / "dataset")
+        ids = dataset(root / "dataset", supplement=supplement)
         checksums(root / "dataset")
         if adapter is not None:
             model(root / "model", adapter, ids)
@@ -219,5 +322,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--adapter", type=Path)
+    parser.add_argument(
+        "--supplement", action="store_true", help="include the reviewed extra train split"
+    )
     args = parser.parse_args()
-    stage(args.output, args.adapter)
+    if args.adapter is None:
+        stage(args.output, supplement=args.supplement)
+    else:
+        from evaluation.report import pin_replay
+
+        from .resources import check_pressure, single_job
+
+        with single_job():
+            check_pressure()
+            pin_replay()
+            stage(args.output, args.adapter, supplement=args.supplement)
+            check_pressure()

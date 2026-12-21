@@ -411,53 +411,77 @@ def stress(model, check=lambda: None):
     rows = list(cases())
     metrics = defaultdict(Counter)
     groups = defaultdict(list)
+    outcomes = {}
+    withheld = defaultdict(Counter)
     for i, row in enumerate(rows):
         if i % 32 == 0:
             check()
-        counts = assess(row, model)
+        reasons = Counter()
+        counts = assess(row, model, reasons=reasons)
+        outcomes[row["id"]] = counts["exact"]
         family = row["family"]
         lang = row["language"]
         for key in ("all", family, lang, f"{family}/{lang}"):
             metrics[key].update(counts)
+            withheld[key].update(reasons)
         groups[family, lang, row["group"]].append(counts["exact"])
     for (family, lang, _), flags in groups.items():
         for key in ("all", family, lang, f"{family}/{lang}"):
             metrics[key].update(groups=1, group_pass=int(all(flags)))
-    return {"inputs": digest(rows), "metrics": dict(metrics)}
+    return {
+        "inputs": digest(rows),
+        "metrics": dict(metrics),
+        "outcomes": outcomes,
+        "withheld": dict(withheld),
+    }
 
 
 if __name__ == "__main__":
     import torch
 
     from anonymini.model import checksum
-    from research.scale import budget
 
     from . import pairs
-    from .experiment import detector, provenance, save
+    from .experiment import detector, run_budget, save
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", "270m", "1b"], required=True)
+    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
+    parser.add_argument("--supplement", action="store_true")
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--expected-sha256")
     args = parser.parse_args()
-    if args.output.exists():
-        raise ValueError("choose a fresh directory")
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
-    budget(args.output.parent, args.size)
-    model, meta = detector(args.size, args.adapter, args.expected_sha256)
-    report = stress(model, lambda: budget(args.output.parent, args.size))
-    save(
-        args.output,
-        {
-            "model": meta,
-            "implementation": provenance()["sha256"],
-            "pair_scorer": checksum(Path(pairs.__file__)),
-            "stress_scorer": checksum(Path(__file__)),
-            "budget": budget(args.output.parent, args.size),
-            **report,
-        },
-    )
-    print(report["metrics"]["all"])
+    from research.resources import single_job
+
+    with single_job():
+        if args.output.exists() or args.output.is_symlink():
+            raise ValueError("choose a fresh file")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        torch.set_num_threads(1)
+        torch.set_num_interop_threads(1)
+        run_budget(args.output.parent, args.size, args.supplement)
+
+        def inputs():
+            return {**pairs.inputs(), "stress_scorer": checksum(Path(__file__))}
+
+        binding = inputs()
+        model, meta = detector(
+            args.size,
+            args.adapter,
+            args.expected_sha256,
+            supplement=args.supplement,
+            check=lambda: run_budget(args.output.parent, args.size, args.supplement),
+        )
+        report = stress(model, lambda: run_budget(args.output.parent, args.size, args.supplement))
+        if binding != inputs():
+            raise ValueError("diagnostic inputs changed during evaluation")
+        save(
+            args.output,
+            {
+                "model": meta,
+                **binding,
+                "budget": run_budget(args.output.parent, args.size, args.supplement),
+                **report,
+            },
+        )
+        print(report["metrics"]["all"])

@@ -3,7 +3,6 @@
 import argparse
 import resource
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from anonymini.model import FILES, Tagger, _load_checked, verified_base
 from anonymini.schema import Reject
 
 from .corpus import SEED
+from .resources import MemoryPressure, check_pressure, disk_reserve, single_job
 from .train import EPOCHS, _fit
 
 SEEDS = (SEED, SEED + 1, SEED + 2)
@@ -47,14 +47,12 @@ def budget(volume, size):
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak /= 2**20 if sys.platform == "darwin" else 1024
     free = shutil.disk_usage(volume).free / 2**30
-    if free < 20 or peak > {"270m": 4096, "1b": 8192, "rules": 4096}[size]:
+    reserve = disk_reserve(20)
+    if free < reserve - 1 or peak > {"270m": 4096, "1b": 8192, "e2b": 11264, "rules": 4096}[size]:
         raise SystemExit("Size experiment stopped at resource limit.")
-    if sys.platform == "darwin":
-        pressure = subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=5
-        )
-        if pressure.strip() != b"1":
-            raise SystemExit("Memory pressure elevated.")
+    if free < reserve:
+        raise MemoryPressure("Low space. Preserve a bounded recovery file and stop.")
+    check_pressure()
     return {"free_gib": round(free, 1), "peak_mib": round(peak)}
 
 
@@ -64,10 +62,22 @@ def load_experiment(size, directory, sha256):
     return _load_checked(directory, sha256, SIZES[size])
 
 
-def experiment(size, output, seed):
+def experiment(size, output, seed, *, on_pressure=None, resume_from=None, resume_sha256=None):
     if seed not in SEEDS:
         raise ValueError("unexpected seed")
-    _fit(output, EPOCHS, None, True, 1, SIZES[size], seed, lambda volume: budget(volume, size))
+    _fit(
+        output,
+        EPOCHS,
+        None,
+        True,
+        1,
+        SIZES[size],
+        seed,
+        lambda volume: budget(volume, size),
+        on_pressure=on_pressure,
+        resume_from=resume_from,
+        resume_sha256=resume_sha256,
+    )
 
 
 if __name__ == "__main__":
@@ -75,5 +85,17 @@ if __name__ == "__main__":
     parser.add_argument("--size", choices=SIZES, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, choices=SEEDS, default=SEED)
+    parser.add_argument("--on-pressure", type=Path, help="new recovery file on a pressure stop")
+    parser.add_argument("--resume-from", type=Path)
+    parser.add_argument("--resume-sha256", help="digest printed by the interrupted fit")
     args = parser.parse_args()
-    experiment(args.size, args.output, args.seed)
+
+    with single_job():
+        experiment(
+            args.size,
+            args.output,
+            args.seed,
+            on_pressure=args.on_pressure,
+            resume_from=args.resume_from,
+            resume_sha256=args.resume_sha256,
+        )

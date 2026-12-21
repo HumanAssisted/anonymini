@@ -2,6 +2,7 @@ import unittest
 from collections import Counter
 from unittest.mock import patch
 
+from anonymini.audit import LABEL
 from anonymini.schema import Reject, Span
 from evaluation.pairs import assess, cases, link_scores
 from evaluation.score import request
@@ -35,6 +36,7 @@ class ContrastTests(unittest.TestCase):
         from evaluation.score import SUITES, fixtures
         from evaluation.utility import examples
         from research.corpus import paragraphs
+        from research.supplement import proposals
 
         def normalized(turns):
             return tuple(" ".join(t.casefold().split()) for t in turns)
@@ -44,6 +46,7 @@ class ContrastTests(unittest.TestCase):
             for split in ("train", "validation")
             for row in paragraphs(split)
         }
+        authored.update(normalized([row["text"]])[0] for row, _ in proposals())
         known = {normalized(item["turns"]) for suite in SUITES for item, _ in fixtures(suite)} | {
             normalized(item["turns"])
             for suite in ("utility", "generalization")
@@ -53,6 +56,68 @@ class ContrastTests(unittest.TestCase):
             turns = normalized(row["turns"])
             self.assertNotIn(turns, known)
             self.assertTrue(authored.isdisjoint(turns))
+
+    def test_sign_is_part_of_the_amount_score(self):
+        from evaluation.pairs import signed_labels
+
+        self.assertEqual(signed_labels("-[MONEY_THOUSANDS]"), ["-[MONEY_THOUSANDS]"])
+        self.assertEqual(signed_labels("-[PERSON_1]"), ["[PERSON_1]"])
+
+    def test_signed_numbered_bands_require_the_correct_sign_for_each_link(self):
+        from evaluation.field import effective_edits
+
+        sign = "-[MONEY_HUNDREDS_1]"
+        other = "[MONEY_HUNDREDS_2]"
+        view = request({"language": "en", "turns": ["-£100", "£200"]})
+        spans = [[Span(0, 5, "MONEY")], [Span(0, 4, "MONEY")]]
+        edits = effective_edits(view, spans, [[sign], [other]])
+        gold = [(0, 0, 5, sign), (1, 0, 4, other)]
+        self.assertEqual(edits[0][0][1], sign)
+        self.assertEqual(link_scores(gold, gold)["distinct_right"], 1)
+        self.assertEqual(link_scores(gold, [(0, 0, 5, sign[1:]), gold[1]])["distinct_aligned"], 0)
+
+    def test_legacy_metrics_do_not_turn_failed_inference_into_refusal_credit(self):
+        from evaluation.score import evaluate, run
+        from evaluation.utility import coreference, utility
+        from evaluation.validation import transformations
+        from research.corpus import paragraphs
+
+        row = next(iter(paragraphs("validation")))
+        for fn in (
+            evaluate,
+            utility,
+            coreference,
+            lambda detector: transformations([row], detector),
+        ):
+            for reason in ("model", "invalid_spans", "base_checkpoint", "metadata"):
+                with (
+                    self.subTest(reason=reason),
+                    patch("evaluation.score.draft", side_effect=Reject(reason)),
+                    self.assertRaisesRegex(Reject, reason),
+                ):
+                    fn(object())
+        with patch("evaluation.score.draft", side_effect=Reject("ambiguous")):
+            self.assertEqual(run(None), (None, "ambiguous"))
+
+    def test_unexpected_output_for_a_required_refusal_gets_no_reference_credit(self):
+        from evaluation.utility import utility
+
+        row = {
+            "language": "sv",
+            "id": "x",
+            "turns": ["Test."],
+            "group": "ambiguity",
+            "target": None,
+        }
+        with (
+            patch("evaluation.utility.examples", return_value=[row]),
+            patch("evaluation.utility.run", return_value=(["Test."], None)),
+        ):
+            result = utility()["rules"]["metrics"]["all"]
+        self.assertEqual(result["required_abstentions"], 1)
+        self.assertEqual(result["correct_abstentions"], 0)
+        self.assertEqual(result["exact"], 0)
+        self.assertEqual(result["reference_cases"], 0)
 
     def test_relation_is_independent_of_numbering(self):
         gold = [(0, 0, 4, "[PERSON_1]"), (0, 9, 13, "[PERSON_2]"), (1, 3, 7, "[PERSON_2]")]
@@ -88,11 +153,36 @@ class ContrastTests(unittest.TestCase):
         result = link_scores(gold, guess)
         self.assertEqual((result["same_aligned"], result["distinct_aligned"]), (0, 0))
 
+    def test_tag_beside_unbracketed_location_is_still_a_link(self):
+        row = {
+            "language": "en",
+            "turns": ["Mira Lind went to Stockholm.", "Mira called."],
+            "target": ["[PERSON_1] went to a larger city in Sweden.", "[PERSON_1] called."],
+            "mentions": [
+                [0, 0, 9, "[PERSON_1]"],
+                [0, 18, 27, "a larger city in Sweden"],
+                [1, 0, 4, "[PERSON_1]"],
+            ],
+            "task": "person",
+        }
+        result = assess(row, None)
+        self.assertEqual((result["exact"], result["same_right"]), (1, 1))
+
+    def test_exact_real_drafts_have_all_their_reference_links(self):
+        linked = 0
+        for row in cases():
+            result = assess(row, None)
+            if result["exact"] and result["link_cases"]:
+                self.assertEqual(result["link_cases_right"], 1, row["id"])
+                linked += 1
+        self.assertGreater(linked, 0)
+
     def test_tag_order_does_not_forgive_wrong_source_mention(self):
         row = next(cases())
         groups = [[Span(0, 4, "PERSON"), Span(20, 22, "PERSON")], [Span(0, 3, "PERSON")], []]
         result = {"turns": [{"text": x} for x in row["target"]]}
-        with patch("evaluation.pairs._trace_draft", return_value=(result, groups)):
+        values = [LABEL.findall(text) for text in row["target"]]
+        with patch("evaluation.pairs._trace_draft", return_value=(result, groups, values)):
             counts = assess(row, None)
         self.assertEqual((counts["labels_exact"], counts["link_cases_right"]), (1, 0))
 

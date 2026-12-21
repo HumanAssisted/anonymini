@@ -40,7 +40,7 @@ CROSSWALK = {
     "DATE": "date date_of_birth date_time time dob",
     "CONTACT": (
         "phone phone_number telephonenum fax_number email email_address username user_name "
-        "domain_name url"
+        "domain_name url ip ip_address ipv4 ipv6"
     ),
     "ADDRESS": "street_address address street buildingnum postcode zipcode zip_code",
     "ACCOUNT": (
@@ -58,7 +58,7 @@ CROSSWALK = {
         "pin account_pin password api_key http_cookie cvv credit_card_security_code "
         "secret_in_context secret url_token"
     ),
-    "DEVICE": "ip ip_address ipv4 ipv6 mac_address device_identifier",
+    "DEVICE": "mac_address device_identifier",
     "ATTRIBUTE": (
         "nrp title gender sex biometric_identifier blood_type education_level employment_status "
         "language political_view religious_belief sexuality"
@@ -66,6 +66,16 @@ CROSSWALK = {
     "UNTYPED": "maskera",
 }
 KIND = {label: kind for kind, names in CROSSWALK.items() for label in names.split()}
+
+
+# Upstream signals of risk, never policy ground truth. The actual screen
+# sees only the input view, not these labels. Keep this slice separate from
+# all-document coverage so an appropriate refusal is visible in the report.
+RISK_LABELS = frozenset(
+    "date_of_birth dob ssn us_ssn socialnum passport_number passportnum "
+    "national_id idcardnum tax_id taxnum driver_license_number driverlicensenum us_driver_license "
+    "medical_record_number health_plan_beneficiary_number".split()
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -84,6 +94,8 @@ class Document:
     marks: tuple[Mark, ...]
     keep: tuple[Mark, ...] = ()
     ignore: tuple[Mark, ...] = ()
+    risk_label: bool = False
+    nested: int = 0
 
 
 def fingerprint(value):
@@ -192,8 +204,18 @@ def read_labels(name, row, text):
         for value, label in values:
             if not value or value not in text or (name == "gretel" and text.count(value) != 1):
                 raise ValueError("unlocatable annotation")
-            # Maskera supplies strings, not locations. Require every occurrence.
-            for match in re.finditer(re.escape(value), text):
+            pattern = re.escape(value)
+            if name == "maskera":
+                # Preserve a Swedish genitive s after a word, but don't count
+                # a repeated name inside an unrelated compound.
+                if re.match(r"\w", value[0]):
+                    pattern = r"(?<!\w)" + pattern
+                if re.match(r"\w", value[-1]):
+                    pattern += r"(?=s\b|\b)" if value[-1].isalpha() else r"(?!\w)"
+            matches = list(re.finditer(pattern, text))
+            if not matches:
+                raise ValueError("unlocatable annotation")
+            for match in matches:
                 yield *match.span(), label, value, "mask"
     elif name == "mozilla":
         for s in row["spans"]:
@@ -221,6 +243,11 @@ def document(name, row, language):
     field = {"presidio": "full_text", "openpii": "source_text", "finance": "generated_text"}
     text = row[field.get(name, "text")]
     buckets = {"mask": [], "keep": [], "ignore": []}
+    # The Mozilla action can be more specific than the entity type, e.g.
+    # DOB vs DATE. Do not lose either signal when deriving the risk slice.
+    risk = name == "mozilla" and any(
+        s["label"] in {"DOB", "SECRET_IN_CONTEXT"} for s in row["spans"]
+    )
     for a, b, label, value, action in read_labels(name, row, text):
         if not (0 <= a < b <= len(text)) or (value is not None and value != text[a:b]):
             return None
@@ -232,9 +259,22 @@ def document(name, row, language):
         if a >= b:
             return None
         kind = KIND[label.lower()] if action == "mask" else action.upper()
+        if action == "mask" and (kind == "SECRET" or label.lower() in RISK_LABELS):
+            risk = True
         buckets[action].append(Mark(a, b, kind))
 
     marks = tuple(sorted(set(buckets["mask"])))
+    nested = 0
+    if name == "maskera":
+        # With no types or offsets, one encompassing target is sufficient
+        # to check a full name and a nested first name at the same position.
+        maximal = tuple(
+            m
+            for m in marks
+            if not any(q != m and q.start <= m.start and m.end <= q.end for q in marks)
+        )
+        nested = len(marks) - len(maximal)
+        marks = maximal
     if name == "openpii":
         # Collapse the same masked wording across generated values.
         pattern = re.sub(r"\d+", "", row["masked_text"].casefold())
@@ -250,7 +290,15 @@ def document(name, row, language):
         }[name]
         group = str(row[key])
     return Document(
-        name, language, text, group, marks, tuple(buckets["keep"]), tuple(buckets["ignore"])
+        name,
+        language,
+        text,
+        group,
+        marks,
+        tuple(sorted(set(buckets["keep"]))),
+        tuple(sorted(set(buckets["ignore"]))),
+        risk,
+        nested,
     )
 
 
@@ -288,7 +336,7 @@ def documents(root, audit):
                 stats["invalid_annotation"] += 1
                 continue
             key = fingerprint(doc.text)
-            labels = (language, doc.marks, doc.keep, doc.ignore)
+            labels = (language, doc.marks, doc.keep, doc.ignore, doc.risk_label)
             if key in seen:
                 if seen[key] != labels:
                     raise ValueError("conflicting annotations for duplicate text")
@@ -297,6 +345,8 @@ def documents(root, audit):
             seen[key] = labels
             stats["selected"] += 1
             stats["targets"] += len(doc.marks)
+            stats["nested_removed"] += doc.nested
+            stats["risk_label"] += int(doc.risk_label)
             stats["with_overlaps"] += int(
                 any(x.end > y.start for x, y in zip(doc.marks, doc.marks[1:], strict=False))
             )

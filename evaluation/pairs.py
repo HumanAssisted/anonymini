@@ -11,7 +11,7 @@ from anonymini.audit import LABEL
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, strict_json
 
-from .field import REASONS
+from .field import REASONS, effective_edits
 from .score import request
 
 PAIRS = Path(__file__).with_name("dialogue-pairs.jsonl")
@@ -35,6 +35,8 @@ def cases():
 
 def kind(label):
     """Only numbered referents can supply evidence of a link."""
+    if label.startswith("-[MONEY_"):
+        label = label[1:]
     match = re.fullmatch(r"\[([A-Z_]+)_[1-9]\d*\]", label)
     return match[1] if match and LABEL.fullmatch(label) else None
 
@@ -62,20 +64,41 @@ def link_scores(mentions, predicted):
         relation = "same" if left[3] == right[3] else "distinct"
         scores[relation] += 1
         p, q = linked[x], linked[y]
-        if p and q and kind(p) == kind(q) == category:
+        if (
+            p
+            and q
+            and kind(p) == kind(q) == category
+            and p.startswith("-") == left[3].startswith("-")
+            and q.startswith("-") == right[3].startswith("-")
+        ):
             scores[relation + "_aligned"] += 1
             if (p == q) == (relation == "same"):
                 scores[relation + "_right"] += 1
     return scores
 
 
-def assess(row, model):
+def signed_labels(text):
+    return [
+        (
+            "-"
+            if match.start() and text[match.start() - 1] == "-" and match[0].startswith("[MONEY_")
+            else ""
+        )
+        + match[0]
+        for match in LABEL.finditer(text)
+    ]
+
+
+def assess(row, model, *, reasons=None):
     try:
-        result, groups = _trace_draft(request(row), model)
+        view = request(row)
+        result, groups, values = _trace_draft(view, model, include_replacements=True)
     except Reject as exc:
         if str(exc) not in REASONS:
             raise
         output, reason = None, str(exc)
+        if reasons is not None:
+            reasons[reason] += 1
     else:
         output, reason = [t["text"] for t in result["turns"]], ""
     target = row["target"]
@@ -96,17 +119,18 @@ def assess(row, model):
     wording = False
     if returned:
         # Geographic phrases are scored on text and coverage, never as links.
-        labels = [LABEL.findall(s) for s in output] == [LABEL.findall(s) for s in target]
+        labels = [signed_labels(s) for s in output] == [signed_labels(s) for s in target]
         wording = [LABEL.sub("[]", s) for s in output] == [LABEL.sub("[]", s) for s in target]
-        for t, spans in enumerate(groups):
-            tags = LABEL.findall(output[t])
-            if len(tags) == len(spans):
-                predicted.extend(
-                    (t, s.start, s.end, label) for s, label in zip(spans, tags, strict=True)
-                )
+        edits = effective_edits(view, groups, values)
+        predicted = [
+            (t, s.start, s.end, tag)
+            for t, turn in enumerate(edits)
+            for s, tag in turn
+            if tag is not None
+        ]
         covered = all(
             all(
-                row["turns"][i][j].isspace() or any(s.start <= j < s.end for s in groups[i])
+                row["turns"][i][j].isspace() or any(s.start <= j < s.end for s, _ in edits[i])
                 for j in range(a, b)
             )
             for i, a, b, _ in row["mentions"]
@@ -141,22 +165,27 @@ def assess(row, model):
     return counts
 
 
-def dialogues(model):
+def dialogues(model, check=lambda: None):
     metrics = defaultdict(Counter)
     pairs = defaultdict(list)
     outcomes = {}
-    for row in cases():
-        counts = assess(row, model)
+    withheld = defaultdict(Counter)
+    for i, row in enumerate(cases()):
+        if i % 32 == 0:
+            check()
+        reasons = Counter()
+        counts = assess(row, model, reasons=reasons)
         outcomes[row["id"]] = counts["exact"]
         for group in ("all", row["language"], row["task"]):
             metrics[group].update(counts)
+            withheld[group].update(reasons)
         pairs[row["language"], row["family"], row["task"]].append(counts["exact"])
     for (lang, _, task), results in pairs.items():
         if len(results) != 2:
             raise ValueError("missing contrast")
         for group in ("all", lang, task):
             metrics[group].update(pairs=1, both_exact=int(all(results)))
-    return {"metrics": dict(metrics), "outcomes": outcomes}
+    return {"metrics": dict(metrics), "outcomes": outcomes, "withheld": dict(withheld)}
 
 
 def existing(model, check):
@@ -168,51 +197,82 @@ def existing(model, check):
 
     key = "gemma" if model is not None else "rules"
     validation, validation_hash = prepare("validation")
-    result = {
-        "validation_sha256": validation_hash,
-        "validation": transformations(validation, model)[key]["all"],
-        "utility": utility(model)[key]["metrics"]["all"],
-        "generalization": utility(model, suite="generalization")[key]["metrics"]["all"],
-        "coreference": coreference(model)[key]["metrics"]["all"],
+    result = {"validation_sha256": validation_hash}
+    earlier = {
+        "validation": transformations(validation, model, check=check)[key],
+        "utility": utility(model, check=check)[key]["metrics"],
+        "generalization": utility(model, suite="generalization", check=check)[key]["metrics"],
+        "coreference": coreference(model, check=check)[key]["metrics"],
     }
+    for name, metrics in earlier.items():
+        result[name] = metrics["all"]
+        result.setdefault("language", {})[name] = {
+            lang: metrics[lang] for lang in ("en", "sv", "es") if lang in metrics
+        }
     for suite in SUITES:
         check()
-        result[suite] = evaluate(model, suite=suite, include_baselines=model is None)[key][
-            "metrics"
-        ]["all"]
+        item = evaluate(model, suite=suite, include_baselines=model is None, check=check)[key]
+        result[suite] = item["metrics"]["all"]
+        result.setdefault("withheld", {})[suite] = item["reasons"]
+        if item.get("paired_readings"):
+            result.setdefault("paired_readings", {})[suite] = item["paired_readings"]
+        result.setdefault("audits", {})[suite] = item["audit"]
+        result.setdefault("language", {})[suite] = {
+            lang: item["metrics"][lang] for lang in ("en", "sv", "es") if lang in item["metrics"]
+        }
     return result
+
+
+def inputs():
+    from anonymini.model import checksum
+    from research.resources import runtime_limits
+
+    from .experiment import provenance
+    from .hardware import hardware, python_version
+
+    pin = checksum(PAIRS)
+    if pin != PIN:
+        raise ValueError("unrecognized dialogues")
+    return {
+        "implementation": provenance()["sha256"],
+        "pair_scorer": checksum(Path(__file__)),
+        "dialogues": pin,
+        "limits": runtime_limits(),
+        "hardware": hardware(),
+        "python": python_version(),
+    }
 
 
 def run(args):
     import torch
 
-    from anonymini.model import checksum
-    from research.scale import budget
-
-    from .experiment import detector, provenance, save
+    from .experiment import detector, run_budget, save
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    if args.output.exists():
+    if args.output.exists() or args.output.is_symlink():
         raise ValueError("choose a fresh output path")
     args.output.parent.mkdir(exist_ok=True, parents=True)
 
     def check():
-        return budget(args.output.parent, args.size)
+        return run_budget(args.output.parent, args.size, args.supplement)
 
     check()
-    model, meta = detector(args.size, args.adapter, args.expected_sha256)
+    binding = inputs()
+    model, meta = detector(
+        args.size, args.adapter, args.expected_sha256, check=check, supplement=args.supplement
+    )
     check()
-    pair_result = dialogues(model)
+    pair_result = dialogues(model, check)
     print(pair_result["metrics"]["all"], flush=True)
     earlier = existing(model, check)
+    if binding != inputs():
+        raise ValueError("dialogue inputs changed during evaluation")
     save(
         args.output,
         {
             "model": meta,
-            "implementation": provenance()["sha256"],
-            "pair_scorer": checksum(Path(__file__)),
-            "dialogues": PIN,
+            **binding,
             "pairs": pair_result,
             "earlier": earlier,
             "budget": check(),
@@ -224,7 +284,12 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", "270m", "1b"], required=True)
+    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
+    parser.add_argument("--supplement", action="store_true")
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--expected-sha256")
-    run(parser.parse_args())
+    from research.resources import single_job
+
+    args = parser.parse_args()
+    with single_job():
+        run(args)

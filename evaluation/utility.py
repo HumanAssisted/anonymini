@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from anonymini.schema import strict_json
 from research.dialogues import reviewed, view
 
-from .score import pinned, request, run
+from .score import monitored, pinned, request, run
 
 
 def examples(suite="utility"):
@@ -20,7 +20,7 @@ def labels_by_turn(turns):
     return [re.findall(r"\[[^\]]+\]", t) for t in turns]
 
 
-def utility(detector=None, *, suite="utility"):
+def utility(detector=None, *, suite="utility", check=None):
     """Missing output fails eligible cases. Every comparison includes all turns."""
     methods = {"rules": None}
     if detector is not None:
@@ -29,11 +29,11 @@ def utility(detector=None, *, suite="utility"):
     for method, model in methods.items():
         metrics = defaultdict(Counter)
         failures = []
-        for row in examples(suite):
+        for row in monitored(examples(suite), check):
             target = row["target"]
             output, reason = run(request(row), model)
             eligible = target is not None
-            references = row["group"] in {"reference", "offers", "ambiguity"}
+            references = eligible and row["group"] in {"reference", "offers", "ambiguity"}
             exact = output == target and (eligible or reason == "ambiguous")
             same_labels = (
                 references
@@ -58,7 +58,7 @@ def utility(detector=None, *, suite="utility"):
     return summary
 
 
-def coreference(detector=None):
+def coreference(detector=None, *, check=None):
     """Compare entire dialogues. Preserved pronouns are not predicted links."""
     methods = {"rules": None}
     if detector is not None:
@@ -68,7 +68,7 @@ def coreference(detector=None):
     for method, model in methods.items():
         metrics = defaultdict(Counter)
         failed = []
-        for row in rows:
+        for row in monitored(rows, check):
             output, _ = run(view(row), model)
             target = [t["target"] for t in row["turns"]]
             exact = output == target

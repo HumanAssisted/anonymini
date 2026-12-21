@@ -20,6 +20,19 @@ class LocalGemmaTests(unittest.TestCase):
         cls.meta = json.loads((Path(ADAPTER) / "adapter.json").read_text())
         cls.model = load(ADAPTER, expected_sha256=cls.meta["sha256"])
 
+    def test_padding_does_not_change_single_request_decisions(self):
+        import torch
+
+        from anonymini.model import words
+
+        short = "Rina asked for £250 in Stockholm."
+        long = "We can discuss the details next week. " * 7
+        with torch.inference_mode():
+            single = self.model([short])[0]
+            batched = self.model([short, long])[0, : len(words(short))]
+        self.assertTrue(torch.equal(single.argmax(-1), batched.argmax(-1)))
+        torch.testing.assert_close(single, batched, atol=0.001, rtol=0.001)
+
     def test_weights_and_validation_replay(self):
         from anonymini.model import checksum
         from research.review import TRAIN_REVIEW, VALIDATION_REVIEW

@@ -31,18 +31,44 @@ class DiagnosticCases(unittest.TestCase):
                 continue
             original = row["turns"].copy()
             groups = [[] for _ in original]
+            values = [[] for _ in original]
             for i, a, b, label in reversed(row["mentions"]):
                 self.assertTrue(LABEL.fullmatch(label.lstrip("-")))
                 self.assertTrue(original[i][a:b].strip())
                 original[i] = original[i][:a] + label + original[i][b:]
                 groups[i].insert(0, Span(a, b, "PERSON"))
+                values[i].insert(0, label)
             self.assertEqual(original, row["target"])
             answer = {"turns": [{"text": s} for s in original]}
-            with patch("evaluation.pairs._trace_draft", return_value=(answer, groups)):
+            with patch("evaluation.pairs._trace_draft", return_value=(answer, groups, values)):
                 scores = assess(row, None)
                 self.assertEqual(scores["exact"], 1)
                 self.assertEqual(scores["same"], scores["same_right"])
                 self.assertEqual(scores["distinct"], scores["distinct_right"])
+
+    def test_real_possessive_rendering_keeps_mention_boundaries(self):
+        linked = 0
+        for row in cases():
+            if row["family"] != "object":
+                continue
+            # Supply known object spans so the actual renderer has resolved
+            # cases to score, without depending on model availability.
+            groups = [[] for _ in row["turns"]]
+            for i, a, b, _ in row["mentions"]:
+                groups[i].append(Span(a, b, "DETAIL"))
+
+            class MarkedObjects:
+                def __init__(self, spans):
+                    self.groups = iter(spans)
+
+                def detect(self, _):
+                    return next(self.groups)
+
+            result = assess(row, MarkedObjects(groups))
+            if result["exact"] and result["link_cases"]:
+                self.assertEqual(result["link_cases_right"], 1, row["id"])
+                linked += 1
+        self.assertGreater(linked, 0)
 
     def test_swapping_speaker_changes_owner_not_colour(self):
         indexed = {r["id"]: r for r in cases()}

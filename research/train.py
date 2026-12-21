@@ -13,10 +13,20 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from anonymini.model import LABELS, Tagger, checksum, decode_labels, encode_labels
+from anonymini.model import (
+    LABELS,
+    PADDING_SIDE,
+    Tagger,
+    checksum,
+    decode_labels,
+    encode_labels,
+    runtime,
+)
 from anonymini.schema import clean
 
+from . import recovery
 from .corpus import SEED, annotations, digest
+from .resources import MemoryPressure, check_pressure, disk_reserve, runtime_limits, single_job
 from .review import TRAIN_REVIEW, VALIDATION_REVIEW, reviewed
 
 BATCH = 8
@@ -25,19 +35,68 @@ MIN_DISK_GIB = 12
 MAX_RSS_MIB = 4096
 
 
+ADAPTER_LR = 0.0003
+HEAD_LR = 0.002
+ORDINARY_WEIGHT = 0.45
+MAX_GRAD_NORM = 1.0
+
+
+def recipe():
+    """Bind both comparisons to the actual training implementation."""
+    root = Path(__file__).resolve().parents[1]
+    return {
+        "code": {
+            name: checksum(root / name)
+            for name in (
+                "anonymini/model.py",
+                "anonymini/schema.py",
+                "anonymini/characters.py",
+                "research/train.py",
+                "research/scale.py",
+                "research/resources.py",
+                "research/recovery.py",
+            )
+        },
+        "optimizer": "AdamW",
+        "schedule": "CosineAnnealingLR",
+        "adapter_lr": ADAPTER_LR,
+        "head_lr": HEAD_LR,
+        "ordinary_weight": ORDINARY_WEIGHT,
+        "max_grad_norm": MAX_GRAD_NORM,
+        "padding_side": PADDING_SIDE,
+    }
+
+
+def expanded_code(base):
+    """Bind only the extra runner files used for this backbone."""
+    files = ["expanded.py"]
+    if base == "google/gemma-4-E2B-it":
+        files.append("gemma4.py")
+    return {name: checksum(Path(__file__).with_name(name)) for name in files}
+
+
 def budget(volume=Path(".")):
     free = shutil.disk_usage(volume).free / 2**30
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak /= 2**20 if sys.platform == "darwin" else 1024
-    if free < MIN_DISK_GIB or peak > MAX_RSS_MIB:
+    if free < disk_reserve(MIN_DISK_GIB) or peak > MAX_RSS_MIB:
         raise SystemExit("Resource budget reached. No adapter written.")
+    check_pressure()
     return {"free_gib": round(free, 1), "peak_mib": round(peak)}
 
 
-def prepare(split, decisions=None, require_all=False):
+def prepare(split, decisions=None, require_all=False, *, supplement=False):
     if split == "validation":
         decisions, require_all = VALIDATION_REVIEW, True
     rows = reviewed(split, decisions, require_all=require_all)
+    if supplement:
+        if split != "train" or not require_all or decisions != TRAIN_REVIEW:
+            raise ValueError("only supplement a fully reviewed training split")
+        from .supplement import reviewed_rows
+
+        rows.extend(reviewed_rows())
+        if len({clean(r["text"]) for r in rows}) != len(rows):
+            raise ValueError("repeated training text")
     revision = digest(rows)
     for row in rows:
         spans = annotations(row)
@@ -57,10 +116,12 @@ def batches(rows, shuffle=False):
 
 
 @torch.inference_mode()
-def validate(model, rows):
+def validate(model, rows, *, check=None):
     model.eval()
     groups = defaultdict(Counter)
-    for batch in batches(rows):
+    for i, batch in enumerate(batches(rows)):
+        if check is not None and i % 8 == 0:
+            check()
         pred = model([r["text"] for r in batch]).argmax(-1).tolist()
         for row, tags in zip(batch, pred, strict=True):
             spans = set(decode_labels(row["text"], tags[: len(row["labels"])]))
@@ -88,15 +149,30 @@ def train(output: Path, epochs: int = EPOCHS, decisions=None, require_all=False,
     _fit(output, epochs, decisions, require_all, threads, Tagger, SEED, budget)
 
 
-def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
+def _fit(
+    output,
+    epochs,
+    decisions,
+    require_all,
+    threads,
+    tagger,
+    seed,
+    budget,
+    *,
+    on_pressure=None,
+    resume_from=None,
+    resume_sha256=None,
+    supplement=False,
+):
     """Run the same optimizer, data checks and selection for each fixed backbone."""
-    if output.exists() or not 1 <= epochs <= 12:
+    if output.exists() or output.is_symlink() or not 1 <= epochs <= 12:
         raise SystemExit("Choose a new directory and 1 to 12 epochs.")
     if type(threads) is not int or threads not in (1, 2):
         raise SystemExit("Choose one or two CPU threads.")
     volume = next(p for p in output.parents if p.exists())
     torch.set_num_threads(threads)
-    torch.set_num_interop_threads(1)
+    if torch.get_num_interop_threads() != 1:
+        torch.set_num_interop_threads(1)
     random.seed(seed)
     torch.manual_seed(seed)
     print(
@@ -105,9 +181,16 @@ def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
     )
     if decisions is None:
         decisions, require_all = TRAIN_REVIEW, True
+    initial_recipe = recipe()
+    fit_limits = runtime_limits()
     review_sha = checksum(decisions)
     val_review_sha = checksum(VALIDATION_REVIEW)
-    train_rows, train_id = prepare("train", decisions, require_all)
+    if supplement:
+        from .supplement import lineage
+
+        extension = lineage()
+        extra_code = expanded_code(tagger.base)
+    train_rows, train_id = prepare("train", decisions, require_all, supplement=supplement)
     val_rows, val_id = prepare("validation")
 
     def entities(rows):
@@ -118,6 +201,34 @@ def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
         for key in ("family", "text")
     ):
         raise ValueError("split overlap")
+    fit = {
+        "seed": seed,
+        "recipe": initial_recipe,
+        "fit_limits": fit_limits,
+        "threads": threads,
+        "validation_review_sha256": val_review_sha,
+        "batch_size": BATCH,
+        "train_sha256": train_id,
+        "validation_sha256": val_id,
+        "review_sha256": review_sha,
+    }
+    if supplement:
+        fit["supplement"] = extension
+        fit["expanded_code"] = extra_code
+        fit["training_rows"] = len(train_rows)
+    binding = digest([fit, tagger.base, tagger.revision, epochs, runtime()])
+    if (resume_from is None) != (resume_sha256 is None):
+        raise ValueError("supply both a fit checkpoint and its independent SHA-256")
+    if on_pressure and (
+        on_pressure.exists() or on_pressure.is_symlink() or not on_pressure.parent.is_dir()
+    ):
+        raise ValueError("supply a fresh recovery file inside an existing directory")
+    if on_pressure:
+        budget(on_pressure.parent)
+        if on_pressure.parent.stat().st_dev != volume.stat().st_dev:
+            raise ValueError("recovery file must be on the training volume")
+    snapshot = recovery.read(resume_from, resume_sha256, binding) if resume_from else None
+    budget(volume)
     model = tagger()
     if any(p.device.type != "cpu" for p in model.parameters()):
         raise SystemExit("Only CPU training is supported.")
@@ -125,22 +236,52 @@ def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
     params = model.adapter()
     adapter = [v for k, v in params.items() if k.startswith("encoder.")]
     head = [v for k, v in params.items() if not k.startswith("encoder.")]
-    opt = torch.optim.AdamW([{"params": adapter, "lr": 0.0003}, {"params": head, "lr": 0.002}])
+    opt = torch.optim.AdamW(
+        [{"params": adapter, "lr": ADAPTER_LR}, {"params": head, "lr": HEAD_LR}]
+    )
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
     weights = torch.ones(len(LABELS))
     # More weight on ordinary text keeps proposals and conditions readable.
-    weights[0] = 0.45
+    weights[0] = ORDINARY_WEIGHT
     criterion = nn.CrossEntropyLoss(weight=weights)
-    best_score = (-1, -1)
-    history = []
+    progress = (
+        recovery.restore(snapshot, params, opt, schedule) if snapshot else recovery.Progress()
+    )
+
+    def check():
+        try:
+            return budget(volume)
+        except MemoryPressure:
+            # This is an actual stop. Drop the model and exit after saving
+            # only the small trainable state, and only if work has begun.
+            if on_pressure and (progress.history or progress.next_batch):
+                pin = recovery.write(on_pressure, binding, progress, params, opt, schedule)
+                print(
+                    json.dumps(
+                        {
+                            "resume_sha256": pin,
+                            "epochs": len(progress.history),
+                            "next_batch": progress.next_batch,
+                        }
+                    ),
+                    flush=True,
+                )
+            raise
+
     started = time.monotonic()
-    for epoch in range(1, epochs + 1):
+    for epoch in range(len(progress.history) + 1, epochs + 1):
         model.train()
-        loss_sum = 0
+        random.setstate(progress.shuffle)
         chunks = batches(train_rows, shuffle=True)
-        for i, batch in enumerate(chunks):
-            if i % 32 == 0:
-                budget(volume)
+        if not 0 <= progress.next_batch <= len(chunks):
+            raise ValueError("invalid checkpoint position")
+        start = progress.next_batch
+        if schedule.last_epoch != epoch - 1 + int(start == len(chunks)):
+            raise ValueError("checkpoint schedule and progress disagree")
+        for i in range(start, len(chunks)):
+            if i % 8 == 0:
+                check()
+            batch = chunks[i]
             opt.zero_grad(set_to_none=True)
             logits = model([r["text"] for r in batch])
             target = nn.utils.rnn.pad_sequence(
@@ -148,51 +289,45 @@ def _fit(output, epochs, decisions, require_all, threads, tagger, seed, budget):
             )
             loss = criterion(logits.transpose(1, 2), target)
             loss.backward()
-            nn.utils.clip_grad_norm_(params.values(), 1.0, error_if_nonfinite=True)
+            nn.utils.clip_grad_norm_(params.values(), MAX_GRAD_NORM, error_if_nonfinite=True)
             opt.step()
-            loss_sum += loss.item()
-        schedule.step()
-        result = validate(model, val_rows)
-        history.append(dict(epoch=epoch, loss=round(loss_sum / len(chunks), 5), **result))
+            progress.loss_sum += loss.item()
+            progress.next_batch = i + 1
+        # A checkpoint at len(chunks) is in validation. Advance exactly
+        # once, before the first pressure check that can save that state.
+        if start < len(chunks):
+            schedule.step()
+        result = validate(model, val_rows, check=check)
+        progress.finish(
+            dict(epoch=epoch, loss=round(progress.loss_sum / len(chunks), 5), **result), params
+        )
         print(
             json.dumps(
                 {
-                    **{k: v for k, v in history[-1].items() if k != "languages"},
+                    **{k: v for k, v in progress.history[-1].items() if k != "languages"},
                     "elapsed_s": round(time.monotonic() - started),
-                    **budget(volume),
+                    **check(),
                 }
             ),
             flush=True,
         )
-        score = (result["macro_f2"], -result["overredacted"])
-        if score > best_score:
-            best_score = score
-            best_epoch = epoch
-            best = {k: p.detach().clone() for k, p in params.items()}
+    best, history, best_epoch = progress.best, progress.history, progress.best_epoch
     if not all(p.abs().max() > 0 for k, p in best.items() if "lora_B" in k):
         raise ValueError("LoRA update missing")
     with torch.no_grad():
         for k, p in params.items():
             p.copy_(best[k])
-    if validate(model, val_rows)["macro_f2"] != best_score[0]:
+    replay = validate(model, val_rows, check=check)
+    if any(history[best_epoch - 1].get(k) != v for k, v in replay.items()):
         raise ValueError("validation replay failed")
-    budget(volume)
+    if recipe() != initial_recipe or runtime_limits() != fit_limits:
+        raise ValueError("training conditions changed during fit")
+    check()
     if checksum(VALIDATION_REVIEW) != val_review_sha or checksum(decisions) != review_sha:
         raise ValueError("review changed during fit")
-    model.save(
-        output,
-        {
-            "seed": seed,
-            "threads": threads,
-            "validation_review_sha256": val_review_sha,
-            "batch_size": BATCH,
-            "selected_epoch": best_epoch,
-            "history": history,
-            "train_sha256": train_id,
-            "validation_sha256": val_id,
-            "review_sha256": review_sha,
-        },
-    )
+    if supplement and (extension != lineage() or extra_code != expanded_code(tagger.base)):
+        raise ValueError("supplement changed during fit")
+    model.save(output, {**fit, "selected_epoch": best_epoch, "history": history})
 
 
 if __name__ == "__main__":
@@ -203,4 +338,5 @@ if __name__ == "__main__":
     parser.add_argument("--require-all", action="store_true")
     parser.add_argument("--threads", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
-    train(args.output, args.epochs, args.decisions, args.require_all, args.threads)
+    with single_job():
+        train(args.output, args.epochs, args.decisions, args.require_all, args.threads)

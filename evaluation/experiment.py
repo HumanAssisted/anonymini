@@ -4,20 +4,24 @@ import argparse
 import gzip
 import itertools
 import json
+import math
 import os
-import sys
 import time
 from collections import Counter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from anonymini.model import checksum
+from anonymini.model import RANK, checksum
+from anonymini.schema import MAX_CHARS, Reject, clean, strict_json
 from research.corpus import digest, serialized
+from research.pack import clean_progress, clean_recipe
+from research.resources import runtime_limits, single_job
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, reviewed
 from research.scale import SEEDS, SIZES, budget, load_experiment
-from research.train import BATCH, EPOCHS, prepare, validate
+from research.train import BATCH, EPOCHS, prepare, recipe, validate
 
-from .field import measure
+from .field import BREAK, measure, paragraphs
+from .hardware import hardware, python_version
 from .report import code_provenance
 from .sources import documents, fingerprint
 
@@ -31,8 +35,14 @@ def provenance():
         (name, checksum(ROOT / name))
         for name in (
             "research/scale.py",
+            "research/train-review.jsonl",
+            "research/validation-review.jsonl",
+            "research/supplement-review.jsonl",
+            "research/dialogue-review.jsonl",
+            "research/resources.py",
             "evaluation/field.py",
             "evaluation/experiment.py",
+            "evaluation/hardware.py",
             "evaluation/sources.py",
             "evaluation/sources.json",
         )
@@ -40,16 +50,39 @@ def provenance():
     return {"sha256": digest(files), "files": files}
 
 
-def detector(size, adapter, expected):
+def run_budget(volume, size, supplement=False):
+    if not supplement and size == "e2b":
+        raise ValueError("Gemma 4 requires the supplemental experiment")
+    return budget(volume, size)
+
+
+def detector(size, adapter, expected, *, check=None, supplement=False):
     if size == "rules":
         if adapter or expected:
             raise ValueError("rules take no adapter")
         return None, {"size": size}
     if adapter is None or not expected:
         raise ValueError("provide the adapter and its trusted digest")
-    model, manifest = load_experiment(size, adapter, expected)
-    exp = manifest["experiment"]
-    _, train_id = prepare("train", TRAIN_REVIEW, True)
+    if supplement:
+        from research.expanded import load_experiment as load
+    else:
+        if size not in SIZES:
+            raise ValueError("Gemma 4 requires the supplemental experiment")
+        load = load_experiment
+    model, manifest = load(size, adapter, expected)
+    if any(p.device.type != "cpu" for p in model.parameters()):
+        raise SystemExit("Only CPU evaluation is supported.")
+    if check is not None:
+        check()
+    try:
+        fit = clean_recipe(manifest)
+        exp = manifest["experiment"]
+        clean_progress(exp)
+    except Reject as exc:
+        raise ValueError("invalid training recipe") from exc
+    if not fit or ("supplement" in fit) != supplement:
+        raise ValueError("mismatched training edition")
+    training, train_id = prepare("train", TRAIN_REVIEW, True, supplement=supplement)
     validation, val_id = prepare("validation")
     inputs = {
         "train_sha256": train_id,
@@ -57,15 +90,27 @@ def detector(size, adapter, expected):
         "review_sha256": checksum(TRAIN_REVIEW),
         "validation_review_sha256": checksum(VALIDATION_REVIEW),
         "threads": 1,
+        "recipe": recipe(),
+        # Training may be on another OS. Validate its CPU settings using
+        # clean_recipe, then compare evaluation conditions across runs.
+        "fit_limits": fit["fit_limits"],
         "batch_size": BATCH,
     }
-    if any(exp.get(k) != v for k, v in inputs.items()) or exp["seed"] not in SEEDS:
+    allowed = SEEDS
+    if supplement:
+        inputs.update(
+            supplement=fit["supplement"],
+            expanded_code=fit["expanded_code"],
+            training_rows=len(training),
+        )
+        allowed = SEEDS[:1]
+    if any(exp.get(k) != v for k, v in inputs.items()) or exp["seed"] not in allowed:
         raise ValueError("mismatched experiment")
     history = exp["history"]
     if [h["epoch"] for h in history] != list(range(1, EPOCHS + 1)):
         raise ValueError("incomplete fit")
     selected = max(history, key=lambda x: (x["macro_f2"], -x["overredacted"]))
-    validation = validate(model, validation)
+    validation = validate(model, validation, check=check)
     if exp["selected_epoch"] != selected["epoch"] or any(
         selected[k] != v for k, v in validation.items()
     ):
@@ -74,6 +119,10 @@ def detector(size, adapter, expected):
         **inputs,
         "size": size,
         "base": model.base,
+        "tap": model.tap,
+        "lora_targets": model.targets,
+        "rank": RANK,
+        "limits": runtime_limits(),
         "revision": model.revision,
         "parameters": sum(p.numel() for p in model.adapter().values()),
         "adapter_sha256": expected,
@@ -85,19 +134,33 @@ def detector(size, adapter, expected):
 
 
 def save(path, value):
-    raw = serialized(value).encode()
+    raw = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
     if path.suffix == ".gz":
         raw = gzip.compress(raw, compresslevel=3, mtime=0)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write(raw)
-    os.replace(tmp.name, path)
+    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(raw)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def read(path):
-    if path.suffix == ".gz":
-        with gzip.open(path, "rb") as f:
-            return json.load(f)
-    return json.loads(path.read_bytes())
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid results path")
+    try:
+        with gzip.open(path, "rb") if path.suffix == ".gz" else path.open("rb") as f:
+            data = f.read(8 * 2**20 + 1)
+        if len(data) > 8 * 2**20:
+            raise ValueError("results block exceeds limit")
+        return strict_json(data)
+    except Reject as exc:
+        raise ValueError("invalid results file") from exc
 
 
 def blocks(iterator):
@@ -106,33 +169,110 @@ def blocks(iterator):
 
 
 def text_key(text):
-    return fingerprint(" ".join(text.casefold().split()))
+    return fingerprint(" ".join(clean(text).split()))
 
 
 def authored_keys():
-    return {
+    from research.supplement import reviewed_rows
+
+    return {text_key(row["text"]) for row in reviewed_rows()} | {
         text_key(row["text"])
         for split, ledger in (("train", TRAIN_REVIEW), ("validation", VALIDATION_REVIEW))
         for row in reviewed(split, ledger, require_all=True)
     }
 
 
-def run(data, output, size, adapter, expected, resume=False):
+def dialogue_keys():
+    from research.dialogues import reviewed as dialogue_rows
+    from research.dialogues import view
+
+    return {
+        text_key(t.text)
+        for rows in dialogue_rows().values()
+        for row in rows
+        for t in view(row).turns
+    }
+
+
+def check_overlap(text, authored):
+    if text_key(text) in authored or any(
+        text_key(text[a:b]) in authored for a, b in paragraphs(text)
+    ):
+        raise ValueError("external document or paragraph matches authored split")
+    # Inference packs short sentences. Check the original boundaries too,
+    # including multi-sentence examples surrounded by unrelated text.
+    boundaries = [0, *(b.end() for b in BREAK.finditer(text)), len(text)]
+    for i, start in enumerate(boundaries[:-1]):
+        for j in range(i + 1, min(i + 9, len(boundaries))):
+            end = boundaries[j]
+            if end - start > MAX_CHARS + 2 and j > i + 1:
+                break
+            if text_key(text[start:end]) in authored:
+                raise ValueError("external sentence range matches authored split")
+
+
+def block_signature(header, order, rows, usage):
+    """Detect accidental corruption of metrics, resource samples or order."""
+    return digest([header, order, rows, usage])
+
+
+def verify_block(block, header, *, order=None, length=None):
+    if not isinstance(block, dict) or set(block) != {"signature", "order", "rows", "budget"}:
+        raise ValueError("invalid numeric block")
+    sample = block["budget"]
+    if (
+        not isinstance(sample, dict)
+        or set(sample) != {"peak_mib", "free_gib"}
+        or type(sample["peak_mib"]) is not int
+        or sample["peak_mib"] <= 0
+        or type(sample["free_gib"]) not in (float, int)
+        or not math.isfinite(sample["free_gib"])
+        or sample["free_gib"] <= 0
+        or not isinstance(block["rows"], list)
+        or not 0 < len(block["rows"]) <= BLOCK
+        or length is not None
+        and len(block["rows"]) != length
+        or order is not None
+        and block["order"] != order
+        or block["signature"] != block_signature(header, block["order"], block["rows"], sample)
+    ):
+        raise ValueError("invalid or corrupted numeric block")
+    return block["rows"]
+
+
+def run(data, output, size, adapter, expected, resume=False, *, supplement=False):
+    version = python_version()
+    cpu = hardware()
     import pyarrow
     import torch
 
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
+    if output.is_symlink():
+        raise ValueError("unsafe results directory")
     output.mkdir(mode=0o700, parents=True, exist_ok=resume)
+
+    def budget(volume, name):
+        return run_budget(volume, name, supplement)
+
     budget(output, size)
     budget(data, size)
-    model, meta = detector(size, adapter, expected)
+    initial = provenance()
+    model, meta = detector(
+        size, adapter, expected, check=lambda: budget(output, size), supplement=supplement
+    )
+    budget(output, size)
     header = {
         "model": meta,
-        "implementation": provenance(),
-        "python": list(sys.version_info[:3]),
+        "implementation": initial,
+        "python": version,
         "pyarrow": pyarrow.__version__,
+        "hardware": cpu,
+        "limits": runtime_limits(),
     }
+    from .compare import check_header
+
+    check_header(header)
     head = output / "run.json"
     if head.exists() and read(head) != header:
         raise ValueError("incompatible run directory")
@@ -143,28 +283,22 @@ def run(data, output, size, adapter, expected, resume=False):
     files = {}
     audit = {}
     totals = Counter()
-    authored = authored_keys()
+    authored = authored_keys() | dialogue_keys()
     start = time.monotonic()
     for index, part in enumerate(blocks(documents(data, audit))):
         path = output / f"{index:04d}.json.gz"
         identity = []
         for doc in part:
-            if text_key(doc.text) in authored:
-                raise ValueError("external document matches authored split")
+            check_overlap(doc.text, authored)
             group = groups.setdefault((doc.source, doc.group), len(groups))
             identity.append([doc.source, doc.language, group, fingerprint(doc.text)])
         ordered = digest(identity)
-        signature = digest([header, ordered])
         if path.exists():
             block = read(path)
-            if (
-                not resume
-                or block["signature"] != signature
-                or block["order"] != ordered
-                or len(block["rows"]) != len(part)
-            ):
+            if not resume:
                 raise ValueError("incompatible block")
-            result = block["rows"]
+            result = verify_block(block, header, order=ordered, length=len(part))
+            budget(output, size)
         else:
             result = []
             for i, doc in enumerate(part):
@@ -172,13 +306,14 @@ def run(data, output, size, adapter, expected, resume=False):
                     budget(output, size)
                 counts, kinds, reason, micros = measure(doc, model)
                 result.append([*identity[i][:3], counts, kinds, reason, micros])
+            usage = budget(output, size)
             save(
                 path,
                 {
-                    "signature": signature,
+                    "signature": block_signature(header, ordered, result, usage),
                     "order": ordered,
                     "rows": result,
-                    "budget": budget(output, size),
+                    "budget": usage,
                 },
             )
         files[path.name] = checksum(path)
@@ -216,9 +351,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", *SIZES], required=True)
+    parser.add_argument("--size", choices=["rules", *SIZES, "e2b"], required=True)
+    parser.add_argument("--supplement", action="store_true")
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--expected-sha256")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
-    run(args.data, args.output, args.size, args.adapter, args.expected_sha256, args.resume)
+    with single_job():
+        run(
+            args.data,
+            args.output,
+            args.size,
+            args.adapter,
+            args.expected_sha256,
+            args.resume,
+            supplement=args.supplement,
+        )

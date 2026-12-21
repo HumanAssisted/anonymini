@@ -10,27 +10,40 @@ from anonymini.model import LABELS, checksum, decode_labels, load_with_manifest
 from anonymini.schema import KINDS
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER
+from research.resources import check_pressure
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 from research.train import batches, prepare, validate
 
-from .score import PINS, SUITES, evaluate, fixtures
-from .utility import coreference, examples, utility
-from .validation import overlap, transformations
+from .hardware import python_version
+from .score import PINS, SUITES, evaluate
+from .utility import coreference, utility
+from .validation import comparison_views, overlap, transformations
+
+
+def pin_replay():
+    """Match the one-threaded reference fits when reporting or staging."""
+    python_version()
+    import torch
+
+    torch.set_num_threads(1)
+    if torch.get_num_interop_threads() != 1:
+        torch.set_num_interop_threads(1)
 
 
 def code_provenance():
     """Pin the code around the weights, including the replacement and rejection policy."""
     root = Path(__file__).resolve().parents[1]
     files = {
-        "anonymini": "__init__ __main__ schema audit amounts descriptions references rules pipeline hai model",
-        "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack",
-        "evaluation": "report score utility validation",
+        "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
+        "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4",
+        "evaluation": "report score utility validation pairs stress field hardware",
     }
     values = {
         f"{package}/{module}.py": checksum(root / package / f"{module}.py")
         for package, modules in files.items()
         for module in modules.split()
     }
+    values["evaluation/dialogue-pairs.jsonl"] = checksum(root / "evaluation/dialogue-pairs.jsonl")
     return {"sha256": digest(values), "files": values}
 
 
@@ -40,6 +53,7 @@ def span_breakdown(model, rows):
     by_kind = {k: Counter(tp=0, fp=0, fn=0) for k in KINDS}
     with torch.inference_mode():
         for part in batches(rows):
+            check_pressure()
             tags = model([r["text"] for r in part]).argmax(-1).tolist()
             for row, pred in zip(part, tags, strict=True):
                 guess = set(decode_labels(row["text"], pred[: len(row["labels"])]))
@@ -60,6 +74,7 @@ def comparison_only(directory):
     This is an inference comparison only. Its training hashes are the ones
     recorded with the earlier experiment. Never stage it as a current fit.
     """
+    python_version()
     model, meta = load_with_manifest(directory)
     exp = meta["experiment"]
     keys = ("train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256")
@@ -83,39 +98,43 @@ def comparison_only(directory):
             "evaluation_sha256": PINS,
             "coreference_review_sha256": checksum(LEDGER),
         },
-        "transfer": evaluate(model, include_baselines=False, suite="transfer"),
-        "utility": utility(model),
-        "generalization": utility(model, suite="generalization"),
-        "coreference": coreference(model),
+        "transfer": evaluate(
+            model, include_baselines=False, suite="transfer", check=check_pressure
+        ),
+        "utility": utility(model, check=check_pressure),
+        "generalization": utility(model, suite="generalization", check=check_pressure),
+        "coreference": coreference(model, check=check_pressure),
     }
 
 
 def report(directory):
+    python_version()
     instance, meta = load_with_manifest(directory)
     return replay(instance, meta)
 
 
 def replay(model, meta):
+    from research.pack import clean_progress, clean_recipe
+
+    python_version()
+    packaged = clean_recipe(meta)
     fit = meta["experiment"]
-    training, training_id = prepare("train", TRAIN_REVIEW, require_all=True)
+    progress = clean_progress(fit)
+    training, training_id = prepare(
+        "train", TRAIN_REVIEW, require_all=True, supplement="supplement" in packaged
+    )
+    if "supplement" in packaged and packaged["training_rows"] != len(training):
+        raise ValueError("mismatched training count")
     validation, validation_id = prepare("validation")
     if (
-        fit["review_sha256"] != checksum(TRAIN_REVIEW)
-        or fit["validation_review_sha256"] != checksum(VALIDATION_REVIEW)
-        or fit["train_sha256"] != training_id
-        or fit["validation_sha256"] != validation_id
+        fit.get("review_sha256") != checksum(TRAIN_REVIEW)
+        or fit.get("validation_review_sha256") != checksum(VALIDATION_REVIEW)
+        or fit.get("train_sha256") != training_id
+        or fit.get("validation_sha256") != validation_id
     ):
         raise ValueError("mismatched corpus")
-    observed = validate(model, validation)
-    history = fit["history"]
-    if (
-        not 1 <= len(history) <= 12
-        or [r["epoch"] for r in history] != list(range(1, len(history) + 1))
-        or max(history, key=lambda r: (r["macro_f2"], -r["overredacted"]))["epoch"]
-        != fit["selected_epoch"]
-    ):
-        raise ValueError("inconsistent model selection")
-    selected = history[fit["selected_epoch"] - 1]
+    observed = validate(model, validation, check=check_pressure)
+    selected = progress["history"][progress["selected_epoch"] - 1]
     if any(selected[k] != value for k, value in observed.items()):
         raise ValueError("validation replay changed")
     by_kind = span_breakdown(model, validation)
@@ -123,18 +142,11 @@ def replay(model, meta):
         raise ValueError("category totals changed")
     return {
         "implementation": code_provenance(),
-        "training_overlap": overlap(
-            training,
-            validation,
-            {name: [case for case, _ in fixtures(name)] for name in SUITES}
-            | {
-                suite: [dict(row, probes=[]) for row in examples(suite)]
-                for suite in ("utility", "generalization")
-            },
-        ),
+        "training_overlap": overlap(training, validation, comparison_views()),
         "adapter_sha256": meta["sha256"],
         "base_revision": meta["revision"],
         "inputs": {
+            **packaged,
             "train": len(training),
             "validation": len(validation),
             "labels": len(LABELS),
@@ -148,11 +160,11 @@ def replay(model, meta):
         "selected_epoch": fit["selected_epoch"],
         "validation": observed,
         "span_counts": by_kind,
-        "validation_drafts": transformations(validation, model),
-        "utility": utility(model),
-        "generalization": utility(model, suite="generalization"),
-        "coreference": coreference(model),
-        **{name: evaluate(model, suite=name) for name in SUITES},
+        "validation_drafts": transformations(validation, model, check=check_pressure),
+        "utility": utility(model, check=check_pressure),
+        "generalization": utility(model, suite="generalization", check=check_pressure),
+        "coreference": coreference(model, check=check_pressure),
+        **{name: evaluate(model, suite=name, check=check_pressure) for name in SUITES},
     }
 
 
@@ -165,5 +177,11 @@ if __name__ == "__main__":
         help="score a prior checkpoint on transfer with the current runtime, without staging",
     )
     args = parser.parse_args()
-    result = comparison_only(args.adapter) if args.comparison_only else report(args.adapter)
-    print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+    from research.resources import single_job
+
+    with single_job():
+        check_pressure()
+        pin_replay()
+        result = comparison_only(args.adapter) if args.comparison_only else report(args.adapter)
+        check_pressure()
+        print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))

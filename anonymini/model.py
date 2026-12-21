@@ -26,6 +26,7 @@ FORMAT = "anonymini-gemma3-bio-v1"
 LABELS = ["O"] + [f"{prefix}-{kind}" for kind in KINDS for prefix in ("B", "I")]
 WORD = re.compile(r"\w+|[^\w\s]")
 RANK = 8
+PADDING_SIDE = "left"
 # Names and digests of the local files consumed by the loader. No pickle,
 # remote implementation, unpinned auto-download, or resized embeddings.
 FILES = {
@@ -109,6 +110,7 @@ class Tagger(nn.Module):
     """Adapt the top Q/V projections, then combine mid and late states in both directions."""
 
     base = BASE
+    adapter_format = FORMAT
     revision = REVISION
     parameter_count = 268098176
     width = 640
@@ -122,6 +124,8 @@ class Tagger(nn.Module):
         path = self.resolve()
         options = {"local_files_only": True, "trust_remote_code": False}
         self.tokenizer = AutoTokenizer.from_pretrained(path, **options)
+        # Match the 270M recipe explicitly. The 1B config omits padding_side.
+        self.tokenizer.padding_side = PADDING_SIDE
         # The text checkpoint carries the "model." prefix. Never silently train
         # a freshly initialized base after a Transformers naming mismatch.
         causal, info = AutoModelForCausalLM.from_pretrained(
@@ -132,6 +136,10 @@ class Tagger(nn.Module):
             or sum(p.numel() for p in causal.model.parameters()) != self.parameter_count
         ):
             raise Reject("base_checkpoint")
+        self._attach(causal.model)
+
+    def _attach(self, backbone):
+        """Share exactly the same trainable head across fixed text backbones."""
         config = LoraConfig(
             r=RANK,
             lora_alpha=16,
@@ -139,7 +147,7 @@ class Tagger(nn.Module):
             lora_dropout=0.05,
             bias="none",
         )
-        self.encoder = get_peft_model(causal.model, config)
+        self.encoder = get_peft_model(backbone, config)
         if sum(p.requires_grad for p in self.encoder.parameters()) != 12:
             raise Reject("adapter_layers")
         self.project = nn.Sequential(
@@ -201,16 +209,28 @@ class Tagger(nn.Module):
         return {name: p for name, p in self.named_parameters() if p.requires_grad}
 
     def save(self, directory: Path, experiment: dict):
+        """Publish the manifest and weights together after both writes succeed."""
+        from tempfile import TemporaryDirectory
+
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=directory.parent) as tmp:
+            ready = Path(tmp) / "adapter"
+            ready.mkdir()
+            self._write_adapter(ready, experiment)
+            if directory.exists() or directory.is_symlink():
+                raise FileExistsError("choose a fresh adapter directory")
+            ready.rename(directory)
+
+    def _write_adapter(self, directory: Path, experiment: dict):
         import json
 
-        directory.mkdir(parents=True, exist_ok=False)
         path = directory / "adapter.safetensors"
         state = {k: v.detach().contiguous() for k, v in self.adapter().items()}
         if not all(torch.isfinite(t).all() for t in state.values()):
             raise Reject("model")
         save_file(state, path)
         manifest = {
-            "format": FORMAT,
+            "format": self.adapter_format,
             "base": self.base,
             "revision": self.revision,
             "labels": LABELS,
@@ -270,7 +290,7 @@ def _load(root, expected_sha256, tagger):
     actual = hashlib.sha256(data).hexdigest()
     if (
         not isinstance(meta, dict)
-        or meta["format"] != FORMAT
+        or meta["format"] != tagger.adapter_format
         or meta["labels"] != LABELS
         or meta["base"] != tagger.base
         or meta["revision"] != tagger.revision

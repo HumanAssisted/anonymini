@@ -1,5 +1,7 @@
 """Privacy, accounting and import checks for the external synthetic benchmark."""
 
+import hashlib
+import io
 import json
 import os
 import tempfile
@@ -26,6 +28,7 @@ from evaluation.sources import (
     Mark,
     document,
     documents,
+    fetch,
     maskera,
     read_labels,
     urls,
@@ -53,6 +56,69 @@ class SourceTests(unittest.TestCase):
             f.write_bytes(b"synthetic")
             with self.assertRaisesRegex(ValueError, "dataset bytes"):
                 verify(f, {"bytes": 9, "sha256": "0" * 64})
+
+    def test_download_is_verified_before_install_and_reused_offline(self):
+        data = b"documents"
+        source = {
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "file": "example.parquet",
+            "repo": "example/test",
+            "revision": "0" * 40,
+            "path": "data/test.parquet",
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(SOURCES, {"example": source}, clear=True),
+            patch("evaluation.sources.shutil.disk_usage", return_value=Mock(free=25 * 2**30)),
+            patch("evaluation.sources.urllib.request.urlopen") as connect,
+        ):
+            root = Path(tmp)
+            path = root / source["file"]
+            for invalid in (b"short", b"corrupted", data + b" excess"):
+                connect.return_value = io.BytesIO(invalid)
+                with self.assertRaises(ValueError):
+                    fetch(root)
+                self.assertEqual(list(root.iterdir()), [])
+            connect.return_value = io.BytesIO(data)
+            fetch(root)
+            self.assertEqual(path.read_bytes(), data)
+            connect.reset_mock()
+            fetch(root)
+            path.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "incorrect dataset"):
+                fetch(root)
+            connect.assert_not_called()
+
+    def test_overlap_includes_normalized_paragraphs(self):
+        from evaluation.experiment import check_overlap, text_key
+
+        authored = {text_key("I need a receipt.")}
+        text = "I NEED a  receipt. " + "x" * 500 + "."
+        with self.assertRaisesRegex(ValueError, "authored split"):
+            check_overlap(text, authored)
+        authored.add(text_key("I’m still waiting. Café today?"))
+        for raw in (
+            "Intro. I need a receipt. More.",
+            "One.\nI'm STILL waiting. Cafe\u0301 today? Next.",
+        ):
+            with self.assertRaisesRegex(ValueError, "authored split"):
+                check_overlap(raw, authored)
+        check_overlap("This receipt is different.", authored)
+
+    def test_source_risk_survives_a_broader_type(self):
+        for action, label in (
+            ("DOB", "DATE"),
+            ("SECRET_IN_CONTEXT", "ID_IN_CONTEXT"),
+            ("ID_IN_CONTEXT", "national_id"),
+            ("ID_IN_CONTEXT", "idcardnum"),
+        ):
+            row = {
+                "text": "Mock",
+                "group_id": "fiction",
+                "spans": [{"start": 0, "end": 4, "label": action, "type": label}],
+            }
+            self.assertTrue(document("mozilla", row, "en").risk_label)
 
     def test_mozilla_keep_and_ignore_are_separate(self):
         row = {
@@ -101,6 +167,36 @@ class SourceTests(unittest.TestCase):
         self.assertEqual([m[:2] for m in marks], [(0, 4), (9, 13)])
         with self.assertRaises((ValueError, SyntaxError)):
             list(maskera("export default [\n open('untrusted')\n]"))
+
+    def test_swedish_positions_genitives_compounds_and_nested_names(self):
+        text = "Per och Pers. Personal."
+        marks = list(read_labels("maskera", {"forvantad": ["Per"]}, text))
+        self.assertEqual([m[:2] for m in marks], [(0, 3), (8, 11)])
+        item = document(
+            "maskera",
+            {"kategori": "names", "text": "Per Lind. Per.", "forvantad": ["Per Lind", "Per"]},
+            "sv",
+        )
+        self.assertEqual(item.nested, 1)
+        self.assertEqual([(m.start, m.end) for m in item.marks], [(0, 8), (10, 13)])
+        with self.assertRaisesRegex(ValueError, "unlocatable"):
+            list(read_labels("maskera", {"forvantad": ["Per"]}, "Personal."))
+
+    def test_explicit_risk_and_ignored_labels_are_separate(self):
+        hidden = {"start": 0, "end": 4, "label": "SECRET_IN_CONTEXT", "type": "pin"}
+        ignore = {"start": 5, "end": 9, "label": "IGNORE", "type": "IGNORE"}
+        keep = {"start": 10, "end": 13, "label": "DATE", "type": "DATE"}
+        row = {
+            "text": "1234 Mira May",
+            "group_id": "x",
+            "spans": [ignore, keep, hidden, ignore, keep],
+        }
+        doc = document("mozilla", row, "en")
+        self.assertTrue(doc.risk_label)
+        self.assertEqual((len(doc.keep), len(doc.ignore)), (1, 1))
+        predictions = {Mark(0, 4, "ID"), Mark(5, 9, "PERSON"), Mark(10, 13, "DATE")}
+        counts = raw_counts(doc, predictions)
+        self.assertEqual((counts["raw_matches"], counts["raw_predictions"]), (1, 2))
 
     def test_discard_unsafe_origins_and_conflicting_duplicates(self):
         row = {
@@ -155,6 +251,14 @@ class MeasureTests(unittest.TestCase):
         counts, _, reason, _ = measure(d, None)
         self.assertEqual((reason, counts["full"], counts["extra_characters"]), ("", 1, 0))
 
+    def test_preserved_owner_is_not_an_edited_interval(self):
+        from evaluation.field import effective_edits
+
+        doc = case("Your suitcase.")
+        _, view = prepare_view(doc)
+        edits = effective_edits(view, [[Span(0, 13, "DETAIL")]], [["Your [SUITCASE_1]"]])
+        self.assertEqual(edits, [[(Span(5, 13, "DETAIL"), "[SUITCASE_1]")]])
+
     def test_partial_replacement_and_a_repeated_clue(self):
         d = case("Mira called Mira.")
         for end, full, partial in ((2, 0, 1), (4, 1, 0)):
@@ -194,6 +298,36 @@ class MeasureTests(unittest.TestCase):
         model.detect.side_effect = [[Span(0, 4, "PERSON")], Reject("size")]
         counts, _, reason, _ = measure(d, model)
         self.assertEqual((counts["detector_calls"], counts["raw_complete"], reason), (1, 0, "size"))
+        self.assertEqual((counts["detector_failed"], counts["supplementary_failed"]), (1, 0))
+
+    def test_pipeline_veto_must_not_select_raw_detector_sample(self):
+        text = "I did not agree. " + "It is quiet. " * 45
+        d = case(text, (Mark(0, 1, "PERSON"),))
+        starts, view = prepare_view(d)
+        self.assertEqual(len(view.turns), 2)
+        model = Mock()
+        model.detect.side_effect = [[Span(6, 15, "DETAIL")], [Span(0, 2, "PERSON")]]
+        counts, _, reason, _ = measure(d, model)
+        self.assertEqual(reason, "meaning")
+        self.assertEqual((counts["screen_passed"], counts["returned"]), (1, 0))
+        self.assertEqual((counts["raw_complete"], counts["raw_predictions"]), (1, 2))
+        self.assertEqual((counts["detector_calls"], counts["supplementary_calls"]), (1, 1))
+        split = case(text, (Mark(starts[1] - 3, starts[1] + 2, "PERSON"),))
+        self.assertEqual(measure(split, None)[0]["split_targets"], 1)
+
+    def test_screen_failure_never_triggers_supplementary_inference(self):
+        model = Mock()
+        c, _, reason, _ = measure(case("My passport was lost."), model)
+        self.assertEqual((reason, c["screen_passed"], c["raw_complete"]), ("ineligible", 0, 0))
+        model.detect.assert_not_called()
+
+    def test_invariant_failures_abort_instead_of_earning_refusal_credit(self):
+        for reason in ("metadata", "invalid_spans"):
+            with (
+                patch("evaluation.field._trace_draft", side_effect=Reject(reason)),
+                self.assertRaisesRegex(Reject, reason),
+            ):
+                measure(case(), None)
 
     def test_unlabelled_text_never_counts_as_full_coverage(self):
         counts, _, reason, _ = measure(case("I could wait.", ()), None)
@@ -205,16 +339,20 @@ class MeasureTests(unittest.TestCase):
 )
 class PinnedDatasetTests(unittest.TestCase):
     def test_selection_and_normalized_overlap(self):
-        from evaluation.experiment import authored_keys, text_key
+        from evaluation.experiment import authored_keys, check_overlap, dialogue_keys, text_key
 
         authored = authored_keys()
-        self.assertEqual(len(authored), 6633)
+        self.assertEqual(len(authored), 6633 + 6480)
+        authored |= dialogue_keys()
         audit = {}
         totals = Counter()
         for d in documents(Path(os.environ["ANONYMINI_TEST_EXTERNAL"]), audit):
             self.assertNotIn(text_key(d.text), authored)
+            check_overlap(d.text, authored)
             totals[d.language] += 1
         self.assertEqual(totals, {"en": 22162, "sv": 969, "es": 1548})
-        self.assertEqual(sum(x["targets"] for x in audit.values()), 149282)
+        self.assertEqual(sum(x["targets"] for x in audit.values()), 149278)
+        self.assertEqual(audit["maskera"]["nested_removed"], 3)
+        self.assertEqual(audit["maskera"]["targets"], 963)
         self.assertEqual(sum(x["invalid_annotation"] for x in audit.values()), 378)
         self.assertEqual(sum(x["duplicate"] for x in audit.values()), 111)
