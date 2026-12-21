@@ -4,7 +4,8 @@ First-mention and full-span interventions supply coarse tags to the standard mer
 They do not supply a rendered label, antecedent, ambiguity decision or reference map.
 The learned strategies share each turn's logits. No record text leaves the scorer.
 Cross-turn and within-turn relations have separate denominators. Literal exposure
-is a probe indicator. Follow-up clues can be distinctive features or names.
+is a probe indicator. It can miss lowercase follow-up features. Track incomplete
+edit coverage even on returns without probe hits. Follow-up clues can be distinctive features or names.
 Incomplete edit coverage includes missed generic references separately.
 """
 
@@ -44,8 +45,10 @@ class Probe:
     clues: list
 
 
-def examples():
+def examples(*, validation_only=False):
     for split, rows in reviewed().items():
+        if validation_only and split != "validation":
+            continue
         for row in rows:
             target = [t["target"] for t in row["turns"]]
             mentions, preserve, clues = [], [], []
@@ -63,6 +66,8 @@ def examples():
                         keep = "ambiguous" if len(refs) > 1 else "preserved"
                         preserve.append((index, a, b, keep))
             yield "dialogues_" + split, Probe(view(row), target, mentions, preserve, clues)
+    if validation_only:
+        return
     for row, anchors in objects.cases():
         i, fragment = row["claim"]
         start = row["turns"][i].index(fragment)
@@ -175,9 +180,9 @@ def relations(mentions, predicted, returned, *, same_turn):
     return stats
 
 
-def compare(model=None, check=lambda: None):
+def compare(model=None, check=lambda: None, *, validation_only=False):
     totals = defaultdict(lambda: defaultdict(Counter))
-    for subset, probe in examples():
+    for subset, probe in examples(validation_only=validation_only):
         check()
         source = probe.source
         first, full = proposals(probe)

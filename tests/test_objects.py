@@ -49,6 +49,15 @@ class ObjectTests(unittest.TestCase):
         ):
             self.assertEqual(suite.boundaries([[a]], [group]), {"anchors": 1, "raw_" + expected: 1})
 
+    def test_possessive_boundary_includes_reflexive_and_plural_swedish(self):
+        for owner in ("sin", "sitt", "sina", "Er", "ert", "era"):
+            text = owner + " gröna väska"
+            anchor = Span(len(owner) + 1, len(text), "DETAIL")
+            hit = Span(0, len(text), "DETAIL")
+            self.assertEqual(
+                suite.boundaries([[anchor]], [[hit]], [text]), {"anchors": 1, "raw_possessive": 1}
+            )
+
     def test_claim_loss_is_separate_from_abstention(self):
         for clause, claim, returned in (
             ("the small wooden chair", "small wooden", 1),

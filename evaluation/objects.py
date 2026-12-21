@@ -176,7 +176,7 @@ def boundaries(anchors, predictions, turns=None):
                 and hits[0].start < mark.start
                 and hits[0].end == mark.end
                 and re.fullmatch(
-                    r"(?:my|your|our|his|her|their|min|mitt|mina|din|ditt|dina|hans|hennes|vår|vårt|våra|deras|mis?|tus?|sus?|nuestr[oa]s?|vuestr[oa]s?) +",
+                    r"(?:my|your|our|his|her|their|min|mitt|mina|din|ditt|dina|hans|hennes|vår|vårt|våra|deras|sin|sitt|sina|er|ert|era|mis?|tus?|sus?|nuestr[oa]s?|vuestr[oa]s?) +",
                     turns[i][hits[0].start : mark.start],
                     re.I,
                 )

@@ -4,13 +4,16 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from anonymini.__main__ import _Once
-from evaluation.diagnostics import development_model, vacant, write_new
+from evaluation.diagnostics import budget, development_model, vacant, write_new
+from evaluation.hardware import hardware
 
 from . import blend, edge
 from .corpus import SEED, annotations, digest
@@ -21,6 +24,7 @@ from .review import _RECHECKS, TRAIN_REVIEW, VALIDATION_REVIEW
 
 def inputs(arm, selection, check):
     from anonymini.model import decode_labels, encode_labels
+    from evaluation.attribution import examples
     from evaluation.objects import cases as objects
 
     from .dialogues import reviewed as dialogues
@@ -39,7 +43,8 @@ def inputs(arm, selection, check):
         raise ValueError("incomplete development inputs")
     blend.validate_splits(base, extra, val)
     turns = (t["text"] for rows in dialogues().values() for row in rows for t in row["turns"])
-    blend.validate_development(extra, val, turns, objects())
+    clues = (s for _, probe in examples(validation_only=True) for s in probe.clues)
+    overlap = blend.validate_development(extra, val, turns, objects(), held_out_clues=clues)
     for row in extra:
         spans = annotations(row)
         labels = encode_labels(row["text"], spans)
@@ -48,13 +53,20 @@ def inputs(arm, selection, check):
         row["labels"] = labels
     batches, weights, design = blend.schedule(base, extra, arm, seed=SEED, batch_size=BATCH)
     check()
-    return batches, weights, val, dict(design, edge_sha256=extra_id)
+    return (
+        batches,
+        weights,
+        val,
+        dict(design, edge_sha256=extra_id, dialogue_four_word_overlaps=overlap),
+    )
 
 
 def recipe(args, selection, design):
     from anonymini.model import checksum, runtime
     from evaluation import attribution
 
+    from .contextual import CONFIG
+    from .supplement import LEDGER
     from .train import ADAPTER_LR, HEAD_LR, MAX_GRAD_NORM, ORDINARY_WEIGHT
 
     root = Path(__file__).resolve().parent
@@ -64,6 +76,7 @@ def recipe(args, selection, design):
         _RECHECKS,
         edge.LEDGER,
         edge.DATA,
+        LEDGER,
         *(
             root / name
             for name in (
@@ -83,7 +96,9 @@ def recipe(args, selection, design):
         ),
     ]
     return {
-        "scope": "development-continuation-v2",
+        "scope": "development-continuation-v3",
+        "hardware": hardware(),
+        "decoder": CONFIG,
         "limits": runtime_limits(),
         "size": args.size,
         "parent_sha256": args.expected_sha256,
@@ -103,7 +118,7 @@ def recipe(args, selection, design):
 
 
 def weighted_loss(logits, labels, weights, ordinary, *, by_row=False):
-    """Weight only supervised words. Padding has zero numerator and denominator."""
+    """Skip padding. Row normalization gives all-ordinary rows their full row weight."""
     import torch
     from torch import nn
 
@@ -207,7 +222,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         raise
 
 
-def score(model, val, check):
+def score(model, val, check, *, exploratory=False):
     """Each paragraph gets the same context and padding as a standalone request."""
     import torch
 
@@ -235,14 +250,27 @@ def score(model, val, check):
 
     return {
         "validation": validate(Serial(), sorted(val, key=lambda r: r["id"]), check=check),
-        "development": attribution.compare(model, check),
+        "exploratory" if exploratory else "dialogue_validation": attribution.compare(
+            model, check, validation_only=not exploratory
+        ),
     }
 
 
 def destinations(args):
+    from .infer import GEMMA
+
     validate_arguments(args)
+    if args.size not in GEMMA or (getattr(args, "exploratory", False) and not args.score_only):
+        raise ValueError("exploration is a separate Gemma evaluation")
     if bool(args.resume_from) != bool(args.resume_sha256):
         raise ValueError("resume requires both a snapshot and its digest")
+    if args.resume_from is not None and (
+        not isinstance(args.resume_sha256, str)
+        or not re.fullmatch("[a-f0-9]{64}", args.resume_sha256)
+        or not args.resume_from.is_file()
+        or args.resume_from.is_symlink()
+    ):
+        raise ValueError("invalid resume snapshot or digest")
     if args.score_only and (
         args.on_pressure is not None or args.resume_from is not None or args.arm
     ):
@@ -251,6 +279,8 @@ def destinations(args):
         raise ValueError("select an adaptation arm")
     targets = [args.output]
     if args.on_pressure:
+        if args.on_pressure.parent.stat().st_dev != args.output.parent.stat().st_dev:
+            raise ValueError("recovery requires the output volume")
         targets.append(args.on_pressure)
     resolved = [p.resolve() for p in targets]
     if len(set(resolved)) != len(resolved) or any(
@@ -269,13 +299,17 @@ def publish(ready, destination):
     linked = []
     try:
         for name in ("adapter.safetensors", "report.json", "adapter.json"):
+            if name != "report.json":
+                with (ready / name).open("rb") as file:
+                    os.fsync(file.fileno())
             os.link(ready / name, destination / name)
             linked.append(name)
     except OSError:
-        for name in linked:
-            if (destination / name).samefile(ready / name):
-                (destination / name).unlink()
-        if not any(destination.iterdir()):
+        for name in reversed(linked):
+            with suppress(OSError):
+                if (destination / name).samefile(ready / name):
+                    (destination / name).unlink()
+        with suppress(OSError):
             destination.rmdir()
         raise
 
@@ -283,31 +317,77 @@ def publish(ready, destination):
 def score_only(args):
     """Recheck a development adapter without trusting any self-reported training results."""
     from evaluation import attribution
+    from evaluation.report import pin_replay
 
-    from .infer import model_session
-    from .resources import check_pressure
+    from .infer import DISK_BACKED, load_pinned
+    from .pack import offline
+    from .resources import single_job
 
-    check_pressure()
-    with model_session(args) as (model, check):
+    def check():
+        return budget(args.output.parent, args.size)
+
+    with single_job():
+        offline()
+        check()
+        pin_replay()
+        from anonymini.model import checksum, runtime
+
+        from .contextual import CONFIG
         from .train import prepare
 
+        def implementation():
+            return digest(
+                [
+                    attribution.implementation(),
+                    *[
+                        checksum(Path(__file__).with_name(f))
+                        for f in (
+                            "adaptation.py",
+                            "train.py",
+                            "infer.py",
+                            "expanded.py",
+                            "gemma4.py",
+                            "resources.py",
+                            "scale.py",
+                            "pack.py",
+                        )
+                    ],
+                ]
+            )
+
+        before = implementation()
         val, validation_id = prepare("validation")
-        before = attribution.implementation()
-        result = score(model, val, check)
         check()
-        if before != attribution.implementation():
-            raise ValueError("diagnostic code changed")
-    write_new(
-        args.output,
-        {
-            "scope": "independent-adapter-evaluation",
-            "size": args.size,
-            "adapter_sha256": args.expected_sha256,
-            "validation_sha256": validation_id,
-            "implementation": before,
-            **result,
-        },
-    )
+        model, _ = load_pinned(args)
+        try:
+            check()
+            result = score(model, val, check, exploratory=args.exploratory)
+            if before != implementation():
+                raise ValueError("diagnostic code changed")
+            report = {
+                "scope": "exploratory-including-training"
+                if args.exploratory
+                else "development-validation",
+                "size": args.size,
+                "adapter_sha256": args.expected_sha256,
+                "validation_sha256": validation_id,
+                "validation_review_sha256": checksum(VALIDATION_REVIEW),
+                "implementation": before,
+                "base": model.base,
+                "base_revision": model.revision,
+                "decoder": CONFIG,
+                "limits": runtime_limits(),
+                "runtime": runtime(),
+                "hardware": hardware(),
+                "python": sys.version.split()[0],
+                "peak_mib": check(),
+                **result,
+            }
+        finally:
+            if args.size in DISK_BACKED:
+                model.close()
+        check()
+        write_new(args.output, report)
 
 
 def run(args):
@@ -332,6 +412,8 @@ def run(args):
                 sha = checksum(ready / "adapter.safetensors")
                 report = {
                     "plan": plan,
+                    "base": model.base,
+                    "base_revision": model.revision,
                     "binding": plan_id,
                     "adapter_sha256": sha,
                     **metrics,
@@ -358,6 +440,11 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser, gemma_only=True)
     parser.add_argument("--score-only", action="store_true")
+    parser.add_argument(
+        "--exploratory",
+        action="store_true",
+        help="Only with --score-only after selection. Includes training and object probes.",
+    )
     parser.add_argument("--arm", action=_Once, choices=blend.ARMS)
     parser.add_argument("--output", action=_Once, type=Path, required=True)
     parser.add_argument("--on-pressure", action=_Once, type=Path)

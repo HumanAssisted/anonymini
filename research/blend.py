@@ -65,7 +65,7 @@ def validate_splits(base, extra, validation):
         known_values.update(values)
 
 
-def validate_development(extra, validation, dialogues, objects):
+def validate_development(extra, validation, dialogues, objects, *, held_out_clues=()):
     """Reject reused development wording before constructing any adaptation schedule.
 
     Controls and positive examples share vocabulary by design. Compare short
@@ -90,6 +90,12 @@ def validate_development(extra, validation, dialogues, objects):
     four = set(grams(passages, 4))
     if four.intersection(grams((r["text"] for r in validation), 4)):
         raise ValueError("reused validation wording")
+    # Four-word fragments such as 'the backpack with a' also occur in generic
+    # descriptions. Report those overlaps and enforce five words or any
+    # distinguishing clue in the validation dialogues, even a single noun.
+    dialogues = list(dialogues)
+    if any(contains(s) for s in held_out_clues):
+        raise ValueError("reused dialogue clue")
     if set(grams(passages, 5)).intersection(grams(dialogues, 5)):
         raise ValueError("reused dialogue wording")
     for row, anchors in objects:
@@ -100,6 +106,7 @@ def validate_development(extra, validation, dialogues, objects):
                 raise ValueError("reused object anchor")
         if any(contains(s) for s in row["initial_probes"]):
             raise ValueError("reused object probe")
+    return len(four.intersection(grams(dialogues, 4)))
 
 
 def schedule(base, extra, arm, *, per_language=PER_LANGUAGE, seed=SEED, batch_size=8):
@@ -130,13 +137,14 @@ def schedule(base, extra, arm, *, per_language=PER_LANGUAGE, seed=SEED, batch_si
         "arm": arm,
         "replay": len(replay),
         "new": len(extra) if arm.startswith("diverse") else 0,
+        "controls": 0 if arm.startswith("diverse") else len(controls),
         "detail_control_matches": sum(stratum(r)[2] == ("DETAIL",) for r in controls),
         "swap_entity_words": sum(stratum(r)[3] for r in swap),
         "swap_words": sum(len(r["labels"]) for r in swap),
         "swap_weight_sum": sum(weights[r["id"]] for r in swap),
         "replay_weight_sum": round(sum(weights[r["id"]] for r in replay), 9),
         "replay_weights_sha256": digest([[r["id"], weights[r["id"]]] for r in replay]),
-        "reduction": "word mean inside each row, fixed row count per step",
+        "reduction": "weighted mean per row then fixed row count per step. All-ordinary rows retain full row weight.",
         "batches": len(batches),
         "batch_size": batch_size,
         "words": sum(len(r["labels"]) for r in selected),

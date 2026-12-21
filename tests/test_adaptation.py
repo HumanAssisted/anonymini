@@ -91,6 +91,9 @@ class Matching(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "reused"):
                 validate_development(extra, validation, dialogs, objects)
+        with self.assertRaisesRegex(ValueError, "reused dialogue clue"):
+            validate_development(extra, [], [], [], held_out_clues=["Violet horn"])
+        self.assertEqual(validate_development(extra, [], ["a violet horn beside"], []), 1)
 
     def test_publish_does_not_replace_existing_empty_directory(self):
         from research.adaptation import publish
@@ -132,6 +135,15 @@ class Matching(unittest.TestCase):
                 on_pressure=None,
             )
             destinations(ns)
+            with self.assertRaisesRegex(ValueError, "exploration"):
+                destinations(Namespace(**{**vars(ns), "exploratory": True}))
+            snapshot = root / "snapshot"
+            snapshot.touch()
+            link = root / "symlink"
+            link.symlink_to(snapshot)
+            for p, h in ((link, "0" * 64), (root / "missing", "0" * 64), (snapshot, "q" * 64)):
+                with self.assertRaisesRegex(ValueError, "resume"):
+                    destinations(Namespace(**{**vars(ns), "resume_from": p, "resume_sha256": h}))
             for key in ("output", "on_pressure"):
                 with self.assertRaisesRegex(ValueError, "outside"):
                     destinations(Namespace(**{**vars(ns), key: parent / "result"}))
@@ -202,6 +214,8 @@ class Adaptation(unittest.TestCase):
         logits = torch.tensor([[[2.0, 0.0], [1.0, 1.0]], [[0.2, 1.0], [1.0, 7.0]]])
         a = weighted_loss(logits[:1], [[1, 0]], [0.5], 0.45, by_row=True)
         b = weighted_loss(logits[1:, :1], [[0]], [1.5], 0.45, by_row=True)
+        # With no positive labels, all ordinary words share the whole row weight.
+        torch.testing.assert_close(b, weighted_loss(logits[1:, :1], [[0]], [1.5], 1.0, by_row=True))
         both = weighted_loss(logits, [[1, 0], [0]], [0.5, 1.5], 0.45, by_row=True)
         torch.testing.assert_close((a + b) / 2, both)
         torch.testing.assert_close(
@@ -232,6 +246,8 @@ class Adaptation(unittest.TestCase):
         for arm in ARMS:
             _, _, meta = schedule(train, extra, arm)
             self.assertEqual(meta["match_sha256"], design["match_sha256"])
+            self.assertEqual(meta["replay"] + meta["controls"] + meta["new"], 1728)
+            self.assertEqual(design["dialogue_four_word_overlaps"], 2)
             self.assertEqual(meta["detail_control_matches"], 96)
             self.assertEqual(meta["swap_entity_words"], design["swap_entity_words"])
             self.assertEqual((meta["replay_weight_sum"], meta["swap_weight_sum"]), (1536, 192))
@@ -240,6 +256,45 @@ class Adaptation(unittest.TestCase):
                 keys.setdefault(group, meta["replay_weights_sha256"]), meta["replay_weights_sha256"]
             )
         self.assertNotEqual(keys[True], keys[False])
+
+    def test_scoring_budget_applies_before_load_and_through_final_check(self):
+        import json
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+
+        from research.adaptation import score_only
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "result"
+            args = Namespace(size="e2b", expected_sha256="3" * 64, output=output, exploratory=False)
+            model = Mock(base="base", revision="r")
+            with (
+                patch("research.resources.single_job", return_value=nullcontext()),
+                patch("evaluation.report.pin_replay"),
+                patch("research.train.prepare", return_value=([], "v")),
+                patch("research.adaptation.hardware", return_value={"os": "test"}),
+                patch("research.adaptation.score", return_value={"validation": {}}) as measure,
+                patch("research.adaptation.budget", return_value=111) as budget,
+                patch("research.infer.load_pinned", return_value=(model, {})) as load,
+            ):
+                budget.side_effect = MemoryPressure("before")
+                with self.assertRaisesRegex(MemoryPressure, "before"):
+                    score_only(args)
+                load.assert_not_called()
+                budget.side_effect = [111, 111, 111, 111, MemoryPressure("end")]
+                with self.assertRaisesRegex(MemoryPressure, "end"):
+                    score_only(args)
+                self.assertFalse(output.exists())
+                model.close.assert_called_once()
+                budget.side_effect = None
+                score_only(args)
+                report = json.loads(output.read_text())
+                self.assertEqual(report["scope"], "development-validation")
+                self.assertEqual(report["peak_mib"], 111)
+                self.assertEqual(report["hardware"], {"os": "test"})
+                self.assertEqual(report["base_revision"], "r")
+                self.assertFalse(measure.call_args.kwargs["exploratory"])
+                self.assertEqual(model.close.call_count, 2)
 
     def test_mid_batch_boundary_and_validation_stop_resume_exactly(self):
         import torch
@@ -259,7 +314,7 @@ class Adaptation(unittest.TestCase):
                 return dict(self.named_parameters())
 
             def forward(self, texts):
-                return self.head(self.dropout(self.encoder(torch.ones(len(texts), 1, 1))))
+                return self.head(self.dropout(self.encoder(torch.ones(len(texts), 2, 1))))
 
         args = Namespace(on_pressure=None, resume_from=None, resume_sha256=None)
         plan = {
@@ -269,12 +324,23 @@ class Adaptation(unittest.TestCase):
             "ordinary_weight": 0.45,
             "max_grad_norm": 1.0,
         }
-        batches = [[example("en", i)] for i in range(10)]
-        weights = {b[0]["id"]: 1.0 for b in batches}
+        batches = [[example("en", i), dict(example("es", i), labels=[1, 0])] for i in range(10)]
+        weights = {
+            row["id"]: w for batch in batches for row, w in zip(batch, (0.7, 1.3), strict=True)
+        }
 
         def run(check, plan=plan, finalize=None):
             torch.manual_seed(42)
             model = Tagger()
+
+            def evaluate():
+                from research.adaptation import score
+
+                val = [dict(example("en", 0), text="hi all", labels=[0, 0])]
+                with patch("evaluation.attribution.compare", return_value={}):
+                    metrics = score(model, val, check)
+                return {"eval": not model.training, **metrics}
+
             result = continuation(
                 model,
                 batches,
@@ -282,7 +348,7 @@ class Adaptation(unittest.TestCase):
                 plan,
                 check,
                 args,
-                lambda: {"eval": not model.training},
+                evaluate,
                 finalize,
             )
             self.assertTrue(result["eval"])
@@ -319,6 +385,28 @@ class Adaptation(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 for key in state:
                     self.assertTrue(torch.equal(state[key], resumed[key]))
+
+        # Two stops inside actual inference-mode validation. Neither replay
+        # gets to repeat the last optimizer step or advance the RNG.
+        with tempfile.TemporaryDirectory() as folder:
+            args.resume_from = args.resume_sha256 = None
+
+            def validation_stop():
+                if torch.is_inference_mode_enabled():
+                    raise MemoryPressure("validation")
+                return 0
+
+            for i in range(2):
+                args.on_pressure = Path(folder) / f"stopped-{i}"
+                with self.assertRaisesRegex(MemoryPressure, "validation"):
+                    run(validation_stop)
+                args.resume_from = args.on_pressure
+                args.resume_sha256 = checksum(args.resume_from)
+            args.on_pressure = None
+            actual, resumed = run(ok)
+            self.assertEqual(actual, expected)
+            for key in state:
+                self.assertTrue(torch.equal(state[key], resumed[key]))
 
         # A pressure change while staging a completed run is recoverable too.
         with tempfile.TemporaryDirectory() as folder:

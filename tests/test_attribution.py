@@ -9,6 +9,13 @@ from evaluation.objects import Replay, boundaries
 
 
 class AttributionTests(unittest.TestCase):
+    def test_validation_filter_excludes_training_and_post_selection_probes(self):
+        with patch.object(study.objects, "cases", side_effect=AssertionError("post-selection")):
+            result = study.compare(validation_only=True)
+        self.assertEqual(result["all"]["rules"]["cases"], 24)
+        self.assertEqual(result["all"], result["dialogues_validation"])
+        self.assertNotIn("dialogues_train", result)
+
     def test_dialogue_controls_and_distinctive_unseen_objects(self):
         totals = study.compare()
         stats = totals["all"]
