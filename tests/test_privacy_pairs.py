@@ -35,6 +35,45 @@ class PrivacyExamples(unittest.TestCase):
                     self.assertIn("[JOB_1]", expected)
                     self.assertNotIn("Sweden", expected)
 
+    def test_checked_edition_binds_every_approval_and_both_splits(self):
+        from research.review import decisions
+
+        approved = decisions(data.LEDGER)
+        self.assertEqual(
+            Counter(d["reviewer"] for d in approved.values()), {"frontier": 3100, "codex": 20}
+        )
+        self.assertEqual(
+            data.lineage()["files"][data.LEDGER.name],
+            "9f681caa3ce68ee9e2ac261e363927978208b17b728886920070c8532e759851",
+        )
+        records = data.reviewed()
+        self.assertEqual(
+            {s: data.digest(rows) for s, rows in records.items()},
+            {
+                "train": "dc71926ebf8d6e9525df63b9c396fe5fca05c81dc8af99439689b5b1948b14aa",
+                "validation": "39cec48d763e7f59b09f17d787a7ea37edb26490282f247627aacfb77d199899",
+            },
+        )
+
+    def test_missing_numeric_decision_never_falls_back_to_copying_digits(self):
+        from anonymini.pipeline import draft
+        from anonymini.schema import parse
+
+        class Miss:
+            def detect(self, text):
+                return []
+
+        for lang, text in (
+            ("en", "I received 37 boxes."),
+            ("sv", "Jag fick 37 lådor."),
+            ("es", "Recibí 37 cajas."),
+        ):
+            view = parse(
+                {"view": "private", "language": lang, "turns": [{"speaker": "A", "text": text}]}
+            )
+            with self.subTest(language=lang), self.assertRaisesRegex(Reject, "residual"):
+                draft(view, Miss())
+
     def test_repeated_item_gets_the_original_placeholder(self):
         for lang in LANGUAGES:
             for primary in (True, False):
