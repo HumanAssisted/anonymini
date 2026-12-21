@@ -294,6 +294,62 @@ pub(super) fn causal_softmax(scores: &mut Matrix, scale: f32) {
 mod tests {
     use super::*;
     #[test]
+    fn four_heads_reset_positions_and_isolate_paragraphs() {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let matrix = |rows, cols, seed| {
+            Matrix::from_shape_fn((rows, cols), |(r, c)| {
+                (((r * 13 + c * 7 + r * c + seed) % 43) as f32 - 21.) / 512.
+            })
+        };
+        let linear = |out, seed, update: bool| Linear {
+            weight: matrix(out, WIDTH, seed),
+            lora: update.then(|| (matrix(RANK, WIDTH, seed + 1), matrix(out, RANK, seed + 2))),
+        };
+        let norm = |size| Norm::direct(Array1::ones(size));
+        let layer = Block {
+            input: norm(WIDTH),
+            query: linear(HEADS * HEAD, 1usize, true),
+            key: linear(HEAD, 5, false),
+            value: linear(HEAD, 9, true),
+            q_norm: norm(HEAD),
+            k_norm: norm(HEAD),
+            output: matrix(WIDTH, HEADS * HEAD, 12),
+            post_attention: norm(WIDTH),
+            pre_mlp: norm(WIDTH),
+            gate: matrix(HIDDEN, WIDTH, 15),
+            up: matrix(HIDDEN, WIDTH, 19),
+            down: matrix(WIDTH, HIDDEN, 21),
+            post_mlp: norm(WIDTH),
+        };
+        let input = matrix(7, WIDTH, 26);
+        let sections = [0..3, 3..7];
+        for theta in [10_000., 1_000_000.] {
+            let rotary = Rotary::new(theta);
+            let run = |mut state: Matrix, ranges: &[Range<usize>]| {
+                let mut scratch = Workspace::new(state.nrows());
+                layer.forward(&mut state, &rotary, ranges, &mut scratch);
+                state
+            };
+            let packed = run(input.clone(), &sections);
+            for part in sections.clone() {
+                let slice = Slice::from(part.clone());
+                let range = 0..part.len();
+                let one = run(
+                    input.slice_axis(Axis(0), slice).to_owned(),
+                    std::slice::from_ref(&range),
+                );
+                let rows = packed.slice_axis(Axis(0), slice);
+                assert!((&rows - &one).iter().all(|x| x.abs() < 0.0005));
+            }
+            // A single sequence must produce different results after the
+            // boundary, otherwise the isolation check could pass vacuously.
+            let combined = 0..input.nrows();
+            let joined = run(input.clone(), std::slice::from_ref(&combined));
+            assert!((&packed - &joined).iter().any(|x| x.abs() > 0.001));
+        }
+    }
+
+    #[test]
     fn attention_cannot_read_the_future() {
         let mut scores = ndarray::array![[1., 100., 200.], [7., 7., 100.], [0., 0., 0.]];
         causal_softmax(&mut scores, 1.0 / 16.0);

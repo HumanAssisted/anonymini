@@ -401,8 +401,6 @@ mod tests {
     #[test]
     fn tiled_projection_has_a_partial_last_tile_and_rank_update() {
         let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        let _guard = super::super::reserve_blas().unwrap();
         let bytes = (1..=15)
             .flat_map(|v| ((v as f32).to_bits() >> 16).to_le_bytes()[..2].to_vec())
             .collect();
@@ -482,8 +480,6 @@ mod tests {
     #[test]
     fn shared_keys_and_per_layer_inputs_preserve_paragraph_isolation() -> Checked<()> {
         let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        let _guard = super::super::reserve_blas()?;
         let mut model = Model {
             lookup: storage::fixture(D),
             input: projection(D, LAYERS * PLE),

@@ -181,7 +181,7 @@ impl<'a> Weights<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -201,7 +201,10 @@ mod tests {
     // Build the 24 inference tensors without a base model or external files.
     // The first data value is a LoRA weight, so replacing it with NaN
     // exercises the per-architecture checks before any base can be opened.
-    fn fixture(graph: crate::Architecture) -> Vec<u8> {
+    fn fixture(
+        graph: crate::Architecture,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>, &mut usize),
+    ) -> Vec<u8> {
         use crate::Architecture::*;
         let (width, first) = match graph {
             Gemma3Small => (640, 15),
@@ -250,12 +253,31 @@ mod tests {
         add("project.1.weight".into(), &[160, width * 2 + 5]);
         add("project.1.bias".into(), &[160]);
         assert_eq!(header.len(), 24);
+        edit(&mut header, &mut size);
         let mut data = serde_json::to_vec(&header).unwrap();
         data.resize(data.len().next_multiple_of(8), b' ');
         let mut bytes = (data.len() as u64).to_le_bytes().to_vec();
         bytes.extend(data);
         bytes.resize(bytes.len() + size, 0);
+        // Keep metadata mutations structurally valid. A layout or dtype
+        // error must reach the graph checks, not just the file parser.
+        SafeTensors::deserialize(&bytes).unwrap();
         bytes
+    }
+
+    pub(in crate::model) fn zero_classifier(width: usize) -> Checked<crate::model::Classifier> {
+        let bytes = fixture(crate::Architecture::MultilingualBert, |header, size| {
+            let weight = header.get_mut("project.1.weight").unwrap();
+            weight["shape"][1] = (2 * width + 5).into();
+            let end =
+                weight["data_offsets"][0].as_u64().unwrap() as usize + 4 * 160 * (2 * width + 5);
+            weight["data_offsets"][1] = end.into();
+            *size = end + 4 * 160;
+            header.get_mut("project.1.bias").unwrap()["data_offsets"] =
+                serde_json::json!([end, *size]);
+        });
+        let weights = Weights::new(&bytes, Dtype::F32, 24)?;
+        crate::model::Classifier::load(&weights, width)
     }
 
     #[test]
@@ -268,7 +290,7 @@ mod tests {
             super::super::Tagger::for_architecture(graph, &dir.join("missing"), &dir, pin).err()
         };
         for graph in graphs {
-            let mut data = fixture(graph);
+            let mut data = fixture(graph, |_, _| {});
             let pin = crate::hex(&Sha256::digest(&data));
             std::fs::write(&path, &data).unwrap();
             assert_eq!(check(graph, &pin), Some("base_checkpoint"));
@@ -283,6 +305,91 @@ mod tests {
             assert_eq!(check(graph, &pin), Some("incompatible_adapter"));
         }
         std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn public_loader_checks_pinned_graph_and_base_files() {
+        use crate::Architecture::*;
+        use crate::{Anonymizer, LoadError};
+        let dir = tmp_dir();
+        let path = dir.join("adapter.safetensors");
+        let tokenizer = dir.join("tokenizer.json");
+        let weights = dir.join("model.safetensors");
+        std::fs::write(&tokenizer, b"{").unwrap();
+        std::fs::write(&weights, b"truncated").unwrap();
+
+        for graph in [Gemma3Small, Gemma4E2b, MultilingualBert] {
+            let load = |data: &[u8]| {
+                // A reviewed pin alone cannot establish graph compatibility.
+                let pin = crate::hex(&Sha256::digest(data));
+                std::fs::write(&path, data).unwrap();
+                Anonymizer::load_for(graph, &dir, &dir, &pin)
+                    .err()
+                    .map(|LoadError(reason)| reason)
+            };
+            let reject = |data: &[u8]| {
+                assert_eq!(load(data), Some("incompatible_adapter"));
+            };
+            let mut valid = fixture(graph, |_, _| {});
+            assert_eq!(load(&valid), Some("base_checkpoint"));
+            reject(&valid[..valid.len() - 1]);
+            reject(b"corrupt");
+            let last = valid.len() - 4;
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                valid[last..].copy_from_slice(&value.to_le_bytes());
+                reject(&valid);
+            }
+            reject(&fixture(graph, |header, size| {
+                header.insert(
+                    "unexpected".into(),
+                    serde_json::json!({
+                        "dtype":"F32","shape":[1],"data_offsets":[*size,*size+4]
+                    }),
+                );
+                *size += 4;
+            }));
+            reject(&fixture(graph, |header, size| {
+                let bias = header.get_mut("project.1.bias").unwrap();
+                *size -= 160 * 2;
+                bias["dtype"] = "BF16".into();
+                bias["data_offsets"][1] = (*size).into();
+            }));
+            // Exercise the final adapted layer, including E2B's global block.
+            let key = match graph {
+                Gemma3Small => "layers.17.self_attn.v_proj",
+                Gemma4E2b => "layers.34.self_attn.o_proj",
+                MultilingualBert => "encoder.layer.11.attention.self.value",
+            };
+            let key = format!("encoder.base_model.model.{key}.lora_A.default.weight");
+            for name in [&key[..], "head.1.weight"] {
+                reject(&fixture(graph, |header, _| {
+                    let weight = header.remove(name).unwrap();
+                    header.insert("incorrect.weight".into(), weight);
+                }));
+                reject(&fixture(graph, |header, _| {
+                    let shape = header.get_mut(name).unwrap()["shape"]
+                        .as_array_mut()
+                        .unwrap();
+                    shape.reverse();
+                }));
+                reject(&fixture(graph, |header, _| {
+                    header.get_mut(name).unwrap()["dtype"] = "I32".into();
+                }));
+            }
+            if graph == Gemma4E2b {
+                let oversized = vec![0; 4 * 1024 * 1024 + 1];
+                reject(&oversized);
+                let pin = crate::hex(&Sha256::digest(&oversized));
+                assert_eq!(
+                    bounded_adapter(&dir, &pin, 4 * 1024 * 1024).err(),
+                    Some("incompatible_adapter")
+                );
+            }
+        }
+        for file in [path, tokenizer, weights] {
+            std::fs::remove_file(file).unwrap();
+        }
         std::fs::remove_dir(dir).unwrap();
     }
 

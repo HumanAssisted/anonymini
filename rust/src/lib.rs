@@ -8,8 +8,10 @@
 //! Check the resolved features and linked libraries in the final host.
 //! On Linux enable openblas here for a shared OpenBLAS dependency. Other
 //! callers of BLAS must use a concurrency-safe build. With this feature a
-//! complete view owns one slot across all batches, even across independent
-//! workers in this copy of the crate. A competing request returns "busy".
+//! view holds one shared inference slot across all batches, even across
+//! independent workers in this copy of the crate. Single-shot loads share
+//! a separate slot so disk I/O does not block a warm worker. A competing
+//! request returns "busy".
 //! Host logging, panic hooks, swap and crash dumps must also protect source text.
 #[cfg(all(target_os = "macos", feature = "accelerate"))]
 extern crate anonymini_accelerate;
@@ -96,13 +98,9 @@ fn outcome(result: Checked<Vec<DraftTurn>>) -> Outcome {
     }
 }
 
-fn draft(
-    p: &policy::Policy,
-    view: &View,
-    model: &model::Tagger,
-    execution: &model::Execution,
-) -> Checked<Vec<DraftTurn>> {
-    let mut groups = merge::detect(p, view, model.detector(view, execution))?;
+fn draft(p: &policy::Policy, view: &View, model: &model::Tagger) -> Checked<Vec<DraftTurn>> {
+    let mut groups =
+        model::with_blas(|execution| merge::detect(p, view, model.detector(view, execution)))?;
     render::render(p, view, &mut groups)
 }
 
@@ -124,6 +122,7 @@ pub enum SlotStatus {
 struct Gate(AtomicU8);
 struct Reservation<'a> {
     slot: &'a Gate,
+    complete: bool,
 }
 
 impl Gate {
@@ -143,26 +142,35 @@ impl Gate {
         }
     }
 
-    fn reserve(&self) -> Checked<Reservation<'_>> {
+    // Disarm on both normal returns and policy refusals. Thread panic state
+    // alone cannot distinguish a clean call in Drop from a nested unwind.
+    fn run<T>(&self, operation: impl FnOnce() -> Checked<T>) -> Checked<T> {
         match self.0.compare_exchange(
             Self::READY,
             Self::BUSY,
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => Ok(Reservation { slot: self }),
-            Err(Self::BUSY) => Err("busy"),
-            Err(_) => Err("unavailable"),
+            Ok(_) => (),
+            Err(Self::BUSY) => return Err("busy"),
+            Err(_) => return Err("unavailable"),
         }
+        let mut guard = Reservation {
+            slot: self,
+            complete: false,
+        };
+        let result = operation();
+        guard.complete = true;
+        result
     }
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        let next = if std::thread::panicking() {
-            Gate::FAILED
-        } else {
+        let next = if self.complete {
             Gate::READY
+        } else {
+            Gate::FAILED
         };
         self.slot.0.store(next, Ordering::Release);
     }
@@ -249,15 +257,13 @@ impl Anonymizer {
         if let Err(reason) = view.validate() {
             return Outcome::Abstain { reason };
         }
-        outcome((|| {
-            let _request = self.slot.reserve()?;
+        outcome(self.slot.run(|| {
             if self.model.failed() {
                 return Err("base_checkpoint");
             }
-            let execution = model::reserve_blas()?;
             rules::screen_view(self.policy, view)?;
-            draft(self.policy, view, &self.model, &execution)
-        })())
+            draft(self.policy, view, &self.model)
+        }))
     }
 
     /// For untrusted transport bytes. Rejects duplicate fields, unexpected
@@ -323,20 +329,21 @@ impl Anonymizer {
             view.validate()?;
             let p = policy::policy()?;
             rules::screen_view(p, view)?;
-            let execution = model::reserve_blas()?;
-            let model = model::Tagger::for_architecture(
-                architecture,
-                base.as_ref(),
-                adapter.as_ref(),
-                pin,
-            )?;
-            draft(p, view, &model, &execution)
+            model::single_shot(|| {
+                let model = model::Tagger::for_architecture(
+                    architecture,
+                    base.as_ref(),
+                    adapter.as_ref(),
+                    pin,
+                )?;
+                draft(p, view, &model)
+            })
         })())
     }
 }
 
-// Avoid racing the OpenBLAS contention test or loading several real
-// checkpoints when a test harness schedules ignored tests concurrently.
+// Serialize direct BLAS kernel tests, the contention test and real model
+// checks. Direct kernel tests bypass the public entry points and their gate.
 #[cfg(test)]
 static MODEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -359,9 +366,12 @@ mod tests {
             });
             barrier.wait();
             for _ in 0..20_000 {
-                let _claim = gate.reserve().unwrap();
-                assert_eq!(gate.status(), Busy);
-                assert!(matches!(gate.reserve(), Err("busy")));
+                gate.run(|| {
+                    assert_eq!(gate.status(), Busy);
+                    assert_eq!(gate.run(|| Ok(())), Err("busy"));
+                    Ok(())
+                })
+                .unwrap();
             }
         });
         assert_eq!(gate.status(), Ready);
@@ -369,12 +379,40 @@ mod tests {
         assert_eq!(availability(Ready, Busy, false), Busy);
         assert_eq!(availability(Busy, Unavailable, false), Unavailable);
         let crash = std::panic::catch_unwind(|| {
-            let _claim = gate.reserve().unwrap();
-            panic!("synthetic failure");
+            let _ = gate.run::<()>(|| panic!("synthetic failure"));
         });
         assert!(crash.is_err());
         assert_eq!(gate.status(), Unavailable);
-        assert!(matches!(gate.reserve(), Err("unavailable")));
+        assert_eq!(gate.run(|| Ok(())), Err("unavailable"));
+    }
+
+    #[test]
+    fn unrelated_unwind_does_not_disable_a_healthy_worker() {
+        use std::sync::atomic::AtomicBool;
+        let healthy = Gate::new();
+        let failed = Gate::new();
+        let returned = AtomicBool::new(false);
+        struct Caller<'a>(&'a Gate, &'a Gate, &'a AtomicBool);
+        impl Drop for Caller<'_> {
+            fn drop(&mut self) {
+                let clean = self.0.run(|| Ok(()));
+                let refused = self.0.run::<()>(|| Err("instruction"));
+                let nested =
+                    std::panic::catch_unwind(|| self.1.run::<()>(|| panic!("nested failure")));
+                self.2.store(
+                    clean.is_ok() && refused == Err("instruction") && nested.is_err(),
+                    Ordering::Release,
+                );
+            }
+        }
+        let outer = std::panic::catch_unwind(|| {
+            let _caller = Caller(&healthy, &failed, &returned);
+            panic!("unrelated failure");
+        });
+        assert!(outer.is_err());
+        assert!(returned.load(Ordering::Acquire));
+        assert_eq!(healthy.status(), SlotStatus::Ready);
+        assert_eq!(failed.status(), SlotStatus::Unavailable);
     }
 
     fn shareable<T: Send + Sync>() {}
@@ -466,28 +504,48 @@ mod tests {
             runner.review(&view),
             Outcome::Abstain { reason: "size" }
         ));
-        {
-            let _held = runner.slot.reserve().unwrap();
-            assert_eq!(runner.status(), SlotStatus::Busy);
-            for lost in ["\u{fffc}", "\u{fffd}"] {
-                view.turns[1].text = lost.into();
+        runner
+            .slot
+            .run(|| {
+                assert_eq!(runner.status(), SlotStatus::Busy);
+                for lost in ["\u{fffc}", "\u{fffd}"] {
+                    view.turns[1].text = lost.into();
+                    assert!(matches!(
+                        runner.review(&view),
+                        Outcome::Abstain {
+                            reason: "unsafe_unicode"
+                        }
+                    ));
+                }
+                view.turns[0].speaker = "unknown".into();
                 assert!(matches!(
                     runner.review(&view),
-                    Outcome::Abstain {
-                        reason: "unsafe_unicode"
-                    }
+                    Outcome::Abstain { reason: "schema" }
                 ));
-            }
-            view.turns[0].speaker = "unknown".into();
+                std::thread::scope(|scope| {
+                    let result = scope.spawn(|| runner.review_json(raw)).join().unwrap();
+                    assert!(matches!(result, Outcome::Abstain { reason: "busy" }));
+                });
+                Ok(())
+            })
+            .unwrap();
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        model::with_blas(|_| {
+            assert_eq!(runner.status(), SlotStatus::Busy);
             assert!(matches!(
-                runner.review(&view),
-                Outcome::Abstain { reason: "schema" }
+                runner.review_json(blocked),
+                Outcome::Abstain {
+                    reason: "instruction"
+                }
             ));
-            std::thread::scope(|scope| {
-                let result = scope.spawn(|| runner.review_json(raw)).join().unwrap();
-                assert!(matches!(result, Outcome::Abstain { reason: "busy" }));
-            });
-        }
+            assert!(matches!(
+                runner.review_json(raw),
+                Outcome::Abstain { reason: "busy" }
+            ));
+            assert_eq!(runner.slot.status(), SlotStatus::Ready);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(runner.status(), SlotStatus::Ready);
         assert!(matches!(runner.review_json(raw), Outcome::Review { .. }));
         assert!(matches!(
@@ -496,8 +554,7 @@ mod tests {
         ));
         std::thread::scope(|scope| {
             let failure = scope.spawn(|| {
-                let _slot = runner.slot.reserve().unwrap();
-                panic!("synthetic worker failure");
+                let _ = runner.slot.run::<()>(|| panic!("synthetic worker failure"));
             });
             assert!(failure.join().is_err());
         });

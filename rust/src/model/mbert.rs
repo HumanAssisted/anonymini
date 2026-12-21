@@ -363,8 +363,6 @@ mod tests {
     #[test]
     fn bidirectional_attention_is_limited_to_one_paragraph_and_head() -> Checked<()> {
         let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        let _guard = super::super::reserve_blas()?;
         let mut q = Matrix::zeros((4, WIDTH));
         let k = q.clone();
         let mut v = q.clone();
@@ -421,22 +419,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn encoder_resets_positions_and_applies_only_late_updates() -> Checked<()> {
-        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        let _guard = super::super::reserve_blas()?;
-        assert_eq!((LAYERS, TAP, ADAPTED), (12, 7, 9));
-        let mut model = Model {
+    fn tiny_encoder() -> Model {
+        Model {
             words: matrix(110, TEST_WIDTH, 3)
                 .iter()
                 .flat_map(|x| x.to_le_bytes())
                 .collect(),
-            positions: matrix(8, TEST_WIDTH, 0),
+            positions: matrix(MAX_TOKENS, TEST_WIDTH, 0),
             token_type: Array1::zeros(TEST_WIDTH),
             norm: norm(),
             blocks: (0..LAYERS).map(block).collect(),
-        };
+        }
+    }
+
+    #[test]
+    fn encoder_resets_positions_and_applies_only_late_updates() -> Checked<()> {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!((LAYERS, TAP, ADAPTED), (12, 7, 9));
+        let mut model = tiny_encoder();
         let ids = [101, 3, 102, 101, 5, 8, 102];
         let sections = [0..3, 3..7];
         let (mid, last) = model.forward(&ids, &sections)?;
@@ -459,6 +459,76 @@ mod tests {
         let (_, early) = model.forward(&ids, &sections)?;
         assert_eq!(early, mid);
         assert_eq!(model.forward(&ids, &[0..2, 2..7]), Err("alignment"));
+        Ok(())
+    }
+
+    #[test]
+    fn offline_worker_releases_local_slot_and_holds_blas_across_batches() -> Checked<()> {
+        use crate::model::{Encoder, Tagger, with_blas};
+        use crate::{Anonymizer, Gate, Outcome, SlotStatus};
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let tokenizer = Tokenizer::from_bytes(serde_json::to_vec(&serde_json::json!({
+            "version":"1.0",
+            "pre_tokenizer":{"type":"WhitespaceSplit"},
+            "post_processor":{"type":"BertProcessing","sep":["[SEP]",102],"cls":["[CLS]",101]},
+            "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
+                    "max_input_chars_per_word":100,"vocab":{"[UNK]":100,"[CLS]":101,"[SEP]":102}}
+        })).unwrap()).unwrap();
+        let worker = Anonymizer {
+            policy: crate::policy::policy()?,
+            slot: Gate::new(),
+            model: Tagger {
+                tokenizer,
+                classifier: weights::tests::zero_classifier(TEST_WIDTH)?,
+                encoder: Encoder::Mbert(Box::new(tiny_encoder())),
+            },
+        };
+        let mut view = crate::schema::parse(include_bytes!("../../../examples/city.json"))?;
+        view.turns.truncate(2);
+        for turn in &mut view.turns {
+            turn.text = "we can meet ".repeat(43).trim().to_string();
+            assert!(worker.model.encode(&turn.text)?.ids.len() > MAX_TOKENS / 2);
+        }
+        let raw = include_bytes!("../../../examples/decline.json");
+        assert_eq!(worker.status(), SlotStatus::Ready);
+        with_blas(|exec| {
+            let mut detect = worker.model.detector(&view, exec);
+            for turn in &view.turns {
+                assert!(detect(&turn.text)?.is_empty());
+                #[cfg(all(target_os = "linux", feature = "openblas"))]
+                {
+                    assert_eq!(worker.status(), SlotStatus::Busy);
+                    assert!(matches!(
+                        worker.review_json(raw),
+                        Outcome::Abstain {
+                            reason: "instruction"
+                        }
+                    ));
+                    assert!(matches!(
+                        worker.review(&view),
+                        Outcome::Abstain { reason: "busy" }
+                    ));
+                    assert_eq!(worker.slot.status(), SlotStatus::Ready);
+                }
+            }
+            Ok(())
+        })?;
+        assert_eq!(worker.status(), SlotStatus::Ready);
+        assert!(matches!(
+            worker.review_json(raw),
+            Outcome::Abstain {
+                reason: "instruction"
+            }
+        ));
+        assert!(
+            matches!(worker.review(&view),Outcome::Review{turns} if turns.len()==2 && turns[0].text==view.turns[0].text)
+        );
+        view.turns[1].text = "we can meet ".repeat(90);
+        assert!(matches!(
+            worker.review(&view),
+            Outcome::Abstain { reason: "size" }
+        ));
+        assert_eq!(worker.status(), SlotStatus::Ready);
         Ok(())
     }
 

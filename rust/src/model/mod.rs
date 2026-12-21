@@ -167,20 +167,37 @@ fn decode(text: &str, words: &[Word], logits: &Array2<f32>) -> Checked<Vec<Span>
 #[cfg(all(target_os = "linux", feature = "openblas"))]
 static BLAS: super::Gate = super::Gate::new();
 
-/// Borrow this token for every batch of the same view. On backends
-/// without a process-wide slot this is a zero-sized capability.
-pub(super) struct Execution {
+/// Borrow this token for every batch of the same view. The closure cannot
+/// return a borrowed token or release the shared slot between batches.
+pub(super) struct Execution(());
+
+pub(super) fn with_blas<T>(run: impl FnOnce(&Execution) -> Checked<T>) -> Checked<T> {
     #[cfg(all(target_os = "linux", feature = "openblas"))]
-    _reservation: super::Reservation<'static>,
-    _private: (),
+    {
+        BLAS.run(|| run(&Execution(())))
+    }
+    #[cfg(not(all(target_os = "linux", feature = "openblas")))]
+    {
+        run(&Execution(()))
+    }
 }
 
-pub(super) fn reserve_blas() -> Checked<Execution> {
-    Ok(Execution {
-        #[cfg(all(target_os = "linux", feature = "openblas"))]
-        _reservation: BLAS.reserve()?,
-        _private: (),
-    })
+pub(super) fn single_shot<T>(run: impl FnOnce() -> Checked<T>) -> Checked<T> {
+    #[cfg(all(target_os = "linux", feature = "openblas"))]
+    {
+        // Skip a costly load if inference is already unavailable. Recheck
+        // via with_blas after loading. Bound cold requests independently.
+        static COLD: super::Gate = super::Gate::new();
+        match backend_status() {
+            crate::SlotStatus::Ready => COLD.run(run),
+            crate::SlotStatus::Busy => Err("busy"),
+            crate::SlotStatus::Unavailable => Err("unavailable"),
+        }
+    }
+    #[cfg(not(all(target_os = "linux", feature = "openblas")))]
+    {
+        run()
+    }
 }
 
 pub(super) fn backend_status() -> crate::SlotStatus {
@@ -201,6 +218,15 @@ impl Small {
         paragraphs: &[std::ops::Range<usize>],
     ) -> Checked<(Array2<f32>, Array2<f32>)> {
         let total = ids.len();
+        if total > MAX_TOKENS
+            || !valid_partition(total, paragraphs)
+            || paragraphs.iter().any(|part| ids[part.start] != 2)
+            || ids
+                .iter()
+                .any(|&id| id as usize >= self.embedding.len() / (WIDTH * 2))
+        {
+            return Err("alignment");
+        }
         let mut state = Array2::<f32>::zeros((total, WIDTH));
         let scale = (WIDTH as f32).sqrt();
         for (mut row, &id) in state.outer_iter_mut().zip(ids) {
@@ -457,23 +483,48 @@ mod tests {
         let _run = crate::MODEL_TEST
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        let guard = super::reserve_blas().unwrap();
-        for _ in 0..3 {
-            assert_eq!(backend_status(), crate::SlotStatus::Busy);
-            assert!(matches!(super::reserve_blas(), Err("busy")));
-        }
-        // Single-shot review should skip even an attempted model load.
-        assert!(matches!(
-            crate::Anonymizer::review_once(
-                "missing",
-                "missing",
-                include_bytes!("../../../examples/city.json")
-            ),
-            crate::Outcome::Abstain { reason: "busy" }
-        ));
-        drop(guard);
+        let review = |raw: &[u8]| crate::Anonymizer::review_once("missing", "missing", raw);
+        let valid = include_bytes!("../../../examples/city.json");
+        let rejected = include_bytes!("../../../examples/decline.json");
+        let infer = || {
+            with_blas(|_| {
+                for _ in 0..3 {
+                    assert_eq!(backend_status(), crate::SlotStatus::Busy);
+                    assert_eq!(with_blas(|_| Ok(())), Err("busy"));
+                }
+                assert!(matches!(
+                    review(valid),
+                    crate::Outcome::Abstain { reason: "busy" }
+                ));
+                assert!(matches!(
+                    review(rejected),
+                    crate::Outcome::Abstain {
+                        reason: "instruction"
+                    }
+                ));
+                Ok(())
+            })
+        };
+        infer().unwrap();
         assert_eq!(backend_status(), crate::SlotStatus::Ready);
-        assert!(super::reserve_blas().is_ok());
+        single_shot(|| {
+            // A competing single-shot load is bounded. A warm worker can
+            // still reserve the backend while this load is in progress.
+            assert_eq!(backend_status(), crate::SlotStatus::Ready);
+            assert!(matches!(
+                review(valid),
+                crate::Outcome::Abstain { reason: "busy" }
+            ));
+            std::thread::scope(|scope| scope.spawn(infer).join().unwrap())
+        })
+        .unwrap();
+        assert!(matches!(
+            review(valid),
+            crate::Outcome::Abstain {
+                reason: "incompatible_adapter"
+            }
+        ));
+        assert_eq!(backend_status(), crate::SlotStatus::Ready);
     }
 
     #[test]
@@ -615,7 +666,6 @@ mod tests {
             }
         }
         let model = Tagger::for_architecture(graph, base, path, pin).unwrap();
-        let execution = reserve_blas().unwrap();
         let examples: Vec<Example> =
             serde_json::from_slice(&std::fs::read(read("ANONYMINI_TEST_LOGITS")).unwrap()).unwrap();
         assert!(examples.len() >= minimum);
@@ -644,7 +694,7 @@ mod tests {
             while !remaining.is_empty() {
                 let batch = Tagger::pack(&mut inputs, limit).unwrap();
                 calls += 1;
-                let outputs = model.forward(&batch, &execution).unwrap();
+                let outputs = with_blas(|execution| model.forward(&batch, execution)).unwrap();
                 assert_eq!(batch.len(), outputs.len());
                 let (cases, next) = remaining.split_at(batch.len());
                 remaining = next;
