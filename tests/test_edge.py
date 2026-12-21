@@ -21,7 +21,7 @@ class EdgeTests(unittest.TestCase):
         self.assertEqual(len({r["id"] for r in rows}), 192)
         self.assertEqual(len({r["family"] for r in rows}), 96)
         self.assertEqual(
-            digest(rows), "6655487ee717406c9da0f2a32f7283bff13c3812f785368f23c286816ad11429"
+            digest(rows), "f802a23d2765b2d4a558c9140afee56c63162722ac58c62927f1bb2fd5e7309c"
         )
         groups = Counter()
         for positive, ordinary in zip(rows[::2], rows[1::2], strict=True):
@@ -41,6 +41,7 @@ class EdgeTests(unittest.TestCase):
         for change in (
             {"plain": "{}"},
             {"described": "without marks"},
+            {"described": "I want my {chair with gilded feet}."},
             {"described": "{ a}"},
             {"described": "{a}{b}"},
             {"category": "WRONG"},

@@ -1,6 +1,7 @@
 """Handwritten object contrasts for separate, optional adaptation experiments."""
 
 import argparse
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from anonymini.schema import LANGUAGES, Reject, clean, strict_json
 from .corpus import digest, serialized
 from .review import decisions, ticket, validate_policy
 
-EDITION = "fiction-edge-v1"
+EDITION = "fiction-edge-v2"
 DATA = Path(__file__).with_name("edge-contrasts.jsonl")
 LEDGER = Path(__file__).with_name("edge-review.jsonl")
 
@@ -34,7 +35,21 @@ def pair(record):
         raise Reject("edge_markup")
     prefix, suffix = marked[:start], marked[end + 2 :]
     description = marked[start + 1 : end + 1]
-    target = prefix + "[" + category + "_1]" + suffix
+    # Mark the same complete noun phrase used in the original training
+    # examples. Possessive words survive in the replacement.
+    owner = (
+        r"my|your|his|her|our|their"
+        if lang == "en"
+        else (
+            "min|mitt|din|ditt|vår|vårt|hans|hennes|deras"
+            if lang == "sv"
+            else "mi|tu|su|nuestr[oa]"
+        )
+    )
+    lead = re.match(rf"^(?:{owner}) +", description, re.I)
+    if not lead and re.search(rf"\b(?:{owner}) +$", prefix, re.I):
+        raise Reject("edge_owner")
+    target = prefix + (lead[0] if lead else "") + "[" + category + "_1]" + suffix
     family = digest([EDITION, record])[:16]
     for text, spans, expected in (
         (prefix + description + suffix, [{"start": start, "end": end, "kind": "DETAIL"}], target),
