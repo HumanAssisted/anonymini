@@ -1,4 +1,4 @@
-"""Only pinned, complete E2B experiments can enter local Apache 2.0 drafts."""
+"""Only pinned, complete E2B and mBERT experiments can enter local Apache 2.0 drafts."""
 
 import copy
 import importlib.util
@@ -97,6 +97,25 @@ class CardTests(unittest.TestCase):
         with patch("subprocess.check_output", side_effect=[VERSION.encode() + b"\n", b""]):
             self.assertEqual(release.revision(), VERSION)
 
+    def test_encoder_card_identifies_the_pinned_runner_and_license(self):
+        sample = report()
+        text = release.describe(sample, VERSION, 182, size="mbert")
+        self.assertIn("google-bert/bert-base-multilingual-cased", text)
+        self.assertIn("license: apache-2.0", text)
+        self.assertIn("--size mbert", text)
+        self.assertIn("mBERT with rules, Spanish", text)
+        self.assertIn("tree/" + VERSION, text)
+        self.assertIn("anonymini-mbert-cased-bio-v1", text)
+        self.assertNotIn("Gemma", text)
+        self.assertNotIn("{{", text)
+        with self.assertRaisesRegex(Reject, "arguments"):
+            release.stage(Path("unused"), Path("adapter"), PIN, size="unknown")
+        with (
+            self.assertRaisesRegex(Reject, "arguments"),
+            patch("sys.argv", ["release", "--size", "e2b", "--size", "mbert"]),
+        ):
+            release.main()
+
     def test_uses_scores_not_private_metadata(self):
         from research.pack import card
 
@@ -163,6 +182,57 @@ class DraftTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 release.stage(link, root, PIN)
             load.assert_not_called()
+
+    def test_replay_encoder_only_after_verified_reencoding(self):
+        from huggingface_hub import ModelCard
+
+        from research import mbert
+        from research.train import expanded_code
+
+        meta = manifest()
+        meta.update(base=mbert.BASE, revision=mbert.REVISION)
+        meta["experiment"]["expanded_code"] = expanded_code(mbert.BASE)
+        with self.assertRaisesRegex(Reject, "invalid_fit"):
+            release.experiment(meta, IDS, size="mbert")
+        meta["experiment"]["challenger_code"] = mbert.implementation()
+        clean = release.experiment(meta, IDS, size="mbert")
+        self.assertNotIn("canary", repr(clean))
+        with self.assertRaises(Reject):
+            release.experiment(meta, IDS)
+        self.assertEqual(clean["challenger_code"], mbert.implementation())
+        original, final = Mock(), Mock()
+        final.adapter.return_value = {"projection": Mock(numel=lambda: 901)}
+        evidence = report()
+        evidence["base_revision"] = mbert.REVISION
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("evaluation.diagnostics.budget"),
+            patch(
+                "research.infer.load_pinned",
+                side_effect=[(original, meta), (final, {"experiment": clean})],
+            ) as load,
+            patch("evaluation.report.replay", return_value=evidence),
+        ):
+            root = Path(tmp) / "model"
+            adapter = Path(tmp) / "source"
+            original.save.side_effect = lambda path, meta: path.mkdir()
+            release.stage_model(root, adapter, PIN, IDS, VERSION, size="mbert")
+            original.save.assert_called_once_with(root, clean)
+            self.assertEqual([c.args[0].adapter for c in load.call_args_list], [adapter, root])
+            self.assertTrue(
+                all(
+                    c.args[0].expected_sha256 == PIN and c.args[0].size == "mbert"
+                    for c in load.call_args_list
+                )
+            )
+            card = ModelCard.load(root / "README.md")
+            self.assertEqual(card.data.base_model, mbert.BASE)
+            data = json.loads((root / "evaluation.json").read_text())
+            self.assertIn("mbert", data["validation_drafts"])
+            self.assertIn("mbert", data["transfer"])
+            self.assertNotIn("gemma", data["transfer"])
+            self.assertIn("BERT", (root / "NOTICE").read_text())
+            self.assertEqual(data["code_revision"], VERSION)
 
     def test_atomic_reload_and_public_card(self):
         from huggingface_hub import ModelCard

@@ -1,4 +1,4 @@
-"""Build a local Gemma 4 adapter draft from a complete expanded fit. No Hub client."""
+"""Build a local Apache 2.0 adapter draft from a complete expanded fit. No Hub client."""
 
 import argparse
 import gc
@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.schema import Reject
 from evaluation.hardware import python_version
 
@@ -54,12 +55,18 @@ def revision(root=ROOT):
     return value.decode("ascii")
 
 
-def experiment(meta, ids):
+def experiment(meta, ids, *, size="e2b"):
     """Reconstruct the fixed recipe. Drop unrelated manifest fields or paths."""
     from anonymini.model import checksum
 
-    from .gemma4 import BASE, REVISION
     from .train import EPOCHS
+
+    if size == "e2b":
+        from .gemma4 import BASE, REVISION
+    elif size == "mbert":
+        from .mbert import BASE, REVISION, implementation
+    else:
+        raise Reject("arguments")
 
     fit = clean_recipe(meta)
     exp = meta["experiment"]
@@ -80,14 +87,22 @@ def experiment(meta, ids):
         or any(exp.get(k) != v for k, v in inputs.items())
     ):
         raise Reject("dataset_mismatch")
+    if size == "mbert":
+        code = implementation()
+        if exp.get("challenger_code") != code:
+            raise Reject("invalid_fit")
+        inputs["challenger_code"] = code
     return {**inputs, **fit, **progress}
 
 
-def describe(report, version, parameters):
+def describe(report, version, parameters, *, size="e2b"):
     validation = report["validation"]
     drafts = report["validation_drafts"]["gemma"]["all"]
+    table = comparison(report["transfer"])
+    if size == "mbert":
+        table = table.replace("Gemma", "mBERT")
     return card(
-        "model-gemma4",
+        {"e2b": "model-gemma4", "mbert": "model-mbert"}[size],
         code=version,
         parameters=parameters,
         spans=f"{report['inputs']['train_spans']:,}",
@@ -99,47 +114,69 @@ def describe(report, version, parameters):
         exact_spans=validation["exact"],
         exact_text=drafts.get("exact_target", 0),
         coreference=report["coreference"]["gemma"]["metrics"]["all"].get("labels_exact", 0),
-        comparison=comparison(report["transfer"]),
+        comparison=table,
     )
 
 
-def stage_model(root, adapter, expected, ids, version):
+def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
     from evaluation.diagnostics import budget
     from evaluation.report import replay
 
-    from .expanded import load_experiment
+    def load(directory):
+        if size == "mbert":
+            from .infer import load_pinned
 
-    budget(root.parent, "e2b")
-    original, meta = load_experiment("e2b", adapter, expected)
+            return load_pinned(
+                argparse.Namespace(size=size, adapter=directory, expected_sha256=expected)
+            )
+        from .expanded import load_experiment
+
+        return load_experiment(size, directory, expected)
+
+    budget(root.parent, size)
+    original, meta = load(adapter)
     try:
-        safe = experiment(meta, ids)
+        safe = experiment(meta, ids, size=size)
         original.save(root, safe)
     finally:
-        original.close()
+        if size == "e2b":
+            original.close()
     del original
     gc.collect()
-    budget(root.parent, "e2b")
+    budget(root.parent, size)
 
     # Run the full scorer against the re-encoded bytes. Only one base open at a time.
-    final, staged = load_experiment("e2b", root, expected)
+    final, staged = load(root)
     try:
         if staged["experiment"] != safe:
             raise Reject("checkpoint_changed")
         report = replay(final, staged, progress=log_phase)
         parameters = sum(p.numel() for p in final.adapter().values())
     finally:
-        final.close()
+        if size == "e2b":
+            final.close()
     if report["adapter_sha256"] != expected:
         raise Reject("checkpoint_changed")
-    budget(root.parent, "e2b")
+    budget(root.parent, size)
+    text = describe(report, version, parameters, size=size)
+    title, origin = "Gemma 4", "Gemma 4 E2B-it by Google DeepMind"
+    if size == "mbert":
+        title, origin = "multilingual BERT", "BERT Base Multilingual Cased by Google"
+        # The common replay schema historically named the learned column
+        # gemma. Publish the actual model name without touching example IDs.
+        for suite in report.values():
+            if isinstance(suite, dict) and "gemma" in suite:
+                if size in suite:
+                    raise Reject("ambiguous_result")
+                suite[size] = suite.pop("gemma")
     write_text(root / "evaluation.json", serialized({**report, "code_revision": version}) + "\n")
-    write_text(root / "README.md", describe(report, version, parameters))
+    write_text(root / "README.md", text)
     write_text(root / "LICENSE", (ROOT / "LICENSE").read_text(encoding="utf-8"))
     write_text(
         root / "NOTICE",
-        "Anonymini Gemma 4 adapter\n"
+        f"Anonymini {title} adapter\n"
         "Copyright 2026 HumanAssisted\n"
-        "Based on Gemma 4 E2B-it by Google DeepMind, licensed under Apache 2.0.\n"
+        f"Based on {origin}, licensed under Apache 2.0.\n"
         "Anonymini trained new LoRA parameters and a word classifier.\n"
         "The original checkpoint and tokenizer are distributed separately by Google.\n",
     )
@@ -149,15 +186,17 @@ def log_phase(name):
     print("Replaying", name, file=sys.stderr, flush=True)
 
 
-def stage(output, adapter, expected):
+def stage(output, adapter, expected, *, size="e2b"):
+    if size not in {"e2b", "mbert"}:
+        raise Reject("arguments")
     require_digest(expected)
     vacant(output)
     python_version()
     version = revision()
-    with staging(output, with_model=True, size="e2b") as root:
+    with staging(output, with_model=True, size=size) as root:
         ids = dataset(root / "dataset", supplement=True)
         checksums(root / "dataset")
-        stage_model(root / "model", adapter, expected, ids, version)
+        stage_model(root / "model", adapter, expected, ids, version, size=size)
         checksums(root / "model")
         if revision() != version:
             raise Reject("source_changed")
@@ -165,11 +204,12 @@ def stage(output, adapter, expected):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--adapter", type=Path, required=True)
-    parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--size", choices=("e2b", "mbert"), action=_Once)
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
+    parser.add_argument("--adapter", type=Path, required=True, action=_Once)
+    parser.add_argument("--expected-sha256", required=True, action=_Once)
     args = parser.parse_args()
-    stage(args.output, args.adapter, args.expected_sha256)
+    stage(args.output, args.adapter, args.expected_sha256, size=args.size or "e2b")
 
 
 if __name__ == "__main__":
