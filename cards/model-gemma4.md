@@ -1,0 +1,53 @@
+---
+base_model: google/gemma-4-E2B-it
+license: apache-2.0
+language:
+- en
+- sv
+- es
+tags:
+- lora
+- de-identification
+- token-classification
+- research
+---
+
+# Anonymini Gemma 4 E2B-it adapter
+
+Local Hugging Face draft, pending further testing and release approval. Test only with fiction. A returned draft can disclose identifying details and needs review.
+
+The model marks words in a paragraph. The [Anonymini code](https://github.com/HumanAssisted/anonymini/tree/{{code}}) combines those marks with deterministic checks, assigns references within a conversation and either generalizes the identified details or withholds the entire draft. A returned result keeps the remaining text. It can preserve “the suitcase” when two people could mean different items. A clear reference to one previously described suitcase can become `[SUITCASE_1]`. A payment of £1,250 can become `[MONEY_THOUSANDS]`. A change in currency, owner or amount can matter to an agreement, so a reviewer should check what context the rewrite lost.
+
+## Files and method
+
+We adapted the text network of [Google DeepMind's Gemma 4 E2B-it](https://huggingface.co/google/gemma-4-E2B-it/tree/{{base_revision}}), revision `{{base_revision}}`. Google distributes the base model and tokenizer separately under Apache 2.0. See the accompanying `LICENSE` and `NOTICE`. This Apache 2.0 adapter (copyright 2026 HumanAssisted) contains {{parameters}} newly trained parameters. It adds rank-8 LoRA to the query and output projections in text layers 32 to 34, and uses intermediate and final hidden states, a projection, a bidirectional GRU and a word classifier for 15 span types. The CPU implementation reads frozen weights as needed. It does not generate prose. The Python loader is specific to this architecture. The 270M Rust runner cannot load these weights.
+
+The training split contains 12,906 fictional paragraphs in English, Swedish and Spanish, with {{spans}} reviewed spans. Codex authored and reviewed the synthetic material. See the [data generator and review records](https://github.com/HumanAssisted/anonymini/tree/{{code}}/research). Conversation annotations are separate from the training split. The rules handle references across turns. The model was fit on one CPU thread with seed 1729 in batches of eight, with AdamW and cosine decay, starting at 0.0003 for LoRA and 0.002 for the head. Epoch {{selected}} of four had the highest validation macro F2, with ties broken by fewer over-edits and then by earlier epoch.
+
+The adapter format is `anonymini-gemma4-e2b-bio-v1`. `adapter.safetensors` contains only trainable tensors. Its SHA-256 is `{{artifact}}`. Check this against an independent trusted copy. `adapter.json` records the training history, input digests, label order and runtime versions. `evaluation.json` includes the reloaded adapter's scores and the checksums of the Python files for the experiment. The combined implementation digest is `{{implementation}}`.
+
+## Replay locally
+
+Obtain the pinned base and install the model extras as described in the [matching checkout](https://github.com/HumanAssisted/anonymini/tree/{{code}}). Use Python 3.11. Set `ANONYMINI_BASE_E2B` to the verified snapshot if it is outside the default local cache. In that checkout, set `ADAPTER` and `DATASET` to the model and expanded dataset directories. Use a local copy of the dataset with regular files. The verifier rejects symbolic links, including those in a Hub cache snapshot. Run the following offline.
+
+```sh
+export HF_HUB_OFFLINE=1
+python -m research.verify --dataset "$DATASET" --size e2b --adapter "$ADAPTER" \
+  --expected-sha256 {{artifact}} --show
+python -m research.infer --size e2b --adapter "$ADAPTER" \
+  --expected-sha256 {{artifact}} < examples/city.json
+```
+
+The verifier compares fictional examples with intended rewrites and refusals. It reports disagreements and exits with code 1 for a mismatch. A match on these known examples does not certify safety. A new training run can produce a different digest or a different decision.
+
+## What was measured
+
+The tagger matched every labeled span on {{exact_spans}} of 207 validation paragraphs, with equal-weight language macro F2 of {{macro_f2}}. After merging rules and rendering, {{exact_text}} of 207 rewrites matched the intended text exactly. The combined system matched the label sequences of {{coreference}} of 24 known validation dialogues. These measurements share the training author's assumptions. They cannot establish correct resolution of ambiguous pronouns.
+
+This table replays an **older development test** with 72 eligible conversations and 18 required refusals. The reference family also helped author this test. Its older instructions differed from the current comparison, including what counted as sufficient detail. Use the [separate first-pass comparison](https://github.com/HumanAssisted/anonymini/tree/{{code}}#first-pass-frontier-comparison) for the protocol on fresh scenarios.
+
+{{comparison}}
+
+A clue is a listed recognition fragment that survived in a probed draft. Wording loss means a selected phrase did not survive in the expected order. A joint pass requires a returned eligible case to pass every applicable check. People consistency tests the expected pattern of references across turns. These checks miss paraphrases and clues outside their lists. A result can pass while an acquaintance still recognizes a person. Conversely, a safe alternative can fail a wording check.
+
+The training material is short and template-heavy. The filters can miss indirect details, merge distinct actors, infer the wrong owner, change a material fact or withhold a usable case. No language has been qualified for real conversations. Keep original and rewritten material under the same access controls. This work cannot establish consent, authority to share, training eligibility or anonymity.

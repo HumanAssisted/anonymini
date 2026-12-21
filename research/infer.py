@@ -133,7 +133,7 @@ def main():
         result = {"status": "abstain", "reason": "unavailable"}
     try:
         write_result(result)
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, AttributeError, UnicodeError, ValueError):
         return 2
     return 0 if result["status"] == "review" else 2
 

@@ -4,6 +4,9 @@ import argparse
 import gc
 import hashlib
 import math
+import os
+import re
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -140,6 +143,8 @@ def clean_recipe(meta):
         source = lineage()
         if exp["supplement"] != source or type(exp.get("training_rows")) is not int:
             raise Reject("supplement_mismatch")
+        if not isinstance(meta.get("base"), str):
+            raise Reject("invalid_fit")
         code = expanded_code(meta["base"])
         if exp.get("expanded_code") != code:
             raise Reject("recipe_mismatch")
@@ -207,7 +212,10 @@ def clean_progress(exp):
         ):
             raise Reject("invalid_epoch")
         counts = {k: v for k, v in item.items() if k not in ("loss", "epoch")}
-        check_validation(counts)
+        try:
+            check_validation(counts)
+        except ValueError:
+            raise Reject("invalid_epoch") from None
         history.append({"epoch": epoch, "loss": item["loss"], **counts})
     selected = max(history, key=lambda r: (r["macro_f2"], -r["overredacted"]))
     if selected["epoch"] != exp["selected_epoch"]:
@@ -232,13 +240,32 @@ def transfer_counts(counts):
     ) | dict(counts)
 
 
-def model(root, adapter, ids):
+def offline():
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+
+
+def require_digest(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise Reject("incompatible_adapter")
+
+
+def vacant(path):
+    if path.exists() or path.is_symlink():
+        raise FileExistsError("choose a new draft directory")
+
+
+def model(root, adapter, ids, *, expected_sha256):
+    require_digest(expected_sha256)
+    offline()
     from anonymini.model import checksum, load_with_manifest
     from evaluation.hardware import python_version
     from evaluation.report import replay
 
     python_version()
-    instance, meta = load_with_manifest(adapter)
+    instance, meta = load_with_manifest(adapter, expected_sha256=expected_sha256)
     exp = meta.get("experiment")
     clean_exp = clean_progress(exp)
     if (
@@ -260,9 +287,11 @@ def model(root, adapter, ids):
     # Keep one base resident. Verify and evaluate the actual staged bytes.
     del instance
     gc.collect()
-    instance, final = load_with_manifest(root, expected_sha256=meta["sha256"])
+    instance, final = load_with_manifest(root, expected_sha256=expected_sha256)
+    if final.get("experiment") != clean_exp:
+        raise Reject("checkpoint_changed")
     report = replay(instance, final)
-    if report["adapter_sha256"] != meta["sha256"]:
+    if report["adapter_sha256"] != expected_sha256:
         raise Reject("checkpoint_changed")
     write_text(root / "evaluation.json", serialized(report) + "\n")
     write_text(
@@ -301,40 +330,58 @@ def checksums(path):
     )
 
 
-def stage(output, adapter=None, *, supplement=False):
+@contextmanager
+def staging(output, *, with_model):
+    """Reserve the experiment slot before importing model dependencies."""
+    vacant(output)
+    if with_model:
+        from .resources import check_pressure, single_job
+
+    with single_job() if with_model else nullcontext():
+        if with_model:
+            check_pressure()
+            offline()
+            from evaluation.report import pin_replay
+
+            pin_replay()
+            check_pressure()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output.parent) as tmp:
+            root = Path(tmp) / "draft"
+            yield root
+            if with_model:
+                check_pressure()
+            vacant(output)
+            root.rename(output)
+
+
+def stage(output, adapter=None, *, supplement=False, expected_sha256=None):
     from evaluation.hardware import python_version
 
     python_version()
-    if output.exists() or output.is_symlink():
-        raise FileExistsError("choose a new draft directory")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as tmp:
-        root = Path(tmp) / "draft"
+    if adapter is not None:
+        require_digest(expected_sha256)
+    elif expected_sha256 is not None:
+        raise Reject("unexpected_digest")
+    with staging(output, with_model=adapter is not None) as root:
         ids = dataset(root / "dataset", supplement=supplement)
         checksums(root / "dataset")
         if adapter is not None:
-            model(root / "model", adapter, ids)
+            model(root / "model", adapter, ids, expected_sha256=expected_sha256)
             checksums(root / "model")
-        root.rename(output)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--expected-sha256", help="independent trusted digest for --adapter")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--adapter", type=Path)
     parser.add_argument(
         "--supplement", action="store_true", help="include the reviewed extra train split"
     )
     args = parser.parse_args()
-    if args.adapter is None:
-        stage(args.output, supplement=args.supplement)
-    else:
-        from evaluation.report import pin_replay
-
-        from .resources import check_pressure, single_job
-
-        with single_job():
-            check_pressure()
-            pin_replay()
-            stage(args.output, args.adapter, supplement=args.supplement)
-            check_pressure()
+    if (args.adapter is None) != (args.expected_sha256 is None):
+        parser.error("--adapter and --expected-sha256 must be used together")
+    stage(
+        args.output, args.adapter, supplement=args.supplement, expected_sha256=args.expected_sha256
+    )

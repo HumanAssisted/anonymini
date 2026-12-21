@@ -19,6 +19,11 @@ HAS_MODEL = all(
 
 
 class ResourceTests(unittest.TestCase):
+    def setUp(self):
+        # Exercise the same nonblocking flock without contending with a real fit.
+        lock = self.enterContext(tempfile.NamedTemporaryFile())
+        self.enterContext(patch("research.resources.__file__", lock.name))
+
     def test_lowest_priority_is_reproducible_across_launchers(self):
         with patch.dict(os.environ, dict.fromkeys(THREADS, "1")):
             for start in sorted({0, 19, LOWEST}):

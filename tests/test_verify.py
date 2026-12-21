@@ -168,6 +168,78 @@ class VerificationTests(unittest.TestCase):
 
 
 class ResearchInferenceTests(unittest.TestCase):
+    def test_stdout_missing_never_leaks_tracebacks(self):
+        args = ["infer", "--size", "1b", "--adapter", "ignored", "--expected-sha256", "a" * 64]
+        for stream in (None, object()):
+            with (
+                patch.object(sys, "stdout", stream),
+                patch.object(sys, "argv", args),
+                patch.object(sys, "stdin", Mock(buffer=io.BytesIO(b"irrelevant"))),
+                patch.object(infer, "response", return_value={"status": "review"}),
+            ):
+                self.assertEqual(infer.main(), 2)
+
+    def test_non_streamed_models_do_not_need_close(self):
+        for size in ("270m", "1b"):
+            args = Namespace(adapter=Path("adapter"), size=size, expected_sha256="1" * 64)
+            model, report, expanded = Mock(spec=["detect"]), Mock(), Mock()
+            expanded.load_experiment.return_value = (model, {})
+            with (
+                self.subTest(size=size),
+                patch.dict(os.environ),
+                patch.dict(
+                    sys.modules, {"evaluation.report": report, "research.expanded": expanded}
+                ),
+                patch("research.resources.single_job"),
+                patch("research.resources.check_pressure") as check,
+                infer.model_session(args) as (loaded, guard),
+            ):
+                self.assertIs(loaded, model)
+                self.assertIs(check, guard)
+                expanded.load_experiment.assert_called_once_with(size, args.adapter, "1" * 64)
+
+    def test_offline_session_uses_exact_pin_and_closes_e2b_on_pressure(self):
+        from research.resources import THREADS, MemoryPressure
+
+        args = Namespace(adapter=Path("adapter"), size="e2b", expected_sha256="1" * 64)
+        for fail_at in (1, 2, 3, None):
+            events = [MemoryPressure() if fail_at == n else None for n in (1, 2, 3)]
+            model, report, expanded = Mock(), Mock(), Mock()
+            expanded.load_experiment.return_value = (model, {})
+            with (
+                self.subTest(fail_at=fail_at),
+                patch.dict(os.environ, dict.fromkeys(THREADS, "8") | {"HF_HUB_OFFLINE": "0"}),
+                patch.dict(
+                    sys.modules, {"evaluation.report": report, "research.expanded": expanded}
+                ),
+                patch("research.resources.single_job") as slot,
+                patch("research.resources.check_pressure", side_effect=events) as check,
+            ):
+                entered = False
+                try:
+                    with infer.model_session(args) as (loaded, guard):
+                        entered = True
+                        self.assertIs(loaded, model)
+                        self.assertIs(guard, check)
+                        self.assertTrue(all(os.environ[k] == "1" for k in THREADS))
+                        self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+                        self.assertEqual(os.environ["TOKENIZERS_PARALLELISM"], "false")
+                        self.assertEqual(os.environ["HF_HUB_DISABLE_TELEMETRY"], "1")
+                        model.close.assert_not_called()
+                except MemoryPressure:
+                    self.assertIsNotNone(fail_at)
+                else:
+                    self.assertIsNone(fail_at)
+                self.assertEqual(entered, fail_at in (3, None))
+                self.assertEqual(check.call_count, fail_at or 3)
+                slot.return_value.__exit__.assert_called_once()
+                report.pin_replay.assert_called_once_with()
+                if fail_at == 1:
+                    expanded.load_experiment.assert_not_called()
+                else:
+                    expanded.load_experiment.assert_called_once_with("e2b", args.adapter, "1" * 64)
+                    model.close.assert_called_once_with()
+
     def test_bad_arguments_never_reach_loader_or_echo_arguments(self):
         for module, args in (
             ("infer", ["--size", "e2b", "--adapter", "canary"]),

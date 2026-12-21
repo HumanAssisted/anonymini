@@ -245,7 +245,7 @@ class LocalGemmaTests(unittest.TestCase):
             patch("evaluation.report.replay") as replay,
         ):
             with self.assertRaisesRegex(Reject, "incompatible_adapter"):
-                model(Path(tmp) / "model", adapter, ids)
+                model(Path(tmp) / "model", adapter, ids, expected_sha256=self.meta["sha256"])
             replay.assert_not_called()
 
     def test_cpu_wheel_suffix_keeps_release_pins(self):

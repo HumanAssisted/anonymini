@@ -1,0 +1,311 @@
+"""Only pinned, complete E2B experiments can enter local Apache 2.0 drafts."""
+
+import copy
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from anonymini.schema import Reject
+from research import release
+
+HAS_MODEL = all(importlib.util.find_spec(n) for n in ("torch", "peft", "transformers"))
+VERSION = "a" * 40
+PIN = "b" * 64
+IDS = {"train": "e" * 64, "validation": "d" * 64}
+
+
+def manifest():
+    from anonymini.model import checksum
+    from research.gemma4 import BASE, REVISION
+    from research.resources import THREADS
+    from research.supplement import lineage
+    from research.train import BATCH, EPOCHS, expanded_code, recipe
+
+    counts = {
+        "tp": 61,
+        "fp": 0,
+        "fn": 0,
+        "paragraphs": 69,
+        "exact": 69,
+        "unchanged": 8,
+        "overredacted": 0,
+    }
+    row = {k: v * 3 for k, v in counts.items()}
+    row.update(
+        loss=0.1,
+        macro_f2=1.0,
+        f2=1.0,
+        languages={lang: dict(counts, f2=1.0) for lang in ("en", "es", "sv")},
+    )
+    return {
+        "base": BASE,
+        "revision": REVISION,
+        "private": "canary",
+        "experiment": {
+            "train_sha256": IDS["train"],
+            "validation_sha256": IDS["validation"],
+            "review_sha256": checksum(release.TRAIN_REVIEW),
+            "validation_review_sha256": checksum(release.VALIDATION_REVIEW),
+            "batch_size": BATCH,
+            "seed": 1729,
+            "threads": 1,
+            "selected_epoch": 1,
+            "supplement": lineage(),
+            "training_rows": 12906,
+            "recipe": recipe(),
+            "expanded_code": expanded_code(BASE),
+            "history": [dict(row, epoch=i) for i in range(1, EPOCHS + 1)],
+            "fit_limits": {
+                "threads": dict.fromkeys(THREADS, "1"),
+                "device": "cpu",
+                "monitor_swap": True,
+                "nice": 19,
+                "reserve_override_gib": None,
+            },
+            "unrelated": "canary",
+        },
+    }
+
+
+def report():
+    metrics = {"metrics": {k: {} for k in ("all", "en", "sv", "es")}}
+    return {
+        "inputs": {"train_spans": 19790},
+        "validation": {"macro_f2": 0.9, "exact": 188},
+        "validation_drafts": {"gemma": {"all": {"exact_target": 166}}},
+        "coreference": {"gemma": metrics},
+        "implementation": {"sha256": PIN},
+        "adapter_sha256": PIN,
+        "selected_epoch": 2,
+        "base_revision": VERSION,
+        "transfer": dict.fromkeys(("gemma", "rules", "reference", "mask"), metrics),
+    }
+
+
+class CardTests(unittest.TestCase):
+    def test_source_pin_rejects_uncommitted_or_malformed_values(self):
+        for commit, status in [(b"a" * 40, b"?? model.py"), (b"invalid", b"")]:
+            with (
+                patch("subprocess.check_output", side_effect=[commit, status]),
+                self.assertRaises(Reject),
+            ):
+                release.revision()
+        with patch("subprocess.check_output", side_effect=[VERSION.encode() + b"\n", b""]):
+            self.assertEqual(release.revision(), VERSION)
+
+    def test_uses_scores_not_private_metadata(self):
+        from research.pack import card
+
+        sample = report() | {"private": "canary"}
+        text = release.describe(sample, VERSION, 315)
+        self.assertIn("license: apache-2.0", text)
+        self.assertIn("google/gemma-4-E2B-it", text)
+        self.assertIn("166 of 207", text)
+        self.assertIn(PIN, text)
+        self.assertIn("19,790 reviewed spans", text)
+        self.assertIn("anonymini-gemma4-e2b-bio-v1", text)
+        self.assertIn("README.md", release.SCOPE)
+        self.assertIn("tree/" + VERSION, text)
+        self.assertNotIn("canary", text)
+        self.assertNotIn("{{", text)
+        with self.assertRaises(ValueError):
+            card("model-gemma4")
+
+
+@unittest.skipUnless(HAS_MODEL, "requires model extras")
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        context = patch.dict(os.environ)
+        context.start()
+        self.addCleanup(context.stop)
+
+    def test_complete_expanded_fit_is_sanitized(self):
+        meta = manifest()
+        clean = release.experiment(meta, IDS)
+        self.assertNotIn("canary", repr(clean))
+        self.assertEqual(clean["history"], meta["experiment"]["history"])
+        for key, value in (
+            ("train_sha256", "0" * 64),
+            ("validation_review_sha256", "x"),
+            ("training_rows", 6426),
+            ("selected_epoch", 2),
+            ("seed", 1730),
+            ("expanded_code", {}),
+            ("supplement", {}),
+            ("history", meta["experiment"]["history"][:-1]),
+        ):
+            bad = copy.deepcopy(meta)
+            bad["experiment"][key] = value
+            with self.subTest(key=key), self.assertRaises(Reject):
+                release.experiment(bad, IDS)
+
+    def test_malformed_pin_and_existing_draft_stop_before_load(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("research.expanded.load_experiment") as load,
+        ):
+            root = Path(tmp)
+            for pin in (None, " ", PIN.upper(), PIN[:-1], PIN + "\n"):
+                with self.assertRaises(Reject):
+                    release.stage(root / "out", root, pin)
+            with self.assertRaises(FileExistsError):
+                release.stage(root, root, PIN)
+            link = root / "out"
+            link.symlink_to(root / "missing")
+            with self.assertRaises(FileExistsError):
+                release.stage(link, root, PIN)
+            load.assert_not_called()
+
+    def test_atomic_reload_and_public_card(self):
+        from huggingface_hub import ModelCard
+
+        meta = manifest()
+        clean = release.experiment(meta, IDS)
+
+        def dataset(path, *, supplement):
+            self.assertTrue(supplement)
+            path.mkdir(parents=True)
+            (path / "fiction").write_text("draft")
+            return IDS
+
+        def save(path, experiment):
+            self.assertEqual(experiment, clean)
+            self.assertNotIn("canary", repr(experiment))
+            path.mkdir()
+            (path / "adapter.safetensors").write_bytes(b"mock weights")
+            (path / "adapter.json").write_text(json.dumps(experiment))
+
+        for mode in ("ok", "validation", "experiment", "digest", "revision", "output"):
+            original, final = Mock(), Mock()
+            original.save.side_effect = save
+            final.adapter.return_value = {"head": Mock(numel=lambda: 901)}
+            revisions = [VERSION, "1" * 40 if mode == "revision" else VERSION]
+            readonly = {"experiment": {} if mode == "experiment" else clean}
+            evidence = report()
+            if mode == "digest":
+                evidence["adapter_sha256"] = "0" * 64
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as tmp,
+                patch("research.release.dataset", side_effect=dataset),
+                patch("research.release.revision", side_effect=revisions),
+                patch("research.resources.single_job"),
+                patch("research.resources.check_pressure"),
+                patch.dict(os.environ, {"TOKENIZERS_PARALLELISM": "true"}),
+                patch("research.scale.budget"),
+                patch("evaluation.report.pin_replay"),
+                patch(
+                    "research.expanded.load_experiment",
+                    side_effect=[(original, meta), (final, readonly)],
+                ) as load,
+                patch("evaluation.report.replay", return_value=evidence) as replay,
+            ):
+                root = Path(tmp)
+                output, adapter = root / "out", root / "in"
+                if mode == "validation":
+                    replay.side_effect = ValueError("changed validation")
+                if mode == "output":
+                    replay.side_effect = lambda *a, dest=output, data=evidence, **k: (
+                        dest.mkdir() or data
+                    )
+                if mode == "ok":
+                    release.stage(output, adapter, PIN)
+                    card = ModelCard.load(output / "model/README.md")
+                    self.assertEqual(card.data.license, "apache-2.0")
+                    self.assertEqual(card.data.base_model, "google/gemma-4-E2B-it")
+                    self.assertIn("901 newly trained", card.text)
+                    self.assertEqual(
+                        json.loads((output / "model/evaluation.json").read_text()),
+                        evidence | {"code_revision": VERSION},
+                    )
+                    for sub in ("model", "dataset"):
+                        self.assertTrue((output / sub / "SHA256SUMS").is_file())
+                    self.assertIn("Apache License", (output / "model/LICENSE").read_text())
+                    self.assertIn("Google DeepMind", (output / "model/NOTICE").read_text())
+                else:
+                    error = {
+                        "validation": ValueError,
+                        "revision": Reject,
+                        "output": FileExistsError,
+                    }.get(mode, Reject)
+                    with self.assertRaises(error):
+                        release.stage(output, adapter, PIN)
+                    if mode == "output":
+                        self.assertEqual(list(output.iterdir()), [])
+                    else:
+                        self.assertEqual(list(root.iterdir()), [])
+                self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+                self.assertEqual(os.environ["TOKENIZERS_PARALLELISM"], "false")
+                self.assertEqual(load.call_args_list[0].args, ("e2b", adapter, PIN))
+                self.assertEqual(
+                    load.call_args_list[1].args, ("e2b", original.save.call_args.args[0], PIN)
+                )
+                original.close.assert_called_once()
+                final.close.assert_called_once()
+                if mode == "experiment":
+                    replay.assert_not_called()
+                else:
+                    replay.assert_called_once_with(final, readonly, progress=release.log_phase)
+
+    def test_full_replay_control_flow_calls_every_phase(self):
+        from evaluation import report as scoring
+
+        meta = manifest() | {"sha256": PIN}
+        chosen = meta["experiment"]["history"][0]
+        valid = {key: value for key, value in chosen.items() if key not in ("loss", "epoch")}
+        rows = [{"spans": [{}, {}]}] * meta["experiment"]["training_rows"]
+        calls = []
+        with (
+            patch.object(
+                scoring, "prepare", side_effect=[(rows, IDS["train"]), ([], IDS["validation"])] * 2
+            ),
+            patch.object(scoring, "validate", return_value=valid),
+            patch.object(scoring, "span_breakdown", return_value={"PERSON": valid}),
+            patch.object(scoring, "overlap", return_value={}),
+            patch.object(scoring, "comparison_views", return_value=[]),
+            patch.object(scoring, "transformations", return_value={}),
+            patch.object(scoring, "coreference", return_value={}),
+            patch.object(scoring, "utility", return_value={}),
+            patch.object(scoring, "evaluate", return_value={}) as evaluate,
+        ):
+            # The orchestration must work with and without the optional logger.
+            result = scoring.replay(Mock(), meta, progress=calls.append)
+            self.assertEqual(result, scoring.replay(Mock(), meta))
+        self.assertEqual(evaluate.call_count, 2 * len(scoring.SUITES))
+        self.assertEqual(
+            calls,
+            [
+                "validation",
+                "span_counts",
+                "validation_drafts",
+                "utility",
+                "generalization",
+                "coreference",
+                *scoring.SUITES,
+            ],
+        )
+        self.assertEqual(result["inputs"]["train_spans"], len(rows) * 2)
+        self.assertEqual(result["validation"], valid)
+
+    def test_locked_staging_does_not_initialize_or_create_output(self):
+        from research.pack import stage
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("research.release.revision", return_value=VERSION),
+            patch("research.resources.single_job", side_effect=SystemExit("busy")),
+            patch("evaluation.report.pin_replay") as pin,
+        ):
+            leaf = Path(tmp) / "absent"
+            for callback in (
+                lambda: stage(leaf / "draft", Path(tmp), expected_sha256=PIN),
+                lambda: release.stage(leaf / "draft", Path(tmp), PIN),
+            ):
+                with self.assertRaisesRegex(SystemExit, "busy"):
+                    callback()
+            pin.assert_not_called()
+            self.assertFalse(leaf.exists())

@@ -13,6 +13,18 @@ from research.review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed
 
 
 class DistributionTests(unittest.TestCase):
+    def test_stage_requires_independent_digest_only_for_model(self):
+        from anonymini.schema import Reject
+
+        with tempfile.TemporaryDirectory() as base:
+            target = Path(base) / "bundle"
+            for pin in (None, 42, "", "a" * 63, "F" * 64):
+                with self.subTest(pin=pin), self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    stage(target, Path(base) / "model", expected_sha256=pin)
+            with self.assertRaisesRegex(Reject, "unexpected_digest"):
+                stage(target, expected_sha256="a" * 64)
+            self.assertFalse(target.exists())
+
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
             ("train", TRAIN_REVIEW, 6426, 1080),

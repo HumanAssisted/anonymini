@@ -35,7 +35,7 @@ def code_provenance():
     root = Path(__file__).resolve().parents[1]
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
-        "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4",
+        "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 release verify infer",
         "evaluation": "report score utility validation pairs stress field hardware",
     }
     values = {
@@ -44,6 +44,7 @@ def code_provenance():
         for module in modules.split()
     }
     values["evaluation/dialogue-pairs.jsonl"] = checksum(root / "evaluation/dialogue-pairs.jsonl")
+    values["research/verification.json"] = checksum(root / "research/verification.json")
     return {"sha256": digest(values), "files": values}
 
 
@@ -113,13 +114,13 @@ def report(directory):
     return replay(instance, meta)
 
 
-def replay(model, meta):
+def replay(model, meta, *, progress=lambda name: None):
     from research.pack import clean_progress, clean_recipe
 
     python_version()
     packaged = clean_recipe(meta)
     fit = meta["experiment"]
-    progress = clean_progress(fit)
+    history = clean_progress(fit)
     training, training_id = prepare(
         "train", TRAIN_REVIEW, require_all=True, supplement="supplement" in packaged
     )
@@ -133,14 +134,17 @@ def replay(model, meta):
         or fit.get("validation_sha256") != validation_id
     ):
         raise ValueError("mismatched corpus")
+    progress("validation")
     observed = validate(model, validation, check=check_pressure)
-    selected = progress["history"][progress["selected_epoch"] - 1]
+    selected = history["history"][history["selected_epoch"] - 1]
     if any(selected[k] != value for k, value in observed.items()):
         raise ValueError("validation replay changed")
+    progress("span_counts")
     by_kind = span_breakdown(model, validation)
     if any(sum(c[k] for c in by_kind.values()) != observed[k] for k in ("tp", "fp", "fn")):
         raise ValueError("category totals changed")
-    return {
+    progress("validation_drafts")
+    result = {
         "implementation": code_provenance(),
         "training_overlap": overlap(training, validation, comparison_views()),
         "adapter_sha256": meta["sha256"],
@@ -148,6 +152,7 @@ def replay(model, meta):
         "inputs": {
             **packaged,
             "train": len(training),
+            "train_spans": sum(len(row["spans"]) for row in training),
             "validation": len(validation),
             "labels": len(LABELS),
             "train_sha256": training_id,
@@ -161,11 +166,17 @@ def replay(model, meta):
         "validation": observed,
         "span_counts": by_kind,
         "validation_drafts": transformations(validation, model, check=check_pressure),
-        "utility": utility(model, check=check_pressure),
-        "generalization": utility(model, suite="generalization", check=check_pressure),
-        "coreference": coreference(model, check=check_pressure),
-        **{name: evaluate(model, suite=name, check=check_pressure) for name in SUITES},
     }
+    progress("utility")
+    result["utility"] = utility(model, check=check_pressure)
+    progress("generalization")
+    result["generalization"] = utility(model, suite="generalization", check=check_pressure)
+    progress("coreference")
+    result["coreference"] = coreference(model, check=check_pressure)
+    for name in SUITES:
+        progress(name)
+        result[name] = evaluate(model, suite=name, check=check_pressure)
+    return result
 
 
 if __name__ == "__main__":
