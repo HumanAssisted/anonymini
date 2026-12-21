@@ -243,7 +243,7 @@ def amount(source: str) -> Amount:
 # A single unit may govern both ends of an interval. Keep the connector.
 # A shared multiplier ("3–5 million") is ambiguous and stays unsupported.
 _SCALE_TERM = rf"(?:{SCALE}|hundreds|thousands|millions|billions)"
-_TRAILING_SCALE = re.compile(rf"^ *{_SCALE_TERM}\b", re.I)
+_TRAILING_SCALE = re.compile(rf"^ *(?!m[./-][a-z]|grand +total\b){_SCALE_TERM}\b", re.I)
 _RANGE = re.compile(
     rf"(?<![\w.,])(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"
     rf"(?: *[-–—] *| +(?:to|or|till|eller|a|o) +)"
@@ -324,6 +324,21 @@ _BARE_REPLY = re.compile(
 )
 
 
+def add_amount(text, spans, candidate):
+    """Resolve a complete grouped price like 1.100.200.150 only with financial evidence.
+
+    An explicit price, a shared range unit, or a confirmed earlier amount
+    can override an address-shaped number. Never narrow a contact or URL.
+    """
+    if "." in candidate.source(text):
+        dotted = Span(candidate.start, candidate.end, "CONTACT")
+        if dotted in spans:
+            spans[spans.index(dotted)] = candidate
+            return
+    if not any(s.overlaps(candidate) for s in spans):
+        spans.append(candidate)
+
+
 def corroborate_amounts(view, groups):
     anchors = set()
     for i, turn in enumerate(view.turns):
@@ -331,8 +346,8 @@ def corroborate_amounts(view, groups):
         if anchors:
             for m in _BARE_REPLY.finditer(turn.text):
                 bare = Span(*m.span("value"), "MONEY")
-                if not any(s.overlaps(bare) for s in spans) and amount(m["value"]).value in anchors:
-                    spans.append(bare)
+                if amount(m["value"]).value in anchors:
+                    add_amount(turn.text, spans, bare)
             groups[i] = checked(turn.text, sorted(spans))
         money = {s for s in spans if s.kind == "MONEY"}
         if money:

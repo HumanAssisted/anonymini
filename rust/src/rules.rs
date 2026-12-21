@@ -2,7 +2,7 @@
 //! any model call. Ordered deterministic seeds take precedence over guesses.
 use crate::{
     Checked, View,
-    amounts::ranges,
+    amounts::{add_amount, ranges},
     descriptions::distinctive,
     policy::{Policy, field, rx, whole},
     schema::{KINDS, Span, checked, clean},
@@ -226,7 +226,12 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 phone.kind = kind;
                 continue;
             }
-            add(&mut found, Span::new(a, b, kind));
+            let span = Span::new(a, b, kind);
+            if kind == "MONEY" {
+                add_amount(text, &mut found, span);
+            } else {
+                add(&mut found, span);
+            }
         }
     }
     if lang == "es" {
@@ -239,7 +244,7 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
     }
     for (main, bare, _) in ranges(p, text)? {
         if found.contains(&main) {
-            add(&mut found, bare);
+            add_amount(text, &mut found, bare);
         }
     }
     for s in distinctive(p, text, lang)? {

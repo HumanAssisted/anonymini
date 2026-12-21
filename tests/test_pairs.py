@@ -89,6 +89,29 @@ class ContrastTests(unittest.TestCase):
                 wrong = [(0, 0, 4, first), gold[1]]
                 self.assertEqual(link_scores(gold, wrong)["distinct_aligned"], 0)
 
+    def test_adjacent_amounts_score_the_same_sign_as_the_rendered_text(self):
+        from anonymini.pipeline import _trace_draft
+        from evaluation.field import effective_edits
+        from evaluation.pairs import signed_labels
+
+        for source in (
+            "10%+20%",
+            "100€+200€",
+            "$100+$200",
+            "100 EUR+200 EUR",
+            "10 percent+20 percent",
+            "$100-$200",
+            "10%−20%",
+        ):
+            with self.subTest(text=source):
+                view = request({"language": "en", "turns": [source]})
+                output, groups, values = _trace_draft(view, None, include_replacements=True)
+                edits = effective_edits(view, groups, values)[0]
+                self.assertEqual(len(edits), 2)
+                self.assertEqual(
+                    [tag for _, tag in edits], signed_labels(output["turns"][0]["text"])
+                )
+
     def test_signed_numbered_bands_require_the_correct_sign_for_each_link(self):
         from evaluation.field import effective_edits
 

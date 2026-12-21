@@ -197,6 +197,16 @@ def effective_edits(view, groups, values):
             if matches:
                 match = matches[0]
                 before, after = value[: match.start()], value[match.end() :]
+                # A plus between adjacent amounts can be outside the second
+                # source span (e.g. $10+$20). Score its sign consistently
+                # with the rendered labels, without extending the edit.
+                if (
+                    not before
+                    and edits
+                    and edits[-1][0].kind == span.kind == "MONEY"
+                    and turn.text[edits[-1][0].end : span.start] == "+"
+                ):
+                    before = "]+"
                 tag = signed_label(before, match[0])
                 raw = span.source(turn.text)
                 if span.kind == "DETAIL" and before and raw.startswith(before):

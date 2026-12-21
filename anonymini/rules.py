@@ -11,6 +11,7 @@ from .amounts import (
     NUMERIC_MONEY,
     WRITTEN,
     WRITTEN_MONEY,
+    add_amount,
     ranges,
 )
 from .descriptions import distinctive_objects
@@ -173,7 +174,7 @@ AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|åring(?:en|ar(?:na)?)?|años)"
 NOT_QUANTITY = (
     r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|cents?|céntimos?|bucks?|"
     r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
-    rf"horas?|minutos?|procent|por ciento|hundred|thousand|million|billion|grand|mil|hundra|tusen|{CURRENCY})\b| *[%$€£¥₹])"
+    rf"horas?|minutos?|procent|por ciento|hundreds?|thousands?|millions?|billions?|grand|mil|millón|millones|hundra|tusen|miljon(?:er)?|miljard(?:er)?|{CURRENCY})\b| *[%$€£¥₹])"
 )
 
 
@@ -350,7 +351,7 @@ DAY = (
 DURATION = (
     r"(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|forty|"
     r"en|ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)"
-    r" (?:minutes?|hours?|days?|weeks?|months?|years?|minut(?:er)?|timmar|dag(?:ar)?|veck(?:a|or)|månader|år|"
+    r"[ -](?:minutes?|hours?|days?|weeks?|months?|years?|minut(?:er)?|timmar|dag(?:ar)?|veck(?:a|or)|månader|år|"
     r"minutos?|horas?|días?|semanas?|mes(?:es)?|años?)"
 )
 ETHNIC = (
@@ -441,11 +442,16 @@ _SPECIALTY = (
 
 # Captures named 'value' leave the surrounding cue untouched.
 _ACCOUNT_CUE = r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
-_ID_CUE = r"\b(?:invoice|case|reference|ref|order|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
+_ID_ROLE = r"\b(?:invoice|case|reference|ref|order|code|kod|código|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)"
+# A joined role like REF-55Q is part of the identifier. Preserve a
+# separate cue such as "the reference is" outside its replacement.
+_ID_CUE = _ID_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?(?:[ :#]+-?|- +)"
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
 _ALPHA_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+)\b"
+_ACCOUNT_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b"
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 PATTERNS = [
     (
         "CONTACT",
@@ -455,16 +461,25 @@ PATTERNS = [
         "CONTACT",
         r"(?<![\w.@-])(?:[\w-]+\.)+(?:se|com|co|es|de|org|net|io|ai|uk|invalid)\b(?:/[^\s]*)?",
     ),
-    ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b"),
-    ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b"),
-    ("ACCOUNT", r"(?-i:\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"),
-    ("ACCOUNT", _ACCOUNT_CUE + _ALPHA_CODE),
+    # Do not remove only the phone-shaped prefix of a longer identifier.
+    ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b(?!-|\s+\d{2})"),
+    ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b(?!-|\s+\d{2})"),
+    (
+        "ACCOUNT",
+        r"(?-i:\b[A-Z]{2}\d{2}(?:(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?|(?: ?[A-Z0-9]{4}){2} ?[A-Z0-9]{3})\b)",
+    ),
+    ("ACCOUNT", _ACCOUNT_CUE + _ACCOUNT_CODE),
     ("ID", _ID_CUE + _ALPHA_CODE),
-    ("ID", r"\b[a-z]{1,8}-\d{2,}(?:-[a-z0-9]+)*-[a-z][a-z0-9-]*\b"),
+    (
+        "ID",
+        _ID_ROLE
+        + r"-(?=[\w-]*\d)[\w-]+\b|"
+        + r"(?-i:\b[A-Z]{1,8}-\d{2,}(?:-[A-Z0-9]+)+)\b(?!-)|\b(?:USD|EUR|SEK|GBP|CAD|NOK|CHF|AUD|DKK)-\d{2,}(?:-[a-z0-9]+)+\b",
+    ),
     ("MONEY", NUMERIC_MONEY),
     # A unit can distinguish a grouped amount from a dotted address.
     # Without one, keep the whole dotted sequence as a contact.
-    ("CONTACT", r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}\b"),
+    ("CONTACT", rf"(?<![\w.])(?:{_OCTET}\.){{3}}{_OCTET}\b(?![.,]\d)"),
     # An account can end in thirty days or in a year. An explicit unit
     # belongs to a duration or amount. Never take a prefix of a longer sum.
     (
@@ -480,14 +495,14 @@ PATTERNS = [
         "ACCOUNT",
         _ACCOUNT_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
     ),
+    (
+        "ID",
+        _ID_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+(?: +\d{2,})*)\b",
+    ),
     ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b\d(?:[ -]?\d){12,18}\b"),
     (
         "ID",
         r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
-    ),
-    (
-        "ID",
-        _ID_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+)\b",
     ),
     (
         "DATE",
@@ -524,7 +539,7 @@ PATTERNS = [
         r"(?:salario|sueldo|alquiler|renta|saldo|deuda|precio|cuota) (?:es|era|fue|asciende a)(?: de)?) +"
         rf"(?P<value>{NUMBER_WITH_SCALE}|{WRITTEN})"
         r"(?<! and)(?<! och)(?<! y)"
-        r"(?=$|[.,;:!?](?!\d)| +(?:and|or|if|but|per|monthly|annually|a month|a year|"
+        rf"(?=$|[.,;:!?](?!\d)| +(?:and|or|{CONDITION}|but|per|monthly|annually|a month|a year|"
         r"och|eller|men|om|i månaden|om året|y|o|pero|si|al mes|al año|mensuales)\b)",
     ),
     (
@@ -885,7 +900,9 @@ def deterministic(text, language="en"):
                 if phone in found:
                     found[found.index(phone)] = candidate
                     continue
-            if not any(candidate.overlaps(s) for s in found):
+            if kind == "MONEY":
+                add_amount(text, found, candidate)
+            elif not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
     if language == "es":
         for match in TRADE_AT_WORKPLACE.finditer(text):
@@ -894,8 +911,8 @@ def deterministic(text, language="en"):
                 if not any(candidate.overlaps(s) for s in found):
                     found.append(candidate)
     for main, bare, _ in ranges(text):
-        if main in found and not any(bare.overlaps(s) for s in found):
-            found.append(bare)
+        if main in found:
+            add_amount(text, found, bare)
     for start, end in distinctive_objects(text, language):
         candidate = Span(start, end, "DETAIL")
         if not any(candidate.overlaps(s) for s in found):

@@ -266,6 +266,20 @@ fn resolve_units(p: &Policy, items: &mut BTreeMap<(usize, Span), Amount>) -> Che
     Ok(())
 }
 
+/// Only a complete, financially corroborated amount may take precedence
+/// over the same dotted number. Never truncate an address or a URL.
+pub(crate) fn add_amount(text: &str, spans: &mut Vec<Span>, candidate: Span) {
+    if candidate.source(text).contains('.')
+        && let Some(contact) = spans
+            .iter_mut()
+            .find(|s| **s == Span::new(candidate.start, candidate.end, "CONTACT"))
+    {
+        *contact = candidate;
+    } else if !spans.iter().any(|s| s.overlaps(&candidate)) {
+        spans.push(candidate);
+    }
+}
+
 /// Only extend an explicit earlier amount under a financial verb and a
 /// bounded integer. Currency ambiguity is resolved by the regular offer pass.
 pub(crate) fn corroborate_amounts(
@@ -280,10 +294,8 @@ pub(crate) fn corroborate_amounts(
             for m in p.regex["BARE_REPLY"].groups(text)? {
                 let n = field(&m, "value")?;
                 let bare = Span::new(n.start(), n.end(), "MONEY");
-                if !spans.iter().any(|s| s.overlaps(&bare))
-                    && anchors.contains(&amount(p, n.as_str())?.value)
-                {
-                    spans.push(bare);
+                if anchors.contains(&amount(p, n.as_str())?.value) {
+                    add_amount(text, spans, bare);
                 }
             }
             spans.sort_unstable();

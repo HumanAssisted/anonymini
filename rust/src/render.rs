@@ -334,6 +334,11 @@ impl<'a> Renderer<'a> {
             if s.kind == "DETAIL" && p.regex["DANGLING"].has(raw)? {
                 return Err("recognition");
             }
+            if matches!(s.kind, "ACCOUNT" | "ID" | "CONTACT")
+                && p.regex["IDENTIFIER_TAIL"].begins(&text[s.end..])?
+            {
+                return Err("residual");
+            }
             let copied = &text[offset..s.start];
             leftover |= p.regex["RESIDUAL"].has(copied)?;
             result.push_str(copied);
