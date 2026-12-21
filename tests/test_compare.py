@@ -546,6 +546,23 @@ class ComparisonTests(unittest.TestCase):
             k["targets"] = 0
         self.assertEqual(compare_row(leaked, failed)["raw_complete_losses"], 1)
 
+    def test_previous_count_changes_keep_direction_language_and_sparse_fields(self):
+        from evaluation.compare import previous_deltas
+
+        def earlier(totals, en, sv):
+            report = {
+                "transfer": totals,
+                "language": {"transfer": {"en": en, "sv": sv}},
+            }
+            return Mock(pair={"earlier": report})
+
+        left = earlier({"exact": 2, "unsafe_return": 1}, {"unsafe_return": 1}, {"exact": 2})
+        right = earlier({"exact": 3, "exposed": 1}, {"exact": 2}, {"exact": 1, "exposed": 1})
+        change = previous_deltas(left, right)["transfer"]
+        self.assertEqual(change["all"], {"exact": 1, "exposed": 1, "unsafe_return": -1})
+        self.assertEqual(change["en"], {"exact": 2, "unsafe_return": -1})
+        self.assertEqual(change["sv"], {"exact": -1, "exposed": 1})
+
     def test_safety_and_usefulness_transitions_are_not_netted_together(self):
         from evaluation import compare, pairs
 
@@ -757,6 +774,11 @@ class ComparisonTests(unittest.TestCase):
                 meta = header["model"]
                 save(path / "run.json", header)
                 rows = [["presidio", "en", 0, *measure(d, model)] for d in (doc, negative)]
+                if key == "rules":
+                    # Initial screening passed but the rules withheld the draft
+                    # before returning text. This cannot serve as a latency control.
+                    with patch("evaluation.field._trace_draft", side_effect=Reject("ambiguous")):
+                        rows[0] = ["presidio", "en", 0, *measure(doc, None)]
                 usage = {"peak_mib": 2, "free_gib": 25.0}
                 save(
                     path / "0000.json.gz",
@@ -857,6 +879,7 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(report["bootstrap"]["all"]["groups"], 1)
             self.assertIsNone(report["runs"]["rules"]["overall"]["raw_completion_after_screen"])
             self.assertEqual(report["runs"]["rules"]["resource"]["screen_passed"]["n"], 2)
+            self.assertEqual(report["paired_270m_vs_rules"]["270m-1729"]["common_latency"]["n"], 1)
             self.assertEqual(report["size"]["1b"]["pooled"]["full_per_positive"], 1)
             for item in report["paired_1b_vs_270m"].values():
                 self.assertEqual(item["documents"]["all"]["both_negative_returned"], 1)

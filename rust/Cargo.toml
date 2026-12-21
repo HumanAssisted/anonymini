@@ -13,6 +13,9 @@ default = ["accelerate"]
 accelerate = ["dep:anonymini-accelerate"]
 openblas = ["dep:anonymini-openblas"]
 
+[build-dependencies]
+sha2 = "0.11"
+
 [dependencies]
 fancy-regex = "0.21"
 getrandom = "0.4"

@@ -330,6 +330,7 @@ def fingerprint():
             "evaluation/sources.py",
             "evaluation/sources.json",
             "research/resources.py",
+            "rust/build.rs",
             "rust/Cargo.toml",
             "rust/Cargo.lock",
             "rust/accelerate/Cargo.toml",
@@ -433,6 +434,16 @@ def output_directory(output):
             parent.mkdir(mode=0o700, exist_ok=True)
 
 
+def worker_end_ns(report):
+    # worker_wall_s was measured from the same monotonic start, in nanoseconds.
+    return report["started_ns"] + round(report["worker_wall_s"] * 1e9)
+
+
+def single_core_usage(cpu_s, wall_s):
+    """Flag sustained use of more than one core. Allow timer noise on short runs."""
+    return cpu_s <= wall_s * 1.1 + 0.05
+
+
 def reference_run(path, protocol):
     """Reject a stale or incomplete reference before loading a model."""
     if not path.is_file() or path.stat().st_size > 16 * 2**20:
@@ -450,7 +461,7 @@ def reference_run(path, protocol):
         raise ValueError("different benchmark protocol") from None
     if (
         any(reference.get(k) != v for k, v in protocol.items())
-        or reference["started_ns"] >= time.monotonic_ns()
+        or worker_end_ns(reference) > time.monotonic_ns()
     ):
         raise ValueError("different benchmark protocol")
     return reference

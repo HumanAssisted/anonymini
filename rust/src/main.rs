@@ -118,6 +118,7 @@ fn main() -> ExitCode {
             "backend": anonymini::BACKEND,
             "debug_assertions": cfg!(debug_assertions),
             "default_sha256": ADAPTER_SHA256,
+            "source_sha256": env!("ANONYMINI_SOURCE_SHA256"),
         });
         return match writeln!(io::stdout().lock(), "{info}") {
             Ok(()) => ExitCode::SUCCESS,

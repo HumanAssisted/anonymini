@@ -189,6 +189,7 @@ fn report_build_without_reading_weights_or_requests() {
             "version": env!("CARGO_PKG_VERSION"),
             "debug_assertions": cfg!(debug_assertions),
             "default_sha256": anonymini::ADAPTER_SHA256,
+            "source_sha256": env!("ANONYMINI_SOURCE_SHA256"),
         }),
     );
 }

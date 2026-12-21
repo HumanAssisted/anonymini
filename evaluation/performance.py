@@ -20,6 +20,8 @@ from .native import (
     digest,
     encoded,
     fingerprint,
+    single_core_usage,
+    worker_end_ns,
 )
 
 SHA256 = re.compile("[a-f0-9]{64}")
@@ -86,6 +88,9 @@ def clean(report, n):
     measurements["cpu_per_wall"] = round(
         measurements["worker_cpu_s"] / measurements["worker_wall_s"], 4
     )
+    measurements["within_cpu_budget"] = single_core_usage(
+        measurements["worker_cpu_s"], measurements["worker_wall_s"]
+    )
     samples = [positive(v) for v in report["rss_mib"]]
     if len(samples) < 2 or measurements["ready_ms"] < measurements["load_ms"]:
         raise ValueError("missing startup data")
@@ -141,6 +146,10 @@ def clean(report, n):
         or len({r[1] for r in report["rows"]}) != SUITES["latency"]
     ):
         raise ValueError("unbalanced latency fixtures")
+    if report["suite"] == "latency" and any(
+        row[0] == "near_limit" and row[2] != "review" for row in report["rows"]
+    ):
+        raise ValueError("near-limit request did not complete")
     if sum(sample["count"] for sample in parts.values()) != n:
         raise ValueError("invalid turn counts")
     return measurements
@@ -213,7 +222,7 @@ def validate(report, *, native):
         or version[:2] != [3, 11]
         or any(type(v) is not int or v < 0 for v in version)
         or type(report["started_ns"]) is not int
-        or report["started_ns"] <= 0
+        or not 0 < report["started_ns"] < 2**63
         or type(report["nice"]) is not int
         or report["nice"] != (20 if system == "Darwin" else 19)
         or report["adapter_sha256"] != ADAPTER
@@ -239,7 +248,23 @@ def validate(report, *, native):
     outcomes(rows)
     if repeats > 1 and any(row != rows[i % SUITES[suite]] for i, row in enumerate(rows)):
         raise ValueError("inconsistent repeated fixture")
-    return clean(report, n)
+    measurements = clean(report, n)
+    if not report["started_ns"] < worker_end_ns(report) < 2**63:
+        raise ValueError("invalid worker interval")
+    return measurements
+
+
+def record_interval(intervals, report):
+    """Allow reuse of one identical Python reference, never concurrent timings."""
+    start, end = report["started_ns"], worker_end_ns(report)
+    boot = report["boot_sha256"]
+    reference = digest(encoded(report)) if report["backend"] == "python" else None
+    for old_boot, left, right, old_reference in intervals:
+        if old_boot == boot and start < right and left < end:
+            if reference and old_reference == reference:
+                return
+            raise ValueError("overlapping worker runs")
+    intervals.append((boot, start, end, reference))
 
 
 def trial(reference, native, implementation):
@@ -251,6 +276,9 @@ def trial(reference, native, implementation):
         or reference["started_ns"] == native["started_ns"]
     ):
         raise ValueError("different benchmark protocols")
+    first, second = sorted((reference, native), key=lambda r: r["started_ns"])
+    if worker_end_ns(first) > second["started_ns"]:
+        raise ValueError("overlapping worker runs")
     parity, differences = compare(reference["rows"], native["rows"])
     if "deferred" not in native and (
         reference["started_ns"] >= native["started_ns"]
@@ -258,6 +286,7 @@ def trial(reference, native, implementation):
         or encoded(native["differences"]) != encoded(differences)
     ):
         raise ValueError("inconsistent comparison")
+    comparable = not differences and python["within_cpu_budget"] and rust["within_cpu_budget"]
     comparisons = {}
     for group in ("single_turn", "multiple_turn", "review_only", "abstain_only"):
         if group.endswith("_turn") and python.get(group, {}).get("count") != rust.get(
@@ -265,7 +294,7 @@ def trial(reference, native, implementation):
         ).get("count"):
             raise ValueError("mismatched turn counts")
         # Compare subgroups only when the same requests had the same dispositions.
-        if group in python and group in rust and not differences:
+        if group in python and group in rust and comparable:
             comparisons[group] = round(python[group]["p50_ms"] / rust[group]["p50_ms"], 3)
     # Count a mismatching fixture once regardless of the number of passes.
     # Both sides have identical, independently validated repeated rows.
@@ -296,10 +325,10 @@ def trial(reference, native, implementation):
         "rust_outcomes": outcomes(native["rows"]),
         "parity": parity,
         "median_ratio_python_over_rust": None
-        if differences
+        if not comparable
         else round(python["review"]["p50_ms"] / rust["review"]["p50_ms"], 3),
         "throughput_ratio_rust_over_python": None
-        if differences
+        if not comparable
         else round(rust["review"]["views_per_s"] / python["review"]["views_per_s"], 3),
     }
 
@@ -314,13 +343,17 @@ def main():
     code = fingerprint()
     results = []
     seen = set()
+    intervals = []
     for reference, rust in args.pair:
+        python = strict_json(reference.read_bytes())
         native = strict_json(rust.read_bytes())
-        result = trial(strict_json(reference.read_bytes()), native, code)
+        result = trial(python, native, code)
         identity = (native["boot_sha256"], native["started_ns"])
         if identity in seen:
             raise ValueError("duplicate native run")
         seen.add(identity)
+        record_interval(intervals, python)
+        record_interval(intervals, native)
         results.append(result)
     reuse = Counter(r["reference_id"] for r in results)
     for result in results:

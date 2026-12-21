@@ -33,6 +33,8 @@ from .native import (
     output_directory,
     private,
     runtime_versions,
+    rust_revision,
+    single_core_usage,
     summary,
 )
 
@@ -69,6 +71,7 @@ def build_info(runner):
         "debug_assertions",
         "version",
         "default_sha256",
+        "source_sha256",
     }:
         raise ValueError("unexpected CPU build")
     backend = info.get("backend")
@@ -78,9 +81,10 @@ def build_info(runner):
         or info.get("debug_assertions") is not False
         or info.get("version") != version
         or info.get("default_sha256") != ADAPTER
+        or info.get("source_sha256") != rust_revision()
     ):
         raise ValueError("unexpected CPU build")
-    return {"backend": backend, "version": version, "debug_assertions": False}
+    return info
 
 
 def invoke(command, raw, expected):
@@ -121,9 +125,13 @@ def isolated(command, raw, expected):
     if p.returncode or p.stderr:
         raise ValueError("unexpected CLI measurement failure")
     duration, result, peak, cpu = strict_json(p.stdout)
-    if peak <= 0 or cpu <= 0:
+    if type(duration) is not int or duration <= 0 or peak <= 0 or cpu <= 0:
         raise ValueError("missing CLI usage")
     return duration, result, round(peak, 1), round(cpu, 6)
+
+
+def startup_sources():
+    return {**fingerprint(), "evaluation/startup.py": digest(Path(__file__).read_bytes())}
 
 
 def measure(runner, adapter, output, passes):
@@ -132,8 +140,7 @@ def measure(runner, adapter, output, passes):
         "python": [sys.executable, "-m", "anonymini", *args],
         "rust": [str(runner.resolve()), *args],
     }
-    code = fingerprint()
-    code["evaluation/startup.py"] = digest(Path(__file__).read_bytes())
+    code = startup_sources()
     runner_sha = digest(runner.read_bytes())
     build = build_info(runner)
     trials = {}
@@ -154,7 +161,13 @@ def measure(runner, adapter, output, passes):
                 if i >= 0:
                     times[backend].append(elapsed)
                     usage[backend].append(
-                        {"wall_ms": round(elapsed / 1e6, 3), "peak_mib": peak, "cpu_s": cpu}
+                        {
+                            "wall_ms": round(elapsed / 1e6, 3),
+                            "peak_mib": peak,
+                            "cpu_s": cpu,
+                            "cpu_per_wall": round(cpu / (elapsed / 1e9), 4),
+                            "within_cpu_budget": single_core_usage(cpu, elapsed / 1e9),
+                        }
                     )
         trials[fixture] = {
             "outcome": expected,
@@ -163,9 +176,7 @@ def measure(runner, adapter, output, passes):
             "python": summary(times["python"]),
             "rust": summary(times["rust"]),
         }
-    if runner_sha != digest(runner.read_bytes()) or any(
-        digest((ROOT / path).read_bytes()) != pin for path, pin in code.items()
-    ):
+    if runner_sha != digest(runner.read_bytes()) or code != startup_sources():
         raise ValueError("benchmark implementation changed")
     report = {
         "build": build,

@@ -17,7 +17,7 @@ def reference_sample():
         "backend": "python",
         "runner_sha256": None,
         "debug_assertions": None,
-        "started_ns": 10,
+        "started_ns": 10_000_000_000,
         "libraries": dict.fromkeys(LIBRARIES, "1.2.3"),
         "monitor_swap": True,
         "worker_wall_s": 1.0,
@@ -86,6 +86,34 @@ class NativeTests(unittest.TestCase):
         ):
             invoke(["runner"], b"{}", "instruction")
 
+    def test_isolated_cli_usage_covers_a_fresh_subprocess(self):
+        import sys
+
+        from evaluation.startup import isolated
+
+        script = (
+            "import sys; sys.stdin.buffer.read();"
+            """print('{"status":"abstain","reason":"instruction"}');"""
+            "sys.exit(2)"
+        )
+        duration, result, peak, cpu = isolated(
+            [sys.executable, "-B", "-S", "-c", script], encoded(private("test")), "instruction"
+        )
+        self.assertEqual(result, ["instruction", None])
+        self.assertGreater(min(duration, peak, cpu), 0)
+
+    def test_rust_build_fingerprint_matches_full_input_list(self):
+        import re
+
+        from evaluation.native import ROOT, fingerprint
+
+        body = (
+            (ROOT / "rust/build.rs").read_text().split("include_sources!(", 1)[1].split(");", 1)[0]
+        )
+        declared = re.findall(r'"([^"]+)"', body)
+        expected = [path[5:] for path in sorted(fingerprint()) if path.startswith("rust/")]
+        self.assertEqual(declared, expected)
+
     def test_startup_checks_the_cli_build_and_creates_private_output_folder(self):
         import os
         import tempfile
@@ -93,7 +121,7 @@ class NativeTests(unittest.TestCase):
         from subprocess import CompletedProcess
         from unittest.mock import patch
 
-        from evaluation.native import ADAPTER
+        from evaluation.native import ADAPTER, rust_revision
         from evaluation.startup import build_info, main
 
         valid = {
@@ -101,11 +129,17 @@ class NativeTests(unittest.TestCase):
             "version": "0.2.0",
             "backend": "portable",
             "default_sha256": ADAPTER,
+            "source_sha256": rust_revision(),
         }
         with patch("evaluation.startup.subprocess.run") as run:
             run.return_value = CompletedProcess([], 0, encoded(valid))
             self.assertEqual(build_info(Path("runner"))["backend"], "portable")
+            missing = {k: v for k, v in valid.items() if k != "source_sha256"}
+            run.return_value = CompletedProcess([], 0, encoded(missing))
+            with self.assertRaisesRegex(ValueError, "unexpected CPU build"):
+                build_info(Path("runner"))
             for bad in (
+                {"source_sha256": "0" * 64},
                 {"debug_assertions": True},
                 {"version": "0"},
                 {"backend": "unknown"},
@@ -162,7 +196,7 @@ class NativeTests(unittest.TestCase):
 
         def measurement(command, raw, expected):
             calls.append(("rust" if command[0].endswith("runner") else "python", expected))
-            return 1000000 * len(calls), [expected, "digest"], 234, 0.24
+            return 1000000 * len(calls), [expected, "digest"], 234, 0.002
 
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -187,6 +221,8 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(data["trials"]["city"]["python"]["count"], 2)
         self.assertEqual([v["wall_ms"] for v in data["trials"]["city"]["passes"]["rust"]], [4, 5])
         self.assertEqual(data["trials"]["token_limit"]["outcome"], "size")
+        self.assertEqual(data["trials"]["city"]["passes"]["rust"][0]["cpu_per_wall"], 0.5)
+        self.assertTrue(data["trials"]["city"]["passes"]["rust"][0]["within_cpu_budget"])
         self.assertNotIn("digest", str(data))
 
     def test_reference_protocol_and_worker_identity_are_checked_early(self):
@@ -318,7 +354,7 @@ class NativeTests(unittest.TestCase):
         native = {
             **deepcopy(python),
             "backend": "openblas",
-            "started_ns": 15,
+            "started_ns": 15_000_000_000,
             "debug_assertions": False,
             "parity": {"exact": 13},
             "runner_sha256": "f" * 64,
@@ -330,7 +366,18 @@ class NativeTests(unittest.TestCase):
         self.assertNotIn("c" * 64, str(result))
         self.assertEqual(result["first"], "python")
         self.assertEqual(result["subgroup_median_ratio_python_over_rust"]["review_only"], 1)
-        deferred = {**native, "started_ns": 5, "deferred": True}
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            trial(python, {**native, "started_ns": 10_500_000_000}, {})
+        for left, right in (
+            ({**python, "worker_cpu_s": 3.0}, native),
+            (python, {**native, "worker_cpu_s": 3.0}),
+        ):
+            over = trial(left, right, {})
+            self.assertIsNone(over["median_ratio_python_over_rust"])
+            self.assertIsNone(over["throughput_ratio_rust_over_python"])
+            self.assertEqual(over["subgroup_median_ratio_python_over_rust"], {})
+            self.assertEqual(over["parity"], {"exact": 13})
+        deferred = {**native, "started_ns": 5_000_000_000, "deferred": True}
         del deferred["parity"], deferred["differences"]
         other = trial(python, deferred, {})
         self.assertEqual(other["first"], "rust")
@@ -340,7 +387,7 @@ class NativeTests(unittest.TestCase):
             {"debug_assertions": True},
             {"deferred": True},
             {"deferred": 1},
-            {"started_ns": 10},
+            {"started_ns": python["started_ns"]},
             {"boot_sha256": "3" * 64},
             {"boot_sha256": None},
             {"groups": {"secret": sample}},
@@ -453,6 +500,14 @@ class NativeTests(unittest.TestCase):
             "review": summary([2345678] * (len(rows) - 5)),
             "abstain": summary([2345678] * 5),
         }
+        truncated = deepcopy(mismatched)
+        near = next(i for i, row in enumerate(rows) if row[0] == "near_limit")
+        for i in range(0, len(rows), 205):
+            truncated["rows"][i + 1][2:] = ["review", "c" * 64]
+            truncated["rows"][i + near][2:] = ["size", None]
+        truncated["outcomes"] = {"review": len(rows) - 5, "size": 5}
+        with self.assertRaisesRegex(ValueError, "near-limit"):
+            trial(warm, truncated, {})
         diff = trial(warm, mismatched, {})
         self.assertEqual(diff["mismatched_fixtures"], 2)
         self.assertEqual(diff["parity"]["extra_abstention"], 5)
@@ -548,7 +603,7 @@ class NativeTests(unittest.TestCase):
                 native = {
                     **reference,
                     "backend": "openblas",
-                    "started_ns": 13 + i,
+                    "started_ns": (13 + i) * 10**9,
                     "runner_sha256": "0" * 64,
                     "debug_assertions": False,
                     "deferred": True,
@@ -564,6 +619,15 @@ class NativeTests(unittest.TestCase):
                 patch("sys.argv", cli + cli[-3:]),
                 self.assertRaisesRegex(ValueError, "duplicate native"),
             ):
+                performance.main()
+            path.write_bytes(encoded({**native, "started_ns": 13_500_000_000}))
+            with patch("sys.argv", cli), self.assertRaisesRegex(ValueError, "overlapping"):
+                performance.main()
+            path.write_bytes(encoded(native))
+            alternate = Path(tmp) / "another"
+            alternate.write_bytes(encoded({**reference, "worker_cpu_s": 0.6}))
+            cli[-2] = str(alternate)
+            with patch("sys.argv", cli), self.assertRaisesRegex(ValueError, "overlapping"):
                 performance.main()
 
     def test_export_matches_checked_in_policy(self):
