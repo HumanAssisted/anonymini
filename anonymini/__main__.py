@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import sys
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, suppress
 
 from .schema import LANGUAGES, MAX_BYTES, MAX_TURNS, Reject, View, parse, strict_json
 
@@ -47,16 +47,29 @@ def _text_view(raw: bytes, language: str) -> View:
 @contextmanager
 def _quiet_dependencies():
     """Single-process CLI only. Native code can write directly to descriptor 2."""
+    original = sys.stderr
+
+    def flush_original():
+        if original is not None:
+            with suppress(OSError, ValueError):
+                original.flush()
+
+    flush_original()
     with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
         previous = os.dup(2)
         try:
             inherited = os.get_inheritable(2)
-            os.dup2(sink.fileno(), 2, inheritable=False)
+            # Helpers inheriting fd 2 must get /dev/null, never a closed
+            # descriptor that a later open could silently reuse.
+            os.dup2(sink.fileno(), 2, inheritable=True)
             try:
                 with redirect_stderr(sink):
                     yield
             finally:
-                os.dup2(previous, 2, inheritable=inherited)
+                try:
+                    flush_original()
+                finally:
+                    os.dup2(previous, 2, inheritable=inherited)
         finally:
             os.close(previous)
 
@@ -98,7 +111,10 @@ def main() -> int:
                 from .model import load
 
                 detector = load(args.adapter, expected_sha256=args.expected_sha256)
-                response = draft(view, detector)
+                try:
+                    response = draft(view, detector)
+                finally:
+                    del detector
         else:
             response = draft(view)
     except Reject as exc:

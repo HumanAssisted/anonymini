@@ -145,6 +145,12 @@ en ett jag det den för med som min och mitt vi att du på är hos
 PREFIXES = {clean(word) for word in NON_NAMES} | FUNCTION_WORDS
 
 
+# A phone's parentheses and a signed amount may be meaningful. Keep
+# structural delimiters outside other predictions, including quoted names.
+EDGE = '.,;:!?¿¡"“”«» \t'
+DELIMITERS = EDGE + "()"
+
+
 def refine(text, s):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
@@ -158,14 +164,15 @@ def refine(text, s):
         prefix = re.match(r"(?:at|to|on|på|till|al|a) +(?=[+\d(])", text[a:b], re.I)
         if prefix:
             a += prefix.end()
-    if s.kind in {"PERSON", "PLACE", "ORG", "JOB", "DETAIL", "EVENT", "DATE", "ETHNICITY"}:
-        while a < b and text[a] in ".,;:!?() \t":
+    if s.kind not in {"MONEY", "AGE"}:
+        punctuation = EDGE if s.kind in DIRECT else DELIMITERS
+        while a < b and text[a] in punctuation:
             a += 1
-        while a < b and text[b - 1] in ".,;:!?() \t":
+        while a < b and text[b - 1] in punctuation:
             b -= 1
     if s.kind == "PERSON" and clean(text[a:b]).endswith("'s"):
         b -= 2
-        if b == a or text[b - 1] in ".,;:!?() \t" or clean(text[a:b]).endswith("'s"):
+        if b == a or text[b - 1] in DELIMITERS or clean(text[a:b]).endswith("'s"):
             raise Reject("ambiguous")
     if s.kind == "DETAIL":
         if PRODUCT_HEAD.match(text[b:]) and (product := PRODUCT_MODIFIER.fullmatch(text[a:b])):

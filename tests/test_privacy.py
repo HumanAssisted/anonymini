@@ -24,6 +24,10 @@ class PrivacyTests(unittest.TestCase):
             "Stᴏckholm",
             "ꜱtockholm",
             "\U0001fae8",
+            "I kept a pr\U0001f158vate key.",
+            "My p\U0001f170ssword is secret.",
+            "Meet in St\U0001f17eckholm.",
+            "".join(chr(0x1F1E6 + ord(c) - 65) for c in "STOCKHOLM"),
         ):
             with self.subTest(text=text), self.assertRaisesRegex(Reject, "unsafe_unicode"):
                 render(text, detector=NoInference())
@@ -123,6 +127,15 @@ class PrivacyTests(unittest.TestCase):
             ("El {} de nadie.", "mecánico del coche", "es"),
             ("Soy {} de momento.", "fabricante de violines", "es"),
             ("Soy {} de esos clientes.", "fabricante de violines", "es"),
+            ("Soy {} de unos clientes.", "fabricante de violines", "es"),
+            ("Soy {} de algunos vecinos.", "fabricante de violines", "es"),
+            ("Soy {} de otros clientes.", "fabricante de violines", "es"),
+            ("El {} del vecino.", "mecánico del coche", "es"),
+            ("El {} de la vecina.", "mecánico del coche", "es"),
+            ("Jag var anställd som {} av föreningen.", "snickare", "sv"),
+            ("Jag var anställd som {} av kommunen.", "snickare", "sv"),
+            ("Jag arbetade som {} av privata skäl.", "snickare", "sv"),
+            ("Jag arbetade som {} av ekonomiska skäl.", "snickare", "sv"),
             ("Soy {} dañados.", "fabricante de violines", "es"),
             ("Soy {} firmados.", "diseñador de contratos", "es"),
             ("Jag arbetade som {} av mitt eget val.", "snickare", "sv"),
@@ -135,6 +148,23 @@ class PrivacyTests(unittest.TestCase):
                 self.assertEqual(
                     render(template.format(job), language=lang), [template.format("[JOB_1]")]
                 )
+
+    def test_local_reputation_can_reveal_a_person_across_turns(self):
+        for lang, text in (
+            ("en", "I am known in the village for opening the first floating jazz museum."),
+            ("sv", "Jag är känd över hela ön för att laga karuseller."),
+            ("es", "Soy conocida en el barrio por tallar los remos del faro."),
+        ):
+            with self.subTest(lang=lang), self.assertRaisesRegex(Reject, "recognition"):
+                render(text, detector=NoInference(), language=lang)
+        with self.assertRaisesRegex(Reject, "recognition"):
+            render(
+                "I am known in the village",
+                "for opening the floating museum.",
+                detector=NoInference(),
+            )
+        ordinary = "The cost was known in advance for both offers."
+        self.assertEqual(render(ordinary), [ordinary])
 
     def test_question_words_and_impersonal_subjects_are_not_actors(self):
         for lang, first, followup in (

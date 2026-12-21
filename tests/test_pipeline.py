@@ -366,7 +366,13 @@ class BoundaryTests(unittest.TestCase):
 import os, sys, types
 from anonymini.__main__ import main
 from anonymini.schema import Reject
+import subprocess
+original = sys.stderr
 def load(*args, **kwargs):
+    child=subprocess.run([sys.executable,"-c","import os; os.fstat(2); os.write(2, b'child-path')"])
+    if child.returncode:
+        raise RuntimeError()
+    original.write("buffered-path")
     os.write(2, b"private-path")
     sys.stderr.write("private-" + chr(0xe9))
     raise Reject("incompatible_adapter")

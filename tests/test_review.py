@@ -401,6 +401,29 @@ class ReviewRegressions(unittest.TestCase):
             ["I am [ETHNICITY_1]. I want an apology, not a payment."],
         )
 
+    def test_detector_boundaries_preserve_quotes_and_sentence_punctuation(self):
+        for lang, text, bounds, kind, expected in (
+            ("es", "¿Madrid?", (0, 7), "PLACE", "¿una ciudad grande de España?"),
+            ("es", "¿Vasco?", (0, 6), "ETHNICITY", "¿[ETHNICITY_1]?"),
+            ("en", 'She said "Basque".', (9, 17), "ETHNICITY", 'She said "[ETHNICITY_1]".'),
+            (
+                "en",
+                "Please wait fifteen days. Then reply.",
+                (12, 25),
+                "DURATION",
+                "Please wait [DURATION_DAYS_1]. Then reply.",
+            ),
+        ):
+
+            class Detector:
+                def detect(self, text, bounds=bounds, kind=kind):
+                    return [Span(*bounds, kind)]
+
+            with self.subTest(kind=kind):
+                self.assertEqual(render(text, language=lang, detector=Detector()), [expected])
+        for kind in ("ID", "ADDRESS", "CONTACT", "ACCOUNT"):
+            self.assertEqual(refine("«sample».", Span(0, 9, kind)), Span(1, 7, kind))
+
     def test_relative_schedule_and_units_are_preserved(self):
         for words in ("weekend", "next week", "another", "fines de semana", "helgen", "mañana"):
             for kind in ("DATE", "DURATION", "DETAIL"):

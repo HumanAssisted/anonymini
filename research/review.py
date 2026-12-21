@@ -4,7 +4,7 @@ import argparse
 from dataclasses import asdict
 from pathlib import Path
 
-from anonymini.pipeline import Renderer, protected
+from anonymini.pipeline import DELIMITERS, DIRECT, EDGE, Renderer, protected
 from anonymini.rules import deterministic, screen
 from anonymini.schema import Reject, Span, checked, parse, strict_json
 
@@ -138,6 +138,9 @@ def reviewed(split, path=None, *, require_all=False):
                         raise Reject("review_alignment")
                     if span not in seeds and protected(value, span.kind):
                         raise Reject("review_meaning")
+                    if span.kind not in {"MONEY", "AGE"} and span not in seeds:
+                        if value.strip(EDGE if span.kind in DIRECT else DELIMITERS) != value:
+                            raise Reject("policy_mismatch")
                 # Every original mention must retain its own covering span.
                 # Fusing two can erase who did what between the mentions.
                 used = set()

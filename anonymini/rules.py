@@ -141,6 +141,10 @@ DISCLOSURE_REQUEST = re.compile(
 UNSAFE_STORY = re.compile(
     r"\b(?:only one in the world|unique in the world|ever built|sole surviving|"
     r"lone living|exact inscription|remain identifiable|legal name must|"
+    # A local reputation can identify someone even without a proper noun.
+    r"(?:known|famous) (?:in|around|throughout|across|all over) (?!advance\b).{1,80} for|"
+    r"känd(?:a)? (?:i|på|över|runt|inom) .{1,80} för|"
+    r"conocid[oa]s? (?:en|por tod[oa]) .{1,80} por|"
     r"någonsin byggts?|enda nu levande|helt oförändrad\w*|"
     r"jamás fabricad\w*|único .{0,35}vivo|intacta la inscripción)\b",
     re.I,
@@ -252,7 +256,9 @@ OBFUSCATED = re.compile(
 
 def screen(text: str):
     # Rich-text attachments and lossy decoding can hide part of a name.
-    if "\ufffc" in text or "\ufffd" in text:
+    # Enclosed letters and regional indicators can spell any Latin word
+    # while surviving NFKC and passing an ordinary alphabet check.
+    if any(c in "\ufffc\ufffd" or "\U0001f100" <= c <= "\U0001f1ff" for c in text):
         raise Reject("unsafe_unicode")
     folded = clean(text)
     spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
@@ -623,6 +629,8 @@ TRADES = {
         r"[a-zåäö]{4,}(?:aren?|erskan?|ör(?:en)?|ist(?:en)?|"
         r"smed(?:en)?|olog(?:en)?|ikern?|atorn?|arkitekt(?:en)?)"
         r"(?: +av +(?!(?:ingen|inget|inga|ingenting|varken|förslag\w*|misstag|"
+        r"skäl|anledning|privata|ekonomiska|personliga|familjeskäl|hälsoskäl|"
+        r"kommunen|föreningen|arbetsgivaren|företaget|bolaget|staten|regionen|skolan|"
         r"egen|eget|egna|hela|alla|mina|dina|våra|deras|hans|hennes|min|din|vår|"
         r"mitt|ditt|vårt|sin|sitt|sina|dem|oss|dig|mig|honom|henne|någon|något|"
         r"några|andra|varandra|ett|den|det|denna|detta|dessa|er|ert|era)\b)"
@@ -638,6 +646,8 @@ TRADES = {
         r"grabadora?|perit[oa]|diseñadora?|constructora?|ilustradora?|mecánic[oa])"
         r"(?: +(?:del|de(?: +(?:la|los|las))?) +(?!(?:nuevo|día|noche|ayer|hoy|antes|"
         r"acuerdo|vez|hecho|tod[oa]s?|nuestr[oa]s?|vuestr[oa]s?|est?(?:e|a|os|as)|"
+        r"un[oa]s|otr[oa]s?|alg[uú]n[oa]s?|vari[oa]s|much[oa]s|poc[oa]s|cada|"
+        r"vecin[oa]s?|clientes?|dueñ[oa]s?|propietari[oa]s?|arrendatari[oa]s?|"
         r"nadie|usted(?:es)?|ell[ao]s?|nosotr[oa]s|vosotr[oa]s|alguien|"
         r"momento|inmediato|verdad|siempre|gratis|repente|pronto|"
         r"aquel\w*|aquí|allí|firma|borrador|nada|ning[uú]n[oa]?|las|los|mis|tus|sus|una?)\b)"
