@@ -248,7 +248,7 @@ def detail_kind(source, language):
 
 # A bounded high-precision seed for luggage with unusual hardware or decoration.
 # Ordinary damage, a request to return a bag and the attached terms stay visible.
-_SV_DET = r"(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett)"
+_SV_DET = r"(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|sin|sitt|er|ert|en|ett)"
 _SV_MODIFIER = (
     r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)?"
     r"(?:blå(?:a|tt)?|grön[at]?|röda?|rött|gul[at]?|orangea?|svarta?|vit[at]?|grå(?:a|tt)?|lila|brun[at]?|rosa)|"

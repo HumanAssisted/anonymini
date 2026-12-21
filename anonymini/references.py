@@ -62,9 +62,9 @@ _REF = {
         re.I,
     ),
     "sv": re.compile(
-        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?)?"
+        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|en|ett) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?)?"
         rf"(?:{_ALIASES['sv']})\b|"
-        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett|ingen|inget|annan|annat|andra) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?"
+        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|en|ett|ingen|inget|annan|annat|andra) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?"
         rf"(?:{_SV_OWNED})\b|{_ELLIPSIS['sv'].pattern}",
         re.I,
     ),
@@ -74,7 +74,7 @@ _REF = {
     ),
 }
 _OWNER = re.compile(
-    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +",
+    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra) +",
     re.I,
 )
 _INDEFINITE = {
@@ -95,12 +95,27 @@ _INDEFINITE = {
     "andra",
 }
 _QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
+# A speaker who checks or stores the only item in a paragraph may
+# immediately refer back to it as "my bag". Seeing an object (or someone
+# else storing it) provides no such evidence. Never export that inference.
+_CUSTODY = {
+    "en": re.compile(
+        r"(?:^|[.!?] +)I +(?:left|checked|stored|packed|brought|dropped off|handed in) +$", re.I
+    ),
+    "sv": re.compile(
+        r"(?:^|[.!?] +)jag +(?:lämnade|checkade in|ställde|lade|packade|tog med) +$", re.I
+    ),
+    "es": re.compile(
+        r"(?:^|[.!?] +)(?:yo +)?(?:dejé|facturé|guardé|empaqué|traje|entregué) +$", re.I
+    ),
+}
 # A compound modifier does not establish an object mention ("the bag maker").
 _FOLLOWS = re.compile(
     r"^(?:$|[.,!?;:]| +(?:is|are|was|were|had|has|needs?|arrived|returned|went|came|belongs?|broke|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|"
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
     r"before|after|unless|until|without|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
-    r"once|twice|repaired|fixed|cleaned|replaced|refunded|delivered|behind|beside|"
+    r"once|twice|behind|beside|home|away|out|inside|outside|"
+    r"(?:[^\W\d_]{2,}ly +)?(?:[^\W\d_]{3,}ed|broke|fell|went|came|got|was|is)|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
     re.I,
 )
@@ -110,11 +125,13 @@ _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
         r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
+        r"gick|går|skulle|höll|hänger|kommit|föll|hem|hemma|borta|[^\W\d_]{3,}ades?|"
         r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|igen|ännu|redan|idag|igår|imorgon|bredvid|bakom|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
         re.I,
     ),
     "es": re.compile(
         r"^(?:$|[.,!?;:]| +(?:es|está|era|estaba|sigue|seguía|llegó|volvió|regresó|devolvieron|fue|quedó|queda|quedaba|se quedó|estuvo|desapareció|tiene|necesita|tengo|puede|puedes|"
+        r"enter[ao]|intact[ao]|ha|había|tendrá|será|se|[^\W\d_]{3,}(?:aron|ieron|aba|aban|ió|ó)|"
         r"aquí|allí|hoy|mañana|ayer|después|luego|antes|más|también|junto|detrás|delante|cerca|debajo|si|y|o|pero|para|por|sin|desde|hasta|ahora|primero|primera|en|a|al)\b)",
         re.I,
     ),
@@ -151,9 +168,9 @@ def _article(value, lang):
         return "the"
     first = value.split(" ", 1)[0]
     if lang == "sv":
-        if first in {"mitt", "ditt", "vårt", "ett", "det"}:
+        if first in {"mitt", "ditt", "vårt", "sitt", "ert", "ett", "det"}:
             return "det"
-        if first in {"min", "din", "vår", "en", "den"}:
+        if first in {"min", "din", "vår", "sin", "er", "en", "den"}:
             return "den"
     elif first in {"el", "un", "ese", "nuestro", "la", "una", "esa", "nuestra"}:
         return "el" if first in {"el", "un", "ese", "nuestro"} else "la"
@@ -240,6 +257,10 @@ def _color(value, lang):
             "grått": "grå",
             "brunt": "brun",
         }.get(color, color.removesuffix("a"))
+    # Grammatical gender changes when "la maleta" becomes "el equipaje".
+    # Invariant hues such as naranja, rosa and violeta keep their final a.
+    if lang == "es" and color in {"roja", "blanca", "negra", "morada", "amarilla", "dorada"}:
+        color = color[:-1] + "o"
     return color, m["shade"].rstrip(" -")
 
 
@@ -255,6 +276,7 @@ class _Object:
     features: set[str] = field(default_factory=set)
     mark: str = ""
     quoted: bool = False
+    custody: bool = False
 
     @property
     def label(self):
@@ -262,7 +284,7 @@ class _Object:
 
 
 _PRECEDING_OWNER = re.compile(
-    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +$",
+    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra) +$",
     re.I,
 )
 
@@ -517,7 +539,19 @@ def object_links(view, groups):
                 # A neutral "the bag" may refer to the one item described
                 # as hers. Never bind that possession to a speaker.
                 and (item.owner is not None or (short and owner == ""))
-                and (not owner or not item.owner or item.owner == owner)
+                # Silence about who owns something is no evidence of possession.
+                and (
+                    not owner
+                    or item.owner == owner
+                    or (
+                        short
+                        and owner == turn.speaker
+                        and item.owner == ""
+                        and item.custody
+                        and item.first[0] == i
+                        and len(objects) == 1
+                    )
+                )
                 # A bare hue can refer to a more specific shade. A new
                 # shade needs its own evidence in the earlier description.
                 and (
@@ -570,12 +604,11 @@ def object_links(view, groups):
                     (i, s.start),
                     _article(value, lang),
                     quoted=quoted,
+                    custody=bool(_CUSTODY[lang].search(text[: s.start])),
                 )
                 if branded:
                     item.mark = clean(branded["mark"])
                 objects.append(item)
-            if owner and not item.owner:
-                item.owner = owner
             if not short:
                 item.descriptions.add(description)
                 parts = re.split(r"\b(?:with|bearing|med|con|que lleva) +", value, maxsplit=1)

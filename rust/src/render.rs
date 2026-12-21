@@ -344,7 +344,20 @@ impl<'a> Renderer<'a> {
             leftover |= p.regex["RESIDUAL"].has(copied)?;
             result.push_str(copied);
             let replacement = if let Some(link) = self.links.get(&(i, s)) {
-                if protected(p, raw, s.kind)? {
+                // "sin" is also a Spanish cue. Only exempt the exact
+                // retained Swedish possessive, never the concealed words.
+                let hidden = match raw.split_once(' ') {
+                    Some((word, rest))
+                        if self.lang == "sv"
+                            && s.kind == "DETAIL"
+                            && word.eq_ignore_ascii_case("sin")
+                            && link.starts_with(&raw[..word.len() + 1]) =>
+                    {
+                        rest
+                    }
+                    _ => raw,
+                };
+                if protected(p, hidden, s.kind)? {
                     return Err("meaning");
                 }
                 link.clone()

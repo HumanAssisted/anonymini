@@ -792,8 +792,21 @@ class Renderer:
                     elif clean(s.source(text)) in self.product_names:
                         kind = "PRODUCT_NAME"
                 replacement = self.replace(kind, s.source(text))
-            elif protected(s.source(text), s.kind):
-                raise Reject("meaning")
+            else:
+                # Swedish reflexive "sin" is copied verbatim. It coincides
+                # with a Spanish negation cue. Check everything we remove.
+                hidden = s.source(text)
+                first, space, rest = hidden.partition(" ")
+                if (
+                    LANGUAGES[self.index] == "sv"
+                    and s.kind == "DETAIL"
+                    and space
+                    and clean(first) == "sin"
+                    and replacement.startswith(first + space)
+                ):
+                    hidden = rest
+                if protected(hidden, s.kind):
+                    raise Reject("meaning")
             if s.kind == "PLACE" and LANGUAGES[self.index] == "es":
                 destinations.add(s.start + shift)
             shift += len(replacement) - (s.end - s.start)

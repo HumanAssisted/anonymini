@@ -22,8 +22,8 @@ fn article(p: &Policy, value: &str, lang: &str) -> Checked<&'static str> {
     }
     let first = value.split_whitespace().next().unwrap_or_default();
     match (lang, first) {
-        ("sv", "mitt" | "ditt" | "vårt" | "ett" | "det") => return Ok("det"),
-        ("sv", "min" | "din" | "vår" | "en" | "den") => return Ok("den"),
+        ("sv", "mitt" | "ditt" | "vårt" | "sitt" | "ert" | "ett" | "det") => return Ok("det"),
+        ("sv", "min" | "din" | "vår" | "sin" | "er" | "en" | "den") => return Ok("den"),
         ("es", "el" | "un" | "ese" | "nuestro") => return Ok("el"),
         ("es", "la" | "una" | "esa" | "nuestra") => return Ok("la"),
         _ => {}
@@ -115,6 +115,15 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<Option<Color>> {
         }
         .to_owned();
     }
+    if lang == "es"
+        && matches!(
+            color.as_str(),
+            "roja" | "blanca" | "negra" | "morada" | "amarilla" | "dorada"
+        )
+    {
+        color.pop();
+        color.push('o');
+    }
     Ok(Some(Color {
         hue: color,
         shade: field(&m, "shade")?
@@ -135,6 +144,7 @@ struct Object<'a> {
     features: HashSet<String>,
     mark: String,
     quoted: bool,
+    custody: bool,
 }
 
 fn owner<'a, 't>(
@@ -488,8 +498,13 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                         && !o.quoted
                         && (o.owner.is_some() || (short && role == Some("")))
                         && (role == Some("")
-                            || matches!(o.owner, None | Some(""))
-                            || o.owner == role)
+                            || o.owner == role
+                            || (short
+                                && role == Some(turn.speaker.as_str())
+                                && o.owner == Some("")
+                                && o.custody
+                                && o.first.0 == i
+                                && objects.len() == 1))
                         && tint
                             .as_ref()
                             .is_none_or(|c| o.color.as_ref().is_some_and(|o| c.refers_to(o))))
@@ -553,13 +568,11 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                     features: HashSet::new(),
                     mark: branded.map(|m| clean(m.value)).unwrap_or_default(),
                     quoted,
+                    custody: p.local("CUSTODY", lang)?.has(&text[..s.start])?,
                 });
                 objects.len() - 1
             };
             let item = &mut objects[index];
-            if role.is_some_and(|v| !v.is_empty()) && matches!(item.owner, None | Some("")) {
-                item.owner = role;
-            }
             if !short {
                 item.descriptions.insert(description);
                 if let Some(m) = rx!(r"\b(?:with|bearing|med|con|que lleva) +").find(&value)? {
