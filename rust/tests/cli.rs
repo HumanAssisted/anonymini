@@ -234,6 +234,10 @@ fn help_needs_no_input_or_weights() {
         "ANONYMINI_BASE_MBERT",
         "ANONYMINI_BASE_E2B",
         "--expected-sha256",
+        "TOKENIZERS_PARALLELISM=false",
+        "OPENBLAS_NUM_THREADS=1",
+        "OMP_NUM_THREADS=1",
+        "VECLIB_MAXIMUM_THREADS=1",
     ] {
         assert!(help.contains(option));
     }

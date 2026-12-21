@@ -306,7 +306,7 @@ mod tests {
             lora: update.then(|| (matrix(RANK, WIDTH, seed + 1), matrix(out, RANK, seed + 2))),
         };
         let norm = |size| Norm::direct(Array1::ones(size));
-        let layer = Block {
+        let mut layer = Block {
             input: norm(WIDTH),
             query: linear(HEADS * HEAD, 1usize, true),
             key: linear(HEAD, 5, false),
@@ -346,6 +346,18 @@ mod tests {
             let combined = 0..input.nrows();
             let joined = run(input.clone(), std::slice::from_ref(&combined));
             assert!((&packed - &joined).iter().any(|x| x.abs() > 0.001));
+            let query = layer.query.lora.take();
+            let value = layer.value.lora.take();
+            let mut base = input.clone();
+            layer.forward(
+                &mut base,
+                &rotary,
+                &sections,
+                &mut Workspace::new(input.nrows()),
+            );
+            assert!((&packed - &base).iter().any(|x| x.abs() > 0.0001));
+            layer.query.lora = query;
+            layer.value.lora = value;
         }
     }
 

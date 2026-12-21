@@ -148,7 +148,16 @@ fn main() -> ExitCode {
     if env::args_os().len() == 2 && env::args_os().nth(1).is_some_and(|a| a == "--help") {
         return match writeln!(
             io::stdout().lock(),
-            "anonymini [--base DIR] [--adapter DIR] [--size 270m|e2b|mbert] [--expected-sha256 PIN] [--text en|sv|es]\nThe default is 270m. Experimental e2b and mbert require --expected-sha256 and a complete local base.\nUse --build-info alone to inspect this CPU build without loading any weights.\nUse --base or ANONYMINI_BASE (270m), ANONYMINI_BASE_E2B (e2b), or ANONYMINI_BASE_MBERT (mbert). Use --adapter or ANONYMINI_ADAPTER.\nBefore startup set VECLIB_MAXIMUM_THREADS=1 on macOS or OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 on Linux.\nSet TOKENIZERS_PARALLELISM=false before startup on either platform.\nReads one JSON view on stdin. With --text, each nonblank line is one paragraph from the same speaker.\nExit 0 returns a sensitive review draft. Exit 2 withholds the whole view."
+            concat!(
+                "anonymini [--base DIR] [--adapter DIR] [--size 270m|e2b|mbert] [--expected-sha256 PIN] [--text en|sv|es]\n",
+                "The default is 270m. Experimental e2b and mbert require --expected-sha256 and a complete local base.\n",
+                "Use --build-info alone to inspect this CPU build without loading any weights.\n",
+                "Use --base or ANONYMINI_BASE (270m), ANONYMINI_BASE_E2B (e2b), or ANONYMINI_BASE_MBERT (mbert). Use --adapter or ANONYMINI_ADAPTER.\n",
+                "Before startup set VECLIB_MAXIMUM_THREADS=1 on macOS or OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 on Linux.\n",
+                "Set TOKENIZERS_PARALLELISM=false before startup on either platform.\n",
+                "Reads one JSON view on stdin. With --text, each nonblank line is one paragraph from the same speaker.\n",
+                "Exit 0 returns a sensitive review draft. Exit 2 withholds the whole view."
+            )
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(2),

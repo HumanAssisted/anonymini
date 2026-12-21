@@ -11,7 +11,9 @@
 //! view holds one shared inference slot across all batches, even across
 //! independent workers in this copy of the crate. Single-shot loads share
 //! a separate slot so disk I/O does not block a warm worker. A competing
-//! request returns "busy".
+//! request returns "busy". The load slot owns no shared model state and
+//! is released on unwind. A panic in shared inference disables BLAS until
+//! the host process restarts.
 //! Host logging, panic hooks, swap and crash dumps must also protect source text.
 #[cfg(all(target_os = "macos", feature = "accelerate"))]
 extern crate anonymini_accelerate;
@@ -122,7 +124,7 @@ pub enum SlotStatus {
 struct Gate(AtomicU8);
 struct Reservation<'a> {
     slot: &'a Gate,
-    complete: bool,
+    release_to: u8,
 }
 
 impl Gate {
@@ -142,9 +144,9 @@ impl Gate {
         }
     }
 
-    // Disarm on both normal returns and policy refusals. Thread panic state
-    // alone cannot distinguish a clean call in Drop from a nested unwind.
-    fn run<T>(&self, operation: impl FnOnce() -> Checked<T>) -> Checked<T> {
+    // Use this directly only to bound a stateless operation. Shared state
+    // (including the BLAS backend) must be protected with run instead.
+    fn reserve(&self) -> Checked<Reservation<'_>> {
         match self.0.compare_exchange(
             Self::READY,
             Self::BUSY,
@@ -155,24 +157,26 @@ impl Gate {
             Err(Self::BUSY) => return Err("busy"),
             Err(_) => return Err("unavailable"),
         }
-        let mut guard = Reservation {
+        Ok(Reservation {
             slot: self,
-            complete: false,
-        };
+            release_to: Self::READY,
+        })
+    }
+
+    // Disarm on both normal returns and policy refusals. Thread panic state
+    // alone cannot distinguish a clean call in Drop from a nested unwind.
+    fn run<T>(&self, operation: impl FnOnce() -> Checked<T>) -> Checked<T> {
+        let mut guard = self.reserve()?;
+        guard.release_to = Self::FAILED;
         let result = operation();
-        guard.complete = true;
+        guard.release_to = Self::READY;
         result
     }
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        let next = if self.complete {
-            Gate::READY
-        } else {
-            Gate::FAILED
-        };
-        self.slot.0.store(next, Ordering::Release);
+        self.slot.0.store(self.release_to, Ordering::Release);
     }
 }
 
@@ -277,7 +281,9 @@ impl Anonymizer {
 
     /// Single-request entry point for a short-lived process. Rejects policy
     /// violations before reading checkpoints. Prefer load and review_json
-    /// for a long-lived service.
+    /// for a long-lived service. On Linux OpenBLAS a caught unwind during
+    /// single-shot loading releases the load slot. Shared inference keeps
+    /// the same failure semantics as a loaded worker.
     pub fn review_once(base: impl AsRef<Path>, adapter: impl AsRef<Path>, raw: &[u8]) -> Outcome {
         Self::review_once_pinned(base, adapter, ADAPTER_SHA256, raw)
     }

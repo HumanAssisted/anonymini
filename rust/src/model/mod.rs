@@ -162,7 +162,7 @@ fn decode(text: &str, words: &[Word], logits: &Array2<f32>) -> Checked<Vec<Span>
 }
 
 // A serial OpenBLAS build may lack USE_LOCKING. Protect calls made by this
-// library across independent worker instances, including single-shot loads.
+// library across workers for inference. COLD separately bounds one-off loads.
 // Hosts making their own BLAS calls must use a thread-safe distribution.
 #[cfg(all(target_os = "linux", feature = "openblas"))]
 static BLAS: super::Gate = super::Gate::new();
@@ -189,7 +189,12 @@ pub(super) fn single_shot<T>(run: impl FnOnce() -> Checked<T>) -> Checked<T> {
         // via with_blas after loading. Bound cold requests independently.
         static COLD: super::Gate = super::Gate::new();
         match backend_status() {
-            crate::SlotStatus::Ready => COLD.run(run),
+            crate::SlotStatus::Ready => {
+                // Fresh model per call. An unwind during loading or rendering
+                // cannot damage another request's model. Inference owns BLAS.
+                let _load = COLD.reserve()?;
+                run()
+            }
             crate::SlotStatus::Busy => Err("busy"),
             crate::SlotStatus::Unavailable => Err("unavailable"),
         }
@@ -506,6 +511,18 @@ mod tests {
             })
         };
         infer().unwrap();
+        for rendering in [false, true] {
+            let err = std::panic::catch_unwind(|| {
+                single_shot::<()>(|| {
+                    if rendering {
+                        with_blas(|_| Ok(()))?;
+                    }
+                    panic!("single-shot unwind outside inference")
+                })
+            });
+            assert!(err.is_err());
+            assert_eq!(single_shot(|| Ok(())), Ok(()));
+        }
         assert_eq!(backend_status(), crate::SlotStatus::Ready);
         single_shot(|| {
             // A competing single-shot load is bounded. A warm worker can
@@ -525,6 +542,28 @@ mod tests {
             }
         ));
         assert_eq!(backend_status(), crate::SlotStatus::Ready);
+    }
+
+    #[test]
+    fn small_rejects_misaligned_inputs_before_embedding_lookup() {
+        let model = Small {
+            embedding: vec![0; 4 * WIDTH * 2],
+            blocks: vec![],
+            local: Rotary::new(10_000.),
+            global: Rotary::new(1_000_000.),
+            norm: Norm::direct(ndarray::Array1::ones(WIDTH)),
+        };
+        let err = |ids: &[u32], parts: &[std::ops::Range<usize>]| model.forward(ids, parts).err();
+        let too_long = [2; MAX_TOKENS + 1];
+        assert_eq!(
+            err(&too_long, std::slice::from_ref(&(0..too_long.len()))),
+            Some("alignment")
+        );
+        assert_eq!(err(&[2, 1, 2], &[0..1, 2..3]), Some("alignment"));
+        assert_eq!(err(&[2, 1, 3], &[0..2, 2..3]), Some("alignment"));
+        assert_eq!(err(&[2, 4, 2], &[0..2, 2..3]), Some("alignment"));
+        // A valid input reaches the absent intermediate layer.
+        assert_eq!(err(&[2, 3, 2], &[0..2, 2..3]), Some("model"));
     }
 
     #[test]

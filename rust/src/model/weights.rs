@@ -333,6 +333,26 @@ pub(super) mod tests {
             };
             let mut valid = fixture(graph, |_, _| {});
             assert_eq!(load(&valid), Some("base_checkpoint"));
+
+            // Enlarge a valid SafeTensors header. Corrupt bytes would be
+            // rejected even if the architecture's size cap were removed.
+            let limit = if graph == Gemma4E2b { 4 } else { 2 } * 1024 * 1024;
+            let header = u64::from_le_bytes(valid[..8].try_into().unwrap()) as usize;
+            for length in [limit, limit + 8] {
+                let extra = length - valid.len();
+                let mut padded = Vec::with_capacity(length);
+                padded.extend_from_slice(&((header + extra) as u64).to_le_bytes());
+                padded.extend_from_slice(&valid[8..8 + header]);
+                padded.resize(8 + header + extra, b' ');
+                padded.extend_from_slice(&valid[8 + header..]);
+                assert_eq!(padded.len(), length);
+                safetensors::SafeTensors::deserialize(&padded).unwrap();
+                if length == limit {
+                    assert_eq!(load(&padded), Some("base_checkpoint"));
+                } else {
+                    reject(&padded);
+                }
+            }
             reject(&valid[..valid.len() - 1]);
             reject(b"corrupt");
             let last = valid.len() - 4;
@@ -376,15 +396,6 @@ pub(super) mod tests {
                 reject(&fixture(graph, |header, _| {
                     header.get_mut(name).unwrap()["dtype"] = "I32".into();
                 }));
-            }
-            if graph == Gemma4E2b {
-                let oversized = vec![0; 4 * 1024 * 1024 + 1];
-                reject(&oversized);
-                let pin = crate::hex(&Sha256::digest(&oversized));
-                assert_eq!(
-                    bounded_adapter(&dir, &pin, 4 * 1024 * 1024).err(),
-                    Some("incompatible_adapter")
-                );
             }
         }
         for file in [path, tokenizer, weights] {

@@ -474,22 +474,53 @@ mod tests {
             "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
                     "max_input_chars_per_word":100,"vocab":{"[UNK]":100,"[CLS]":101,"[SEP]":102}}
         })).unwrap()).unwrap();
-        let worker = Anonymizer {
-            policy: crate::policy::policy()?,
-            slot: Gate::new(),
-            model: Tagger {
-                tokenizer,
-                classifier: weights::tests::zero_classifier(TEST_WIDTH)?,
-                encoder: Encoder::Mbert(Box::new(tiny_encoder())),
-            },
+        let make_worker = || -> Checked<Anonymizer> {
+            Ok(Anonymizer {
+                policy: crate::policy::policy()?,
+                slot: Gate::new(),
+                model: Tagger {
+                    tokenizer: tokenizer.clone(),
+                    classifier: weights::tests::zero_classifier(TEST_WIDTH)?,
+                    encoder: Encoder::Mbert(Box::new(tiny_encoder())),
+                },
+            })
         };
+        let worker = make_worker()?;
         let mut view = crate::schema::parse(include_bytes!("../../../examples/city.json"))?;
-        view.turns.truncate(2);
-        for turn in &mut view.turns {
-            turn.text = "we can meet ".repeat(43).trim().to_string();
+        for (turn, phrase) in
+            view.turns
+                .iter_mut()
+                .zip(["we can meet ", "we can talk ", "we can wait "])
+        {
+            turn.text = phrase.repeat(43).trim().to_string();
             assert!(worker.model.encode(&turn.text)?.ids.len() > MAX_TOKENS / 2);
         }
         let raw = include_bytes!("../../../examples/decline.json");
+        let check_draft = |outcome: Outcome| {
+            let Outcome::Review { turns } = outcome else {
+                panic!("expected a review draft")
+            };
+            assert_eq!(turns.len(), 3);
+            assert_ne!(turns[0].speaker, turns[1].speaker);
+            assert_eq!(turns[0].speaker, turns[2].speaker);
+            for (actual, expected) in turns.iter().zip(&view.turns) {
+                assert_ne!(actual.speaker, expected.speaker);
+                assert!(actual.speaker.starts_with("Speaker "));
+                assert_eq!(actual.text, expected.text);
+            }
+        };
+        assert_eq!(worker.status(), SlotStatus::Ready);
+        // Screening and rendering reserve only the local worker.
+        worker.slot.run(|| {
+            assert_eq!(worker.status(), SlotStatus::Busy);
+            assert_eq!(crate::model::backend_status(), SlotStatus::Ready);
+            assert!(matches!(
+                worker.review(&view),
+                Outcome::Abstain { reason: "busy" }
+            ));
+            check_draft(make_worker()?.review(&view));
+            Ok(())
+        })?;
         assert_eq!(worker.status(), SlotStatus::Ready);
         with_blas(|exec| {
             let mut detect = worker.model.detector(&view, exec);
@@ -520,9 +551,7 @@ mod tests {
                 reason: "instruction"
             }
         ));
-        assert!(
-            matches!(worker.review(&view),Outcome::Review{turns} if turns.len()==2 && turns[0].text==view.turns[0].text)
-        );
+        check_draft(worker.review(&view));
         view.turns[1].text = "we can meet ".repeat(90);
         assert!(matches!(
             worker.review(&view),
