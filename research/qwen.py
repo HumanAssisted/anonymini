@@ -5,11 +5,13 @@ multi-token prediction, and keep the billion-byte token table on disk.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -25,7 +27,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5TextRotaryEmbedding,
 )
 
-from anonymini.model import PADDING_SIDE, Tagger, _load_checked, checksum
+from anonymini.model import PADDING_SIDE, Tagger, _load_checked, _read, checksum
 from anonymini.schema import Reject, strict_json
 
 from .corpus import SEED, digest
@@ -37,7 +39,7 @@ from .gemma4 import (
     read_dense,
     verify_stream,
 )
-from .resources import check_pressure, single_job
+from .resources import check_pressure, monitoring, single_job
 from .scale import budget
 from .train import EPOCHS, _fit
 
@@ -93,6 +95,15 @@ class QwenTokenizer(TextTokenizer):
             direction=PADDING_SIDE, pad_id=248044, pad_token="<|endoftext|>"
         )
 
+    def __call__(self, texts, **options):
+        batch = super().__call__(texts, **options)
+        # Byte-level tokens can report the same final character twice. The
+        # causal head must see the last byte before it classifies that word.
+        offsets = batch["offset_mapping"]
+        ends = offsets[:, :-1, 1]
+        ends.copy_(torch.minimum(ends, offsets[:, 1:, 0]))
+        return batch
+
 
 def fields(stream):
     """Only the pinned mixed-precision tensor layout may drive reads or allocations."""
@@ -121,12 +132,45 @@ def read_tensor(stream, field, dtype):
     if dtype == "BF16":
         return read_dense(stream, field)
     # The original delta-rule log decay and norm vectors are FP32.
-    if dtype != "F32" or field.shape not in {(16,), (128,)}:
+    if dtype != "F32" or len(field.shape) != 1 or not 1 <= field.shape[0] <= 128:
         raise Reject("base_checkpoint")
-    raw = bytearray(os.pread(stream.fileno(), field.size * 2, field.offset))
-    if len(raw) != field.size * 2:
-        raise Reject("base_checkpoint")
+    remaining = 4 * field.shape[0]
+    raw = bytearray()
+    try:
+        while remaining:
+            part = os.pread(stream.fileno(), remaining, field.offset + len(raw))
+            if not part:
+                raise Reject("base_checkpoint")
+            raw.extend(part)
+            remaining -= len(part)
+    except (OSError, ValueError):
+        raise Reject("base_checkpoint") from None
     return torch.frombuffer(raw, dtype=torch.float32).reshape(field.shape)
+
+
+@contextmanager
+def one_pass(stream):
+    """Read decoder matrices once, then restore caching for embedding lookups."""
+    mac = sys.platform == "darwin" and hasattr(fcntl, "F_NOCACHE")
+    if mac:
+        fcntl.fcntl(stream.fileno(), fcntl.F_NOCACHE, 1)
+    elif (
+        sys.platform == "linux"
+        and hasattr(os, "posix_fadvise")
+        and hasattr(os, "POSIX_FADV_NOREUSE")
+    ):
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_NOREUSE)
+    try:
+        yield
+    finally:
+        if mac:
+            fcntl.fcntl(stream.fileno(), fcntl.F_NOCACHE, 0)
+        elif (
+            sys.platform == "linux"
+            and hasattr(os, "posix_fadvise")
+            and hasattr(os, "POSIX_FADV_NOREUSE")
+        ):
+            os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_NORMAL)
 
 
 def decoder(config, stream, identity, tensors):
@@ -148,7 +192,7 @@ def decoder(config, stream, identity, tensors):
     loaded = {}
     for index, name in enumerate(model.state_dict()):
         if index % 12 == 0:
-            check_pressure()
+            budget(Path("."), "e2b")
         loaded[name] = read_tensor(stream, *tensors[name])
     model.load_state_dict(loaded, assign=True, strict=True)
     if fingerprint(stream) != identity or any(
@@ -194,7 +238,8 @@ class Qwen(Tagger):
             if fingerprint(stream)[2] != BYTES:
                 raise Reject("base_checkpoint")
             identity = verify_stream(stream, WEIGHT_SHA)
-            backbone = decoder(config, stream, identity, fields(stream))
+            with one_pass(stream):
+                backbone = decoder(config, stream, identity, fields(stream))
             if (
                 len(backbone.layers) != 24
                 or sum(p.numel() for p in backbone.parameters()) != 1_373_265_728
@@ -202,6 +247,9 @@ class Qwen(Tagger):
                 raise Reject("base_checkpoint")
             self._attach(backbone)
             self._stream = stream
+        except OSError:
+            stream.close()
+            raise Reject("base_checkpoint") from None
         except BaseException:
             stream.close()
             raise
@@ -220,7 +268,11 @@ class Qwen(Tagger):
 
 
 class Trial:
-    """Bind recovery to challenger code without changing the earlier Gemma recipe."""
+    """Include the two additional files in the shared fit's recovery identity.
+
+    The original recipe also binds expanded.py for every extended-data fit.
+    Keep that file unchanged through recovery even for the Qwen comparison.
+    """
 
     base = BASE
 
@@ -236,17 +288,30 @@ class Trial:
         return model
 
 
+def compatible(meta, code):
+    exp = meta.get("experiment") if isinstance(meta, dict) else None
+    return isinstance(exp, dict) and exp.get("challenger_code") == code
+
+
 def load(directory, expected):
     if not expected:
         raise Reject("incompatible_adapter")
+    try:
+        meta = strict_json(_read(Path(directory) / "adapter.json", 65536))
+    except (OSError, Reject):
+        raise Reject("incompatible_adapter") from None
+    if not compatible(meta, implementation()):
+        raise Reject("incompatible_adapter")
     model, meta = _load_checked(directory, expected, Qwen)
-    if meta["experiment"].get("challenger_code") != model.code:
+    if not compatible(meta, model.code):
         model.close()
         raise Reject("incompatible_adapter")
     return model, meta
 
 
 def fit(output, **recovery):
+    if sys.platform == "darwin" and not monitoring():
+        raise SystemExit("Set ANONYMINI_MONITOR_SWAP=1 before fitting Qwen on macOS.")
     _fit(
         output,
         EPOCHS,
