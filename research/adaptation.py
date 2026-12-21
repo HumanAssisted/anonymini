@@ -15,11 +15,13 @@ from anonymini.__main__ import _Once
 from evaluation.diagnostics import budget, development_model, vacant, write_new
 from evaluation.hardware import hardware
 
-from . import blend, edge, privacy, reasons
+from . import blend, edge, privacy, reasons, role_training, roles
 from .corpus import SEED, annotations, digest
 from .infer import model_arguments, validate_arguments
 from .resources import MemoryPressure, runtime_limits
 from .review import _RECHECKS, TRAIN_REVIEW, VALIDATION_REVIEW
+
+ARMS = (*blend.ARMS, *reasons.ARMS, *role_training.ARMS)
 
 
 def inputs(arm, selection, check):
@@ -37,6 +39,8 @@ def inputs(arm, selection, check):
     val, val_id = prepare("validation")
     if train_id != selection["train_sha256"] or val_id != selection["validation_sha256"]:
         raise ValueError("parent data changed")
+    if arm in role_training.ARMS:
+        return role_training.inputs(base, val, arm, check)
     if arm in reasons.ARMS:
         return reasons.inputs(base, val, arm, check)
     extra = edge.reviewed_rows()
@@ -129,9 +133,22 @@ def recipe(args, selection, design):
     )
     if args.size == "mbert":
         files.append(root / "mbert.py")
+    is_role = args.arm in role_training.ARMS
+    if is_role:
+        files.extend(
+            [
+                root / "roles.py",
+                root / "role_training.py",
+                roles.DATA,
+                roles.LEDGER,
+                edge.LEDGER,
+                edge.DATA,
+                root.parent / "evaluation" / "role_overlap.py",
+            ]
+        )
     return {
-        "scope": "development-continuation-v5",
-        "context_edition": privacy.lineage() if args.arm in reasons.ARMS else None,
+        "scope": "development-roles-v1" if is_role else "development-continuation-v5",
+        "context_edition": privacy.lineage() if is_role or args.arm in reasons.ARMS else None,
         "hardware": hardware(),
         "decoder": CONFIG,
         "limits": runtime_limits(),
@@ -205,6 +222,15 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     ):
         raise ValueError("unexpected trainable parameters")
     reason = None
+    arm = plan.get("schedule", {}).get("arm")
+    by_row = True
+    context_weight = 0.0
+    if arm in role_training.ARMS:
+        settings = role_training.objective(arm)
+        if plan["schedule"].get("objective") != settings:
+            raise ValueError("inconsistent role objective")
+        by_row = settings["normalization"] == "row"
+        context_weight = settings["context_weight"]
     main_parameters = list(params.values())
     if plan.get("schedule", {}).get("arm") in {"replay_reason", "pairs_reason"}:
         settings = plan["schedule"]
@@ -260,8 +286,10 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                 [r["labels"] for r in batch],
                 [weights[r["id"]] for r in batch],
                 plan["ordinary_weight"],
-                by_row=True,
+                by_row=by_row,
             )
+            if context_weight:
+                auxiliary_loss = context_weight * role_training.context_loss(logits, batch)
             bio_loss = loss
             loss = bio_loss + auxiliary_loss
             if not torch.isfinite(loss):
@@ -285,8 +313,15 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                             "batches": progress.next_batch,
                             "of": len(batches),
                             "bio_loss": round(bio_loss.item(), 6),
-                            "weighted_reason_loss": round(
-                                float(auxiliary_loss.detach()) if reason is not None else 0.0, 6
+                            (
+                                "weighted_context_loss"
+                                if context_weight
+                                else "weighted_reason_loss"
+                            ): round(
+                                float(auxiliary_loss.detach())
+                                if reason is not None or context_weight
+                                else 0.0,
+                                6,
                             ),
                         }
                     ),
@@ -301,7 +336,11 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         # reason heads when enabled. Compare systems on common validation metrics.
         result = {
             "mean_batch_loss": round(progress.loss_sum / len(batches), 7),
-            "loss_objective": "bio_plus_weighted_reason" if reason is not None else "bio",
+            "loss_objective": "bio_plus_context"
+            if context_weight
+            else "bio_plus_weighted_reason"
+            if reason is not None
+            else "bio",
             **metrics,
         }
         if finalize is not None:
@@ -369,7 +408,7 @@ def destinations(args):
         args.on_pressure is not None or args.resume_from is not None or args.arm
     ):
         raise ValueError("evaluation takes only a pinned adapter and fresh report path")
-    if not args.score_only and args.arm not in (*blend.ARMS, *reasons.ARMS):
+    if not args.score_only and args.arm not in ARMS:
         raise ValueError("select an adaptation arm")
     targets = [args.output]
     if args.on_pressure:
@@ -544,7 +583,7 @@ def main():
         action="store_true",
         help="Only with --score-only after selection. Includes training and object probes.",
     )
-    parser.add_argument("--arm", action=_Once, choices=(*blend.ARMS, *reasons.ARMS))
+    parser.add_argument("--arm", action=_Once, choices=ARMS)
     parser.add_argument("--output", action=_Once, type=Path, required=True)
     parser.add_argument("--on-pressure", action=_Once, type=Path)
     parser.add_argument("--resume-from", action=_Once, type=Path)

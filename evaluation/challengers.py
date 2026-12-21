@@ -17,7 +17,7 @@ from anonymini.__main__ import _Once
 from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, checked, parse
-from research import privacy
+from research import privacy, role_training, roles
 from research.corpus import SEED, annotations, digest
 from research.infer import CONTINUATIONS, DISK_BACKED, model_arguments, validate_arguments
 from research.resources import runtime_limits, single_job
@@ -201,6 +201,97 @@ def context_scores(rows, model, check):
     return totals
 
 
+def quantities(rows, model, check):
+    """Count false alarms and abstentions separately for ordinary numbers.
+
+    The normal release policy rejects unexplained residual digits. These
+    controls test the cost of that rule. They are never training examples.
+    """
+    forms = {
+        "en": (
+            "The sample book contains @ pages.",
+            "We counted @ marbles in the exercise.",
+            "The printed sample has @ dots.",
+        ),
+        "sv": (
+            "Provboken innehåller @ sidor.",
+            "Vi räknade @ kulor i övningen.",
+            "Tryckprovet har @ prickar.",
+        ),
+        "es": (
+            "El libro de muestra contiene @ páginas.",
+            "Contamos @ canicas en el ejercicio.",
+            "La muestra impresa tiene @ puntos.",
+        ),
+    }
+    totals = Counter()
+    terms = {
+        (r["language"], roles.focus(r))
+        for r in rows
+        if r["split"] == "validation" and r["topic"] == "amount"
+    }
+    if len(terms) != 12:
+        raise ValueError("missing quantity controls")
+    for lang, value in sorted(terms):
+        check()
+        for pattern in forms[lang]:
+            text = pattern.replace("@", value)
+            view = parse(
+                {"language": lang, "view": "private", "turns": [{"speaker": "A", "text": text}]}
+            )
+            totals["cases"] += 1
+            detector = None
+            if model is not None:
+                try:
+                    spans = checked(text, model.detect(text))
+                except Reject as exc:
+                    if str(exc) not in REASONS:
+                        raise
+                    totals["raw_refused"] += 1
+                    spans = Reject(str(exc))
+                else:
+                    start = pattern.index("@")
+                    totals["raw_number_flagged"] += int(
+                        any(s.start < start + len(value) and start < s.end for s in spans)
+                    )
+                detector = Replay({"turns": [text]}, [spans])
+            try:
+                result, _, _ = _trace_draft(view, detector)
+                totals["returned"] += 1
+                totals["unchanged"] += int(result["turns"][0]["text"] == text)
+            except Reject as exc:
+                if str(exc) not in REASONS:
+                    raise
+                totals["refused"] += 1
+                totals["refused_" + str(exc)] += 1
+    return totals
+
+
+def role_scores(rows, model, check):
+    """All siblings must be right to count a group. Count refusals separately."""
+    totals = defaultdict(Counter)
+    for group in roles.siblings(rows):
+        r = group[0]
+        if r["split"] != "validation":
+            raise ValueError("cannot evaluate training examples")
+        check()
+        stats = Counter()
+        for item in group:
+            counts = context_row(item, model)
+            stats.update(counts)
+            totals["role/" + item["role"]].update(counts)
+        stats.update(
+            groups=1,
+            group_exact=int(stats["exact"] == len(group)),
+            group_returned=int(stats["returned"] == len(group)),
+        )
+        if model is not None:
+            stats["group_raw_exact"] = int(stats["raw_exact"] == len(group))
+        for key in ("all", r["language"], r["topic"], r["language"] + "/" + r["topic"]):
+            totals[key].update(stats)
+    return totals
+
+
 def retired(model, check):
     cases = frontier.cases()
     answers = frontier.run_records(
@@ -243,6 +334,9 @@ def code(rules):
                     "research/expanded.py",
                     "research/resources.py",
                     "research/privacy.py",
+                    "research/roles.py",
+                    "research/role_training.py",
+                    "evaluation/role_overlap.py",
                 )
             ],
         ]
@@ -258,12 +352,14 @@ def continuation_binding(meta, expected, size):
     if not isinstance(plan, dict) or not isinstance(plan.get("schedule"), dict):
         raise ValueError("invalid development continuation")
     arm = plan["schedule"].get("arm")
+    is_role = arm in role_training.ARMS
     if (
         not isinstance(expected, str)
         or not re.fullmatch("[0-9a-f]{64}", expected)
         or expected != digest(plan)
         or exp.get("binding") != expected
-        or plan.get("scope") != "development-continuation-v5"
+        or plan.get("scope")
+        != ("development-roles-v1" if is_role else "development-continuation-v5")
         or plan.get("decoder") != CONTEXT_CONFIG
         or not isinstance(plan.get("parent_sha256"), str)
         or not re.fullmatch("[0-9a-f]{64}", plan["parent_sha256"])
@@ -271,8 +367,15 @@ def continuation_binding(meta, expected, size):
         or plan.get("size") != size
         or size not in CONTINUATIONS
         or plan.get("seed") != SEED
-        or arm not in (*ARMS, *legacy)
-        or plan.get("context_edition") != (privacy.lineage() if arm in ARMS else None)
+        or arm not in (*ARMS, *legacy, *role_training.ARMS)
+        or (
+            is_role
+            and (
+                plan["schedule"].get("edition") != roles.lineage()
+                or plan["schedule"].get("objective") != role_training.objective(arm)
+            )
+        )
+        or plan.get("context_edition") != (privacy.lineage() if is_role or arm in ARMS else None)
     ):
         raise ValueError("unrecognized development continuation")
     return {
@@ -378,7 +481,21 @@ def run(args):
                 selection=selection,
                 runtime=runtime(),
             )
-        if args.suite in {"standard", "all"}:
+        if args.suite == "roles":
+            edition = roles.lineage()
+            split = roles.reviewed()
+            if model is not None:
+                privacy.separate(
+                    split["train"], split["validation"], base=train, original_validation=val
+                )
+            report.update(
+                role_edition=edition,
+                roles=role_scores(split["validation"], model, check),
+                quantities=quantities(split["validation"], model, check),
+            )
+            if edition != roles.lineage() or report["roles"]["all"]["groups"] != 192:
+                raise ValueError("invalid role edition")
+        if args.suite in {"standard", "all", "roles"}:
             if model is not None:
                 from research.adaptation import score
 
@@ -388,7 +505,7 @@ def run(args):
                     None, check, validation_only=True
                 )
             report.update(ownership=ownership.compare(model, check))
-        if args.suite in {"pairs", "all"}:
+        if args.suite in {"pairs", "all", "roles"}:
             edition = privacy.lineage()
             split = privacy.reviewed()
             if model is not None:
@@ -398,7 +515,7 @@ def run(args):
             report.update(edition=edition, pairs=context_scores(split["validation"], model, check))
             if edition != privacy.lineage() or report["pairs"]["all"]["pairs"] != 120:
                 raise ValueError("invalid validation edition")
-        if args.suite in {"retired", "all"}:
+        if args.suite in {"retired", "all", "roles"}:
             report["retired"] = retired(model, check)
         report.update(peak_mib=check())
         if before != code(model is None):
@@ -409,6 +526,8 @@ def run(args):
         summary["validation"] = report["validation"]["macro_f2"]
     if "pairs" in report:
         summary["pairs"] = report["pairs"]["all"]
+    if "roles" in report:
+        summary["roles"] = report["roles"]["all"]
     if "retired" in report:
         summary["retired"] = report["retired"]["counts"]["all"]
     print(json.dumps(summary, sort_keys=True))
@@ -419,7 +538,10 @@ def main():
     model_arguments(parser)
     parser.add_argument("--plan-sha256", action=_Once)
     parser.add_argument(
-        "--suite", required=True, choices=("standard", "pairs", "retired", "all"), action=_Once
+        "--suite",
+        required=True,
+        choices=("standard", "pairs", "retired", "all", "roles"),
+        action=_Once,
     )
     parser.add_argument("--output", type=Path, required=True, action=_Once)
     run(parser.parse_args())
