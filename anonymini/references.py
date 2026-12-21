@@ -34,7 +34,7 @@ _COLORS = {
 _SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)(?:-| +))?"
 _SHADES = {
     "en": _SHADE,
-    "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|rött|grön|gul|grå))?",
+    "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|rött|grön|gul|grå|brun|rosa|lila|orange))?",
     "es": "",
 }
 _COLOR_WORD = {
@@ -62,19 +62,19 @@ _REF = {
         re.I,
     ),
     "sv": re.compile(
-        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|en|ett) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?)?"
+        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|en|ett) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?)?"
         rf"(?:{_ALIASES['sv']})\b|"
         rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|en|ett|ingen|inget|annan|annat|andra) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?"
         rf"(?:{_SV_OWNED})\b|{_ELLIPSIS['sv'].pattern}",
         re.I,
     ),
     "es": re.compile(
-        rf"\b(?:el|la|mi|tu|su|nuestro|nuestra|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b|{_ELLIPSIS['es'].pattern}",
+        rf"\b(?:el|la|mi|tu|su|nuestro|nuestra|vuestro|vuestra|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b|{_ELLIPSIS['es'].pattern}",
         re.I,
     ),
 }
 _OWNER = re.compile(
-    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra) +",
+    r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra|vuestro|vuestra) +",
     re.I,
 )
 _INDEFINITE = {
@@ -115,7 +115,7 @@ _FOLLOWS = re.compile(
     r"costs?|got|still|can|did|will|might|must|should|would|could|and|or|but|if|because|"
     r"before|after|unless|until|without|again|too|back|here|there|today|tomorrow|yesterday|now|later|"
     r"once|twice|behind|beside|home|away|out|inside|outside|"
-    r"(?:[^\W\d_]{2,}ly +)?(?:[^\W\d_]{3,}ed|broke|fell|went|came|got|was|is)|"
+    r"(?:[^\W\d_]{2,}ly +)?(?:[^\W\d_]{3,}ed(?! +(?:with|in|like|of|from|on)\b)|broke|fell|went|came|got|was|is)|"
     r"in|at|by|to|on|for|from|along|instead|first|last|please|mine|yours|safe|alone|myself|yourself|ourselves|themselves|herself|himself)\b)",
     re.I,
 )
@@ -125,7 +125,7 @@ _AFTER = {
     "en": _FOLLOWS,
     "sv": re.compile(
         r"^(?:$|[.,!?;:]| +(?:är|var|blev|finns|fanns|ska|kan|kom|står|ligger|låg|stod|kvar|stannade|blev kvar|återlämnades|lämnades|försvann|saknas|måste|har|hade|behöver|"
-        r"gick|går|skulle|höll|hänger|kommit|föll|hem|hemma|borta|[^\W\d_]{3,}ades?|"
+        r"gick|går|skulle|höll|hänger|kommit|föll|hem|hemma|borta|[^\W\d_]{3,}ades?(?! +(?:med|av|som|på)\b)|"
         r"din|min|här|där|i|på|till|för|vid|efter|innan|utan|under|hos|från|också|sedan|senare|igen|ännu|redan|idag|igår|imorgon|bredvid|bakom|nu|först|själv|vara|om|och|eller|men|säker|försäkrad|försäkrat)\b)",
         re.I,
     ),
@@ -172,8 +172,19 @@ def _article(value, lang):
             return "det"
         if first in {"min", "din", "vår", "sin", "er", "en", "den"}:
             return "den"
-    elif first in {"el", "un", "ese", "nuestro", "la", "una", "esa", "nuestra"}:
-        return "el" if first in {"el", "un", "ese", "nuestro"} else "la"
+    elif first in {
+        "el",
+        "un",
+        "ese",
+        "nuestro",
+        "vuestro",
+        "la",
+        "una",
+        "esa",
+        "nuestra",
+        "vuestra",
+    }:
+        return "el" if first in {"el", "un", "ese", "nuestro", "vuestro"} else "la"
     head = re.split(r"\b(?:med|con|que|de)\b", value, maxsplit=1)[0]
     other = _SECOND_GENDER[lang].search(head)
     return ("det" if other else "den") if lang == "sv" else ("el" if other else "la")
@@ -205,10 +216,12 @@ _QUALIFIER = {
 # because the tagger marks only the noun. Only ignore a prediction wholly
 # inside an ordinary common phrase. Revisit it using the full conversation.
 def ordinary_reference(text, prediction, language):
-    if prediction.kind != "DETAIL":
+    if prediction.kind not in {"DETAIL", "ORG", "PERSON", "JOB"}:
         return False
     for match in _REF[language].finditer(text):
         if match.start() <= prediction.start and prediction.end <= match.end():
+            if prediction.kind != "DETAIL" and " " not in match[0]:
+                return False
             if re.search(rf"[{UPPER}]", match[0][1:]):
                 return False
             if _QUALIFIER[language].match(text, match.end()):
@@ -283,8 +296,14 @@ class _Object:
         return f"[{self.kind}_{self.index}]"
 
 
+# In "gave her the suitcase", her is the recipient. Swedish er
+# can likewise be the recipient before a definite noun.
+_HAS_ARTICLE = re.compile(
+    r"^(?:the|a|an|this|that|another|den|det|en|ett|el|la|un|una|ese|esa|otro|otra)\b", re.I
+)
+_SV_DEFINITE = re.compile(rf"^(?:{_ALIASES['sv']})\b", re.I)
 _PRECEDING_OWNER = re.compile(
-    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra) +$",
+    r"\b(?:my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|sin|sitt|sina|er|ert|era|mi|tu|su|nuestro|nuestra|vuestro|vuestra) +$",
     re.I,
 )
 
@@ -522,7 +541,14 @@ def object_links(view, groups):
                 continue
             owner, prefix = _owner(raw, turn.speaker, other)
             # The learned span may begin immediately after a possessive.
-            if owner == "" and (before := _PRECEDING_OWNER.search(text[: s.start])):
+            if (
+                owner == ""
+                and (before := _PRECEDING_OWNER.search(text[: s.start]))
+                and not _HAS_ARTICLE.match(raw)
+                and not (
+                    lang == "sv" and clean(before[0].strip()) == "er" and _SV_DEFINITE.match(raw)
+                )
+            ):
                 owner, _ = _owner(before[0], turn.speaker, other)
             if quoted:
                 owner = None
@@ -574,6 +600,26 @@ def object_links(view, groups):
                 continue
             if quoted or indefinite:
                 identical = []
+            # A separate, decorated mention may also have a deterministic
+            # annotation. A conflicting shade of the same hue cannot alone
+            # establish a second object.
+            if (
+                short
+                and not branded
+                and not indefinite
+                and color
+                and not possible
+                and color[1]
+                and any(
+                    o.kind in types
+                    and o.color
+                    and o.color[0] == color[0]
+                    and o.color[1] != color[1]
+                    and (not owner or not o.owner or owner == o.owner)
+                    for o in objects
+                )
+            ):
+                raise Reject("ambiguous")
             if brand and len(possible) != 1:
                 raise Reject("ambiguous")
             if len(identical) == 1:
@@ -587,6 +633,18 @@ def object_links(view, groups):
             ):
                 item = possible[0]
             elif not annotated:
+                # A third person's plain bag of a different hue is a new
+                # referent. Require positive evidence of the difference.
+                if (
+                    short
+                    and prefix
+                    and owner is None
+                    and not quoted
+                    and color
+                    and all(o.color and o.color[0] != color[0] for o in objects if o.kind in types)
+                ):
+                    plain.add(kind)
+                    continue
                 if color and (ellipsis or any(o.kind in types for o in objects)):
                     raise Reject("ambiguous")
                 if not ellipsis and not possible:

@@ -85,12 +85,7 @@ impl Pattern {
                 break;
             };
             let start = candidate.start();
-            let input = RegexInput::new(text).from_pos(start).anchored(true);
-            if let Some(hit) = self
-                .regex
-                .captures_input(input)
-                .map_err(|_| "pattern_limit")?
-            {
+            if let Some(hit) = self.match_at(text, start)? {
                 let matched = whole(&hit)?;
                 if matched.start() != start || matched.end() <= start {
                     return Err("policy");
@@ -139,13 +134,11 @@ impl Pattern {
     }
 
     /// Like Python's match(text, pos). Keep preceding text available to lookbehind.
-    pub(crate) fn match_at<'t>(&self, text: &'t str, pos: usize) -> Checked<Option<Match<'t>>> {
+    fn match_at<'t>(&self, text: &'t str, pos: usize) -> Checked<Option<Groups<'t>>> {
         let input = RegexInput::new(text).from_pos(pos).anchored(true);
         self.regex
             .captures_input(input)
-            .map_err(|_| "pattern_limit")?
-            .map(|hit| whole(&hit))
-            .transpose()
+            .map_err(|_| "pattern_limit")
     }
 
     pub(crate) fn all<'t>(&self, text: &'t str) -> Checked<Vec<Match<'t>>> {
@@ -300,7 +293,7 @@ mod tests {
         let text = "é Swedish";
         assert!(pattern.match_at(text, 0)?.is_none());
         assert_eq!(
-            pattern.match_at(text, "é ".len())?.unwrap().as_str(),
+            whole(&pattern.match_at(text, "é ".len())?.unwrap())?.as_str(),
             "Swedish"
         );
         let long = format!("a suitcase Swedish{}end.", " ".repeat(800));

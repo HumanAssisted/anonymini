@@ -40,6 +40,30 @@ class IdentityTests(unittest.TestCase):
                 else:
                     self.assertEqual(validate_envelope(view, draft(view)), case["output"])
 
+    def test_injected_predictions_preserve_claims_and_literal_terms(self):
+        class Guess:
+            def __init__(self, mark, kind):
+                self.mark = mark
+                self.kind = kind
+
+            def detect(self, text):
+                start = text.index(self.mark)
+                return [Span(start, start + len(self.mark), self.kind)]
+
+        source = Path(__file__).resolve().parents[1] / "rust/tests/policy-predictions.jsonl"
+        rows = source.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(rows), 24)
+        for i, line in enumerate(rows):
+            with self.subTest(i=i):
+                row = json.loads(line)
+                text = row["text"]
+                args = {"language": row["language"], "detector": Guess(row["mark"], row["kind"])}
+                if "reject" in row:
+                    with self.assertRaisesRegex(Reject, f"^{row['reject']}$"):
+                        render(text, **args)
+                else:
+                    self.assertEqual(render(text, **args), [row["output"]])
+
     def test_a_prediction_cannot_fuse_two_distinct_facts(self):
         for a, left, link, b, right in [
             ("London", "PLACE", " for ", "Stockholm", "PLACE"),

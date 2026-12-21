@@ -18,6 +18,17 @@ fn place_key(p: &Policy, source: &str) -> String {
     p.city_aliases.get(&name).cloned().unwrap_or(name)
 }
 
+fn geographic_parent(p: &Policy, source: &str, parent: &str) -> bool {
+    let child = place_key(p, source);
+    let name = place_key(p, parent);
+    if let Some(label) = p.district.get(&child) {
+        return name == place_key(p, label);
+    }
+    p.city
+        .get(&child)
+        .is_some_and(|region| p.countries[region].iter().any(|s| name == place_key(p, s)))
+}
+
 fn named_month(p: &Policy, value: &str) -> Option<usize> {
     p.months
         .iter()
@@ -155,7 +166,10 @@ impl<'a> Renderer<'a> {
                     days.insert(value.clone(), d);
                 }
                 if s.kind == "PLACE" {
-                    places.insert(place_key(p, &value));
+                    places.insert(place_key(
+                        p,
+                        crate::rules::genitive_place(p, &value, &view.language).unwrap_or(&value),
+                    ));
                 }
                 if s.kind == "DETAIL"
                     && p.regex["PRODUCT_HEAD"].begins(&turn.text[s.end..])?
@@ -246,7 +260,7 @@ impl<'a> Renderer<'a> {
         (value, None)
     }
 
-    fn replace(&mut self, kind: &str, original: &str) -> Checked<String> {
+    fn replace(&mut self, kind: &str, original: &str, following: &str) -> Checked<String> {
         let p = self.p;
         let mut value = clean(original);
         if kind != "CONTACT" && protected(p, &value, kind)? {
@@ -276,6 +290,26 @@ impl<'a> Renderer<'a> {
                 }
             }
             "PLACE" => {
+                let stem = if self.lang == "sv"
+                    && value.ends_with('s')
+                    && (p.city.contains_key(&value) || p.district.contains_key(&value))
+                    && p.regex["SV_AREA_NOUN"].begins(following)?
+                {
+                    Some(value.as_str())
+                } else {
+                    crate::rules::genitive_place(p, &value, self.lang)
+                };
+                if let Some(stem) = stem {
+                    if self.places.len() > 1 {
+                        return Err("ambiguous");
+                    }
+                    return Ok(if p.district.contains_key(stem) {
+                        "stadsdelens"
+                    } else {
+                        "stadens"
+                    }
+                    .to_owned());
+                }
                 let (canonical, phrase) = self.place(original);
                 if let Some(phrase) = phrase {
                     return Ok(phrase);
@@ -329,6 +363,7 @@ impl<'a> Renderer<'a> {
         let mut leftover = false;
         let mut unsupported = false;
         let mut destinations = HashSet::new();
+        let mut previous_place = None;
         for &s in spans {
             let raw = s.source(text);
             if s.kind == "DETAIL" && p.regex["DANGLING"].has(raw)? {
@@ -343,7 +378,7 @@ impl<'a> Renderer<'a> {
             let copied = &text[offset..s.start];
             leftover |= p.regex["RESIDUAL"].has(copied)?;
             result.push_str(copied);
-            let replacement = if let Some(link) = self.links.get(&(i, s)) {
+            let mut replacement = if let Some(link) = self.links.get(&(i, s)) {
                 // "sin" is also a Spanish cue. Only exempt the exact
                 // retained Swedish possessive, never the concealed words.
                 let hidden = match raw.split_once(' ') {
@@ -364,10 +399,7 @@ impl<'a> Renderer<'a> {
             } else {
                 let mut kind = s.kind;
                 if kind == "DETAIL" {
-                    if p.regex["ORIGIN_ROLE"]
-                        .match_at(text, s.start)?
-                        .is_some_and(|m| m.start() == s.start && m.end() == s.end)
-                    {
+                    if p.regex["ORIGIN_WORD"].full(raw)? {
                         kind = "ORIGIN";
                     } else if p.regex["SELF_DESCRIPTION"].has(&text[..s.start])? {
                         kind = "SELF_DESCRIPTION";
@@ -375,9 +407,28 @@ impl<'a> Renderer<'a> {
                         kind = "PRODUCT_NAME";
                     }
                 }
-                self.replace(kind, raw)?
+                self.replace(kind, raw, &text[s.end..])?
             };
             unsupported |= replacement.starts_with("[DETAIL_");
+            if s.kind == "PLACE"
+                && self.lang == "sv"
+                && matches!(replacement.as_str(), "stadens" | "stadsdelens")
+                && (text[..s.start].trim().is_empty()
+                    || text[..s.start].trim_end().ends_with(['.', '!', '?']))
+            {
+                replacement[..1].make_ascii_uppercase();
+            }
+            if s.kind == "PLACE"
+                && !copied.is_empty()
+                && copied.trim().is_empty()
+                && let Some(prev) = previous_place
+            {
+                if !geographic_parent(p, prev, raw) {
+                    return Err("ambiguous");
+                }
+                replacement.insert_str(0, ["in ", "i ", "en "][self.idx]);
+            }
+            previous_place = (s.kind == "PLACE").then_some(raw);
             if s.kind == "PLACE" && self.lang == "es" {
                 destinations.insert(result.len());
             }
@@ -739,6 +790,52 @@ mod tests {
                 expected,
                 "{prediction}{tail}",
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn injected_predictions_preserve_claims_and_literal_terms() -> Checked<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Probe {
+            language: String,
+            text: String,
+            mark: String,
+            kind: String,
+            output: Option<String>,
+            reject: Option<String>,
+        }
+        let p = policy()?;
+        let rows = include_str!("../tests/policy-predictions.jsonl");
+        assert_eq!(rows.lines().count(), 24);
+        for (i, line) in rows.lines().enumerate() {
+            let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
+            let start = case.text.find(&case.mark).ok_or("offset")?;
+            let kind = crate::schema::KINDS
+                .into_iter()
+                .find(|&kind| kind == case.kind)
+                .ok_or("label")?;
+            let prediction = Span::new(start, start + case.mark.len(), kind);
+            let view = View {
+                language: case.language,
+                view: "shared".into(),
+                turns: vec![crate::Turn {
+                    speaker: "A".into(),
+                    text: case.text,
+                }],
+            };
+            view.validate()?;
+            screen_view(p, &view)?;
+            let result = detect(p, &view, |_| Ok(vec![prediction]))
+                .and_then(|mut groups| render(p, &view, &mut groups));
+            match (case.output, case.reject) {
+                (Some(expected), None) => assert_eq!(result?[0].text, expected, "probe {i}"),
+                (None, Some(expected)) => {
+                    assert_eq!(result.err(), Some(expected.as_str()), "probe {i}")
+                }
+                _ => return Err("fixture"),
+            }
         }
         Ok(())
     }

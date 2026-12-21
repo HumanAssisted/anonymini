@@ -124,7 +124,7 @@ class ShortReferenceTests(unittest.TestCase):
                     'Hon skrev "den gröna".',
                     "Den gröna med silverlövet står här.",
                     "Det gröna står här.",
-                    "Den gröna gick sönder.",
+                    "Den gröna med guldspännet gick sönder.",
                 ),
             ),
             (
@@ -141,6 +141,16 @@ class ShortReferenceTests(unittest.TestCase):
             for other in follow:
                 with self.subTest(other=other), self.assertRaises(Reject):
                     render(first, other, language=lang)
+
+    def test_swedish_color_before_a_complete_predicate(self):
+        self.assertEqual(
+            render(
+                "Min gröna resväska med ett silverlöv på locket försvann.",
+                "Den gröna gick sönder.",
+                language="sv",
+            )[1],
+            "[SUITCASE_1] gick sönder.",
+        )
 
     def test_indefinite_bag_does_not_refer_to_a_previous_swedish_suitcase(self):
         first = "Min gröna resväska med ett silverlöv på locket försvann."
@@ -805,7 +815,16 @@ class ObjectTests(unittest.TestCase):
                 "My bag is missing.",
                 "I have my bag.",
             ),
-            ["I need [SUITCASE_1].", "My [SUITCASE_1] is missing.", "I have my bag."],
+            # Needing an item is not evidence that the next speaker owns it.
+            ["I need [SUITCASE_1].", "My bag is missing.", "I have my bag."],
+        )
+        self.assertEqual(
+            render(
+                "I need your blue suitcase with a compass on the clasp.",
+                "My bag is missing.",
+                "I have my bag.",
+            ),
+            ["I need your [SUITCASE_1].", "My [SUITCASE_1] is missing.", "I have my bag."],
         )
         self.assertEqual(
             render(

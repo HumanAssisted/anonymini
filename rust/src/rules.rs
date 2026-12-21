@@ -94,6 +94,37 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
         && p.regex["PERSON_VERB"].begins(&text[s.end..])?)
 }
 
+/// Phrases with a bounded, non-personal language or commodity context.
+/// Match the exact ranges, never erase adjacent or wider private clues.
+pub(crate) fn ordinary_uses(p: &Policy, text: &str, lang: &str) -> Checked<Vec<(usize, usize)>> {
+    let mut uses = Vec::new();
+    for name in ["LANGUAGE_USE", "FOOD_USE"] {
+        for c in p.local(name, lang)?.groups(text)? {
+            let value = field(&c, "value")?;
+            uses.push((value.start(), value.end()));
+            if let Some(m) = c.name("phrase") {
+                uses.push((m.start(), m.end()));
+            }
+        }
+    }
+    Ok(uses)
+}
+
+pub(crate) fn literal_use(uses: &[(usize, usize)], s: Span) -> bool {
+    matches!(
+        s.kind,
+        "ETHNICITY" | "PLACE" | "PERSON" | "DETAIL" | "ORG" | "JOB"
+    ) && uses.contains(&(s.start, s.end))
+}
+
+pub(crate) fn genitive_place<'a>(p: &Policy, word: &'a str, lang: &str) -> Option<&'a str> {
+    if lang != "sv" || p.city.contains_key(word) || p.district.contains_key(word) {
+        return None;
+    }
+    word.strip_suffix('s')
+        .filter(|v| p.city.contains_key(*v) || p.district.contains_key(*v))
+}
+
 fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
     let mut available: Vec<Span> = Vec::new();
     for m in p.regex["PROPER"].all(text)? {
@@ -105,7 +136,8 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let opener = matches!(
             (lang, value.as_str()),
-            ("sv", "bara" | "återbetalningen" | "ditt" | "din") | ("es", "solo" | "sólo" | "se")
+            ("sv", "bara" | "återbetalningen" | "ditt" | "din")
+                | ("es", "solo" | "sólo" | "se" | "tu")
         );
         let before = text[..s.start].trim_end();
         if p.non_names.contains(&value)
@@ -130,10 +162,18 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         if role_subject(p, text, s, lang)? {
             continue;
         }
-        let relative_subject = p.regex["RELATIVE_VERB"].begins(&text[s.end..])?
-            && found.iter().any(|v| {
-                v.kind == "DETAIL" && v.end < s.start && text[v.end..s.start].trim().is_empty()
-            });
+        let mut relative_subject = false;
+        if p.regex["RELATIVE_VERB"].begins(&text[s.end..])? {
+            for v in found {
+                if v.kind == "DETAIL"
+                    && v.end < s.start
+                    && p.regex["RELATIVE_LINK"].full(&text[v.end..s.start])?
+                {
+                    relative_subject = true;
+                    break;
+                }
+            }
+        }
         let before = clean(&text[..s.start]);
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
@@ -141,7 +181,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
         else if !(relative_subject || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
-            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
+            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
         }
         result.push(s);
@@ -156,6 +196,9 @@ fn add(found: &mut Vec<Span>, s: Span) {
 }
 
 pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Span>> {
+    if lang == "en" && p.regex["FOOD_ACTOR"].has(text)? {
+        return Err("ambiguous");
+    }
     let mut found: Vec<Span> = Vec::new();
     let intervals = ranges(p, text)?;
     for (k, pattern, guard) in &p.seeds {
@@ -260,6 +303,42 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             let m = field(&c, "company")?;
             add(&mut found, Span::new(m.start(), m.end(), "ORG"));
         }
+        for m in p.regex["SV_GENITIVE"].all(text)? {
+            let candidate = Span::new(m.start(), m.end(), "PLACE");
+            if text[..m.start()].ends_with('-') || text[m.end()..].starts_with('-') {
+                return Err("ambiguous");
+            }
+            if found
+                .iter()
+                .any(|s| s.start <= candidate.start && s.end >= candidate.end)
+            {
+                continue;
+            }
+            if let Some(prior) = text[..m.start()].split_whitespace().next_back()
+                && p.regex["PROPER"].full(prior)?
+                && !p.non_names.contains(&clean(prior))
+            {
+                return Err("ambiguous");
+            }
+            if found.iter().any(|s| {
+                s.overlaps(candidate)
+                    && (s.kind != "PLACE" || s.start < candidate.start || s.end > candidate.end)
+            }) {
+                return Err("ambiguous");
+            }
+            found.retain(|s| !s.overlaps(candidate));
+            found.push(candidate);
+        }
+    }
+    if lang == "sv" {
+        for m in p.regex["SV_COMPOUND"].all(text)? {
+            if !found
+                .iter()
+                .any(|s| s.kind == "DETAIL" && s.start <= m.start() && s.end >= m.end())
+            {
+                return Err("ambiguous");
+            }
+        }
     }
     found.extend(proper_names(p, text, &found, lang)?);
     for m in p.regex["RARE"].all(text)? {
@@ -270,6 +349,10 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             let m = field(&c, "value")?;
             add(&mut found, Span::new(m.start(), m.end(), kind));
         }
+    }
+    if !found.is_empty() {
+        let uses = ordinary_uses(p, text, lang)?;
+        found.retain(|&s| !literal_use(&uses, s));
     }
     found.sort();
     checked(text, &found)?;

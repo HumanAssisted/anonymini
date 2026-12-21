@@ -127,7 +127,7 @@ class ObjectTests(unittest.TestCase):
 
         by_id = review._rechecks()
         changed_target = changed_seed_only = validation = 0
-        self.assertEqual(len(by_id), 63)
+        self.assertEqual(len(by_id), 64)
         checked = set()
         for split, ledger in (
             ("train", review.TRAIN_REVIEW),
@@ -161,12 +161,17 @@ class ObjectTests(unittest.TestCase):
                         changed_target += 1
                     else:
                         self.assertEqual(row["language"], "sv")
-                        self.assertIn(" lovade ", row["text"])
-                        self.assertEqual(current["seed"], row["spans"])
+                        if key == "41bed64e29f156f1e1abd388":
+                            self.assertIn(" träffade ", row["text"])
+                            self.assertEqual(current["seed"], row["spans"][:1])
+                            self.assertEqual(current["replacements"], ["[PERSON_1]", "[PERSON_1]"])
+                        else:
+                            self.assertIn(" lovade ", row["text"])
+                            self.assertEqual(current["seed"], row["spans"])
                         self.assertEqual(digest([row, [], current["target"]]), old)
                         changed_seed_only += 1
                     checked.add(key)
-        self.assertEqual((changed_target, changed_seed_only, validation), (57, 6, 3))
+        self.assertEqual((changed_target, changed_seed_only, validation), (57, 7, 4))
         self.assertEqual(checked, set(by_id))
         self.assertEqual(len(checked & review._CITY_SEEDS.keys()), 2)
         row = next(r for r in review.paragraphs("train") if r["id"] in by_id)

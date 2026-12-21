@@ -26,11 +26,15 @@ from .rules import (
     DISTRICT,
     GROUP,
     MONTHS,
+    NAME_FIELD,
     NON_NAMES,
-    ORIGIN_ROLE,
+    ORIGIN_WORD,
     PROPER,
+    SV_AREA_NOUN,
     age_number,
     deterministic,
+    literal_use,
+    ordinary_uses,
     role_subject,
     screen_view,
 )
@@ -97,6 +101,8 @@ ATTACHED_DETAIL = re.compile(
     rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
     r"(?:(?:with|med(?! +bud(?=$|[.,!?;:]))|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
     r"(?:bearing|inlaid|engraved|embroidered|embroidered with|lined with|crowned with|painted|decorated|"
+    r"(?:embossed|covered|shaped|carved|stitched|etched|trimmed|adorned|stamped) +(?:with|like|in|by|from|on)|"
+    r"(?:graverad|snidad|präglad|formad)\w* +(?:med|av|som|på)|"
     r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?|"
     r"que +(?:tienen?|llevan?)) +)[^\W\d_])",
     re.I,
@@ -135,9 +141,30 @@ _CITY_ALIASES = {
 }
 
 
+def genitive_place(word, language):
+    if (
+        language == "sv"
+        and word.endswith("s")
+        and word not in CITY
+        and word not in DISTRICT
+        and (word[:-1] in CITY or word[:-1] in DISTRICT)
+    ):
+        return word[:-1]
+    return None
+
+
 def place_key(source):
     name = " ".join(clean(source).split())
     return _CITY_ALIASES.get(name, name)
+
+
+def geographic_parent(source, parent):
+    # For adjacent place names, only assert containment if it is known.
+    child = place_key(source)
+    name = place_key(parent)
+    if child in DISTRICT:
+        return name == place_key(DISTRICT[child])
+    return child in CITY and any(name == place_key(label) for label in COUNTRIES[CITY[child]])
 
 
 DESCRIPTIONS = {"JOB", "DETAIL", "EVENT"}
@@ -153,9 +180,9 @@ FIXED_PHRASES = {
 
 FUNCTION_WORDS = set(
     """
-a an the in or and my his her our by of i we you it at on is was with through to for from as
-el la los las un una de en por para a al mi yo es su lo que con del
-en ett jag det den för med som min och mitt vi att du på är hos
+a an the in or and my your his her our their by of i we you it at on is was with through to for from as
+el la los las un una de en por para a al mi tu yo es su lo que con del nuestro nuestra vuestro vuestra
+en ett jag det den för med som min din hans hennes vår vårt deras och mitt ditt vi att du på är hos
 """.split()
 )
 
@@ -169,9 +196,33 @@ EDGE = '.,;:!?¿¡"“”«» \t'
 DELIMITERS = EDGE + "()"
 
 
+# Recover the object of a clause when the model includes the actor
+# and action in its prediction. Keep the possessive on the object so
+# object_links can retain its wording and resolve it from the speaker.
+CLAIM_INTRO = re.compile(
+    r"^(?:(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
+    r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
+    r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
+    r"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +)|"
+    r"(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
+    r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)(?: +(?:mig|dig|er|oss|dem))? +"
+    r"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår|vårt|deras|er|ert|den|det|en|ett) +)|"
+    r"(?:(?:yo|tú|ella|él|nosotros) +)?(?:dejé|guardé|di|envié|presté|llevé|"
+    r"devolví|perdí|encontré|traje|compré|vi) +(?=(?:mi|tu|su|nuestr[oa]|vuestr[oa]|la|el|un|una) +))",
+    re.I,
+)
+
+
 def refine(text, s):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
+    if s.kind in {"PERSON", "ORG", "PLACE", "JOB", "EVENT", "DETAIL"} and (
+        action := CLAIM_INTRO.match(text[a:])
+    ):
+        if b <= a + action.end():
+            return None
+        if s.kind != "DETAIL":
+            raise Reject("meaning")
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
             if clean(part.group().strip().rstrip(".")) not in PREFIXES:
@@ -193,6 +244,8 @@ def refine(text, s):
         if b == a or text[b - 1] in DELIMITERS or clean(text[a:b]).endswith("'s"):
             raise Reject("ambiguous")
     if s.kind == "DETAIL":
+        if intro := CLAIM_INTRO.match(text[a:b]):
+            a += intro.end()
         if PRODUCT_HEAD.match(text[b:]) and (product := PRODUCT_MODIFIER.fullmatch(text[a:b])):
             a += product.start("mark")
         elif year := re.fullmatch(r"(?:(?:the|år|el) +)?((?:19|20)\d\d)", text[a:b], re.I):
@@ -318,6 +371,7 @@ def protected(value, kind):
 # A proper noun after "from" or "to" may name a person, firm, event
 # or place. A positive role cue or a mapped location is stronger evidence.
 NAME_INTRO = re.compile(
+    rf"{NAME_FIELD}$|"
     r"\b(?:my name is|jag heter|me llamo|dear|hello|hi|hej|hola|sincerely|"
     r"mr|mrs|ms|dr|herr|fru|señor|señora)[.,]? +$"
 )
@@ -439,13 +493,51 @@ def combine(text, seeds, predictions, *, language=None):
     return checked(text, ordered)
 
 
-def corroborate(view, groups):
+def term_stem(word, language):
+    word = clean(word).removesuffix("'s")
+    # The same disclosure can differ only by grammatical gender or number.
+    if language == "sv" and word.endswith(("ska", "skt")):
+        return word[:-1]
+    if language == "es" and word.endswith(
+        (
+            "vasca",
+            "vasco",
+            "kurda",
+            "kurdo",
+            "turca",
+            "turco",
+            "peruana",
+            "peruano",
+            "sueca",
+            "sueco",
+            "española",
+        )
+    ):
+        return word[:-1]
+    return word
+
+
+def corroborate(view, groups, literals):
     """Look for names and identifying terms repeated across separate paragraphs.
 
     Reuse unambiguous known place or organization spans. For an otherwise
     unexplained proper noun appearing mid-sentence across turns, withhold the
     term with a local detail label without guessing the person's identity.
     """
+    # Do not expose a private term as a language/product, or turn the
+    # language into an alias for a person elsewhere in the same view.
+    if literals:
+        for turn, spans in zip(view.turns, groups, strict=True):
+            allowed = ordinary_uses(turn.text, view.language)
+            for match in NAME_PART.finditer(turn.text):
+                if not any(
+                    term_stem(part, view.language) in literals for part in match.group().split("-")
+                ):
+                    continue
+                if match.span() not in allowed or any(
+                    span.start < match.end() and match.start() < span.end for span in spans
+                ):
+                    raise Reject("ambiguous")
     # A single paragraph can repeat a location in another sentence.
     if len(view.turns) == 1 and not any(s.kind == "PLACE" for s in groups[0]):
         return
@@ -461,6 +553,8 @@ def corroborate(view, groups):
                 roles[value].add(s.kind)
         for m in PROPER.finditer(turn.text):
             word = clean(m.group()).removesuffix("'s")
+            if literals and term_stem(word, view.language) in literals:
+                continue
             if len(word) < 4 or word in PREFIXES or PROTECTED.search(word):
                 continue
             start = m.start()
@@ -472,6 +566,11 @@ def corroborate(view, groups):
             )
             occurrences[word].append((i, start, stop, middle))
     for word, hits in occurrences.items():
+        stem = genitive_place(word, view.language)
+        if stem and "PLACE" in roles[stem] and word not in roles:
+            if stem in people or word in people:
+                raise Reject("ambiguous")
+            word = stem
         if word in people or (view.language == "sv" and word + "s" in people):
             continue
         if len(roles[word]) > 1:
@@ -685,7 +784,7 @@ class Renderer:
                 if span.kind == "DATE" and (day := calendar_day(value)):
                     self.days[value] = day
                 if span.kind == "PLACE":
-                    self.places.add(place_key(value))
+                    self.places.add(place_key(genitive_place(value, view.language) or value))
                 if (
                     span.kind == "DETAIL"
                     and PRODUCT_HEAD.match(turn.text[span.end :])
@@ -702,7 +801,7 @@ class Renderer:
         if len(self.risks & DESCRIPTIONS) >= 2 and len(self.risks) >= 4:
             raise Reject("recognition")
 
-    def replace(self, kind, original):
+    def replace(self, kind, original, following=""):
         value = clean(original)
         if kind != "CONTACT" and protected(value, kind):
             raise Reject("meaning")
@@ -729,6 +828,18 @@ class Renderer:
                 return FIXED_PHRASES[key][self.index]
 
             value = place_key(original)
+            stem = genitive_place(value, LANGUAGES[self.index])
+            if (
+                LANGUAGES[self.index] == "sv"
+                and value.endswith("s")
+                and (value in CITY or value in DISTRICT)
+                and SV_AREA_NOUN.match(following)
+            ):
+                stem = value
+            if stem:
+                if len(self.places) > 1:
+                    raise Reject("ambiguous")
+                return "stadsdelens" if stem in DISTRICT else "stadens"
             broaden = bool(self.risks) or len(self.places) > 1
             if value in DISTRICT and self.distinguish_districts:
                 kind = "DISTRICT"
@@ -778,6 +889,7 @@ class Renderer:
         destinations = set()
         shift = 0
         offset = 0
+        previous_place = None
         for s in checked(text, spans):
             if s.kind == "DETAIL" and _DANGLING.search(s.source(text)):
                 raise Reject("recognition")
@@ -790,14 +902,13 @@ class Renderer:
             if replacement is None:
                 kind = s.kind
                 if kind == "DETAIL":
-                    role = ORIGIN_ROLE.match(text, s.start)
-                    if role and role.end() == s.end:
+                    if ORIGIN_WORD.fullmatch(s.source(text)):
                         kind = "ORIGIN"
                     elif SELF_DESCRIPTION.search(text[: s.start]):
                         kind = "SELF_DESCRIPTION"
                     elif clean(s.source(text)) in self.product_names:
                         kind = "PRODUCT_NAME"
-                replacement = self.replace(kind, s.source(text))
+                replacement = self.replace(kind, s.source(text), text[s.end :])
             else:
                 # Swedish reflexive "sin" is copied verbatim. It coincides
                 # with a Spanish negation cue. Check everything we remove.
@@ -813,6 +924,21 @@ class Renderer:
                     hidden = rest
                 if protected(hidden, s.kind):
                     raise Reject("meaning")
+            if (
+                s.kind == "PLACE"
+                and LANGUAGES[self.index] == "sv"
+                and replacement in {"stadens", "stadsdelens"}
+                and (
+                    not text[: s.start].strip()
+                    or text[: s.start].rstrip().endswith((".", "!", "?"))
+                )
+            ):
+                replacement = replacement.capitalize()
+            if s.kind == "PLACE" and previous_place and copied[-1].isspace():
+                if not geographic_parent(previous_place, s.source(text)):
+                    raise Reject("ambiguous")
+                replacement = ("in ", "i ", "en ")[self.index] + replacement
+            previous_place = s.source(text) if s.kind == "PLACE" else None
             if s.kind == "PLACE" and LANGUAGES[self.index] == "es":
                 destinations.add(s.start + shift)
             shift += len(replacement) - (s.end - s.start)
@@ -981,14 +1107,22 @@ def detect(view, detector):
     screen_view(view)
     groups = []
     displaced = defaultdict(set)
+    literals = set()
     for turn in view.turns:
         text = turn.text
         seeds = deterministic(text, view.language)
         extra = [] if detector is None else checked(text, detector.detect(text))
+        ordinary = ordinary_uses(text, view.language)
+        literals.update(
+            term_stem(text[start:end], view.language)
+            for start, end in ordinary
+            if " " not in text[start:end]
+        )
         extra = [
             s
             for s in joined_nouns(text, extra)
-            if not grammatical_use(text, s, view.language)
+            if not literal_use(ordinary, s)
+            and not grammatical_use(text, s, view.language)
             and not ordinary_reference(text, s, view.language)
             and not spans_joined_by_relation(text, seeds, s, view.language)
         ]
@@ -1015,7 +1149,7 @@ def detect(view, detector):
                 if len(word) > 1 and word not in PREFIXES:
                     displaced[word].add((cover.kind, clean(cover.source(text))))
         groups.append(spans)
-    corroborate(view, groups)
+    corroborate(view, groups, literals)
     if len(groups) > 1:
         corroborate_amounts(view, groups)
     check_actor_changes(view, groups, displaced)

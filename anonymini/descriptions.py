@@ -146,13 +146,13 @@ DETAIL_KINDS = (
 DETAIL_LABEL = "(?:" + "|".join(sorted(DETAIL_KINDS)) + r")_[1-9]\d*"
 _HEAD_END = re.compile(
     r"[,;]|(?<!-)\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|lined with|crowned with|painted like|"
-    r"covered|decorated|bearing|engraved|embroidered|adorned|trimmed|featuring|across|outside|through|"
+    r"covered|decorated|bearing|engraved|embroidered|adorned|trimmed|carved|stitched|etched|stamped|featuring|across|outside|through|"
     r"of|on|at|under|in|from|by|behind|above|beside|beneath|inside|near|"
-    r"med|som|formad|av|på|från|vid|intill|ovanför|under|sydd|i|"
+    r"med|som|formad|graverad|präglad|snidad|broderad|av|på|från|vid|intill|ovanför|under|sydd|i|"
     r"con|que|del?|hech[ao]|pintad[ao]|cosid[ao]|en|junto|encima|bajo)\b"
 )
 _ES_COMPOUND = re.compile(
-    r"^(?:(?:la|el|mi|tu|su|nuestr[oa]|es[ae]|una?) +)?(caja de herramientas|estuche de (?:violín|guitarra|violonchelo)|silla de ruedas|banco de jardín)\b"
+    r"^(?:(?:la|el|mi|tu|su|nuestr[oa]|vuestr[oa]|es[ae]|una?) +)?(caja de herramientas|estuche de (?:violín|guitarra|violonchelo)|silla de ruedas|banco de jardín)\b"
 )
 
 
@@ -209,6 +209,8 @@ def detail_kind(source, language):
             "mi",
             "tu",
             "su",
+            "vuestro",
+            "vuestra",
             "nuestro",
             "nuestra",
             "la",
@@ -255,23 +257,38 @@ _SV_MODIFIER = (
     r"stor[at]?|liten|litet|lilla|gammal|gammalt|gamla|ny(?:a|tt)?|prickig[at]?|randig[at]?|tung[at]?|lätt[at]?|"
     r"hand(?:måla|brodera|snida|väv|tryck|sy)(?:d|de|da|dd|dda|tt|t|ta))"
 )
+_SV_MARK = rf"(?:[{UPPER}][^\W_]{{2,}}(?:-[^\W_]+)*|[A-Z]{{2}})"
+# Use explicit noun modifiers. An unrestricted run of words can swallow
+# both the actor and an action, e.g. "the clerk kept its bag with ...".
+_EN_MODIFIER = (
+    r"(?:(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)[ -])?"
+    r"(?:blue|red|green|yellow|black|white|purple|gr[ae]y|orange|brown|pink|"
+    r"navy|silver|gold|tan|cream|emerald|violet|teal|maroon|turquoise)|"
+    r"dark|light|pale|bright|large|small|old|new|striped|leather|canvas|wheeled|rolling|checked|heavy|"
+    r"lightweight|embroidered|patterned|painted|hard[- ]shell|black-and-white|"
+    r"fabric|velvet|silk|satin|denim|linen|nylon|cotton|vinyl|plastic|metal|alumin[ui]+m|"
+    rf"(?:{_MATERIAL}))"
+)
 LUGGAGE = {
     "en": re.compile(
-        r"\b(?:my|your|his|her|our|their|the|this|that|a|an) +"
-        r"(?:(?!(?:and|or|of|to|in|the|this|that|my|your|his|her|our|their|with|from|for|on|a|an)\b)[^\W\d_][\w-]* +){0,3}"
-        r"(?:suitcase|backpack|bag|luggage|carry-on|carrying case|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with) +",
+        rf"(?<!-)\b(?:(?:my|your|his|her|our|their|the|this|that|a|an) +"
+        rf"(?:(?:{_EN_MODIFIER}|(?-i:[{UPPER}][^\W_]+(?:-[^\W_]+)*)) +){{0,3}})?"
+        r"(?:suitcase|backpack|bag|luggage|carry-on|carrying case|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with|"
+        r"(?P<design>(?:embossed|stitched|carved|etched|stamped|engraved|adorned|trimmed|decorated) +with|"
+        r"covered +in|shaped +like)) +",
         re.I,
     ),
     "sv": re.compile(
         # Restrict prenominal words so "En kund lämnade väskan" keeps its
         # subject and verb. Include the entire brand before a hyphen.
-        rf"(?<!-)\b(?:{_SV_DET} +(?:{_SV_MODIFIER} +){{0,2}})?"
-        rf"(?:(?-i:[{UPPER}][^\W_]+(?:-[^\W_]+)*)[ -]){{0,3}}"
-        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)|fodral(?:et)?) +med +",
+        rf"(?<!-)\b(?:{_SV_DET} +(?:{_SV_MODIFIER} +){{0,2}}"
+        rf"(?:(?-i:{_SV_MARK})[ -](?:(?-i:[{UPPER}][^\W_]+)[ -]){{0,2}})?"
+        rf"|(?-i:{_SV_MARK})-)?"
+        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)|fodral(?:et)?) +(?:med|(?P<design>(?:graverad|präglad|snidad|broderad) +med|formad +som)) +",
         re.I,
     ),
     "es": re.compile(
-        r"\b(?:el|la|mi|tu|su|nuestro|nuestra|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo))|estuche)"
+        r"\b(?:el|la|mi|tu|su|nuestro|nuestra|vuestro|vuestra|un|una|esa|ese) +(?:maleta|mochila|bolso|bolsa|equipaje|(?P<case>estuche de (?:guitarra|violín|violonchelo))|estuche)"
         r"(?: +[^\W\d_]+){0,2}? +(?:con|que lleva) +",
         re.I,
     ),
@@ -308,20 +325,27 @@ PERSON_VERB = re.compile(
     r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
     re.I,
 )
+_ACTOR = rf"(?-i:(?:[{UPPER}]\. +{CAP}|{CAP} +[{UPPER}]\.|{NAME}))"
+RELATIVE_LINK = re.compile(r" +(?:(?:that|which|som|que) +)?", re.I)
 RELATIVE_VERB = re.compile(
-    r" +(?:kept|bought|found|took|left|returned|lost|broke|damaged|repaired|carried|stole|opened|closed|"
+    rf"(?: +(?:and|och|y) +{_ACTOR})?"
+    r" +(?:borrowed|sold|packed|brought|checked|dented|scratched|cracked|bent|stained|"
+    r"lost|ripped|painted|shipped|delivered|handled|hired|collected|dropped|sent|"
+    r"lånade|sålde|packade|hämtade|glömde|bucklade|repade|skadade|böjde|skickade|"
+    r"vendió|alquiló|trajo|recogió|olvidó|guardó|llevó|dañó|rayó|abolló|entregó|"
+    r"kept|bought|found|took|left|returned|lost|broke|damaged|repaired|carried|stole|opened|closed|"
     r"köpte|hittade|tog|lämnade|behöll|tappade|bar|öppnade|stängde|förstörde|lagade|compró|encontró|dejó|perdió|rompió|abrió|reparó)\b",
     re.I,
 )
 _END = {
     language: re.compile(
-        rf"[,;:.!?]|(?<![\w'’-])(?-i:{NAME})(?={RELATIVE_VERB.pattern}|{PERSON_VERB.pattern})|"
+        rf"[,;:.!?]|(?<![\w'’-]){_ACTOR}(?={RELATIVE_VERB.pattern}|{PERSON_VERB.pattern})|"
         r"\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
         + _SUBJECT[language]
         + "|"
         + r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
         r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
-        r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|"
+        r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|finns|kommer|"
         r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|av misstag|"
         r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
         r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
@@ -362,8 +386,8 @@ _DAMAGE = {
 # identify an object without a name, serial number, or relative clause.
 _DECORATED = {
     "sv": re.compile(
-        r"\b(?:den|det|min|mitt|din|ditt|en|ett|hans|hennes|vår|vårt|deras) +"
-        r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?:blå(?:a|tt)?|röd[a]?|rött|grön[at]?|gul[at]?|grå(?:a|tt)?)|"
+        rf"\b{_SV_DET} +"
+        r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?:blå(?:a|tt)?|röd[a]?|rött|grön[at]?|gul[at]?|grå(?:a|tt)?|brun[at]?|lila|rosa|orangea?)|"
         r"hand(?:måla|brodera|snida|väv|tryck|sy)(?:d|de|da|dd|dda|tt|t|ta)) +"
         r"(?:(?:last|låd|transport|tävlings|tandem)?cykeln?|(?:trä|plåt|verktygs)?lådan?|"
         r"(?:res)?väskan?|(?:ek|trä)?bord(?:et)?|(?:ek|trä)?skåp(?:et)?|båt(?:en)?|stolen|lampan)\b"
@@ -393,7 +417,7 @@ _EQUIPMENT = {
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:den|det|min|mitt|din|ditt|en|ett|hans|hennes|vår|vårt|deras) +(?:bärbar|portabel|antik|mobil|hembyggd|specialbyggd)(?:a|t)? +"
+        rf"\b{_SV_DET} +(?:bärbar|portabel|antik|mobil|hembyggd|specialbyggd)(?:a|t)? +"
         r"(?:keramikugn|glasugn|drejskiva|tryckpress|träsvarv|vävstol)(?:en|n)?\b",
         re.I,
     ),
@@ -421,7 +445,13 @@ def distinctive_objects(text, language):
         detail = text[opener.end() : end].rstrip()
         if (
             2 <= len(detail.split()) <= 14
-            and (_SURFACE.search(detail) or (not opener["case"] and _FEATURE.search(detail)))
+            and (
+                _SURFACE.search(detail)
+                or (
+                    not opener["case"]
+                    and (_FEATURE.search(detail) or opener.groupdict().get("design"))
+                )
+            )
             and not _DAMAGE[language].search(detail)
         ):
             yield opener.start(), opener.end() + len(detail)
@@ -435,28 +465,38 @@ def distinctive_objects(text, language):
 # A capitalized modifier in an unambiguous product noun phrase can identify
 # the item even when there is no physical description. No brand list needed.
 _MARK = rf"(?P<mark>[{UPPER}][^\W_]{{2,}}(?:[-][^\W_]+)*)"
+# Without a determiner the first of two title-cased words can be
+# part of the mark or the start of an instruction. Withhold an
+# unexplained prefix instead of releasing half a name.
+SV_COMPOUND = re.compile(
+    rf"(?<![\w-])(?!(?i:{_SV_DET}|hämta|ta|skicka|lämna|returnera|återlämna|"
+    rf"bara|på|i|om|för|när|under|byt|betala|behåll|transportera|packa|"
+    rf"skickade|hämtade|lämnade|returnerade|köpte|sålde)\b)"
+    rf"[{UPPER}][^\W_]+ +{_SV_MARK}-(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|"
+    r"bagage(?:t)?|(?:fiol|gitarr|cello|instrument)?fodral(?:et)?|cykel[n]?|bil(?:en)?|"
+    r"dator[n]?|(?:mobil|telefon)(?:en)?)\b"
+)
 _MOD = rf"(?:(?:[{UPPER}][^\W_]+|[A-Z]\d+)[ -]){{0,2}}"
 ES_COLOR = r"azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada"
 BRANDED = {
     "en": re.compile(
         r"\b(?i:my|your|his|her|our|their|the|this|that|a|an) +"
-        r"(?:(?:(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
-        r"(?:blue|red|green|yellow|black|white|purple|gr[ae]y|orange|brown|pink)|large|small|old|new) +)?"
+        rf"(?:(?:{_EN_MODIFIER}) +){{0,2}}"
         + _MARK
         + r" +"
         + _MOD
         + r"(?:suitcase|backpack|luggage|carry-on|carrying case|bag|handbag|bike|bicycle|phone|laptop|watch|car)\b"
     ),
     "sv": re.compile(
-        rf"\b(?:(?i:{_SV_DET}) +(?:{_SV_MODIFIER} +){{0,2}}|(?=[{UPPER}][^\W_]+-))"
-        + _MARK
+        rf"(?<!-)\b(?:(?i:{_SV_DET}) +(?:{_SV_MODIFIER} +){{0,2}}|(?={_SV_MARK}-))"
+        + rf"(?P<mark>{_SV_MARK})"
         + r"[ -]"
         + _MOD
         + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|bagage(?:t)?|(?:fiol|gitarr|cello|instrument)?fodral(?:et)?|"
         r"cykel[n]?|bil(?:en)?|dator[n]?|(?:mobil|telefon)(?:en)?)\b"
     ),
     "es": re.compile(
-        r"\b(?i:mi|tu|su|nuestro|nuestra|la|el|esa|ese|una?) +"
+        r"\b(?i:mi|tu|su|nuestro|nuestra|vuestro|vuestra|la|el|esa|ese|una?) +"
         r"(?:maleta|bolso|mochila|equipaje|estuche|bicicleta|coche|reloj|móvil|teléfono|ordenador) +"
         + _MARK
         + rf"\b(?: +(?:{ES_COLOR})\b)?"

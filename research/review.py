@@ -153,11 +153,11 @@ def validate_policy(record, target):
         raise Reject("policy_mismatch")
 
 
-# 57 revised geographic renderings and six new subject detections. The
+# 57 revised geographic renderings and seven new name detections. The
 # training rows and span labels are unchanged. Keep the first approvals
 # intact and check both exact receipts before using any revised target.
 _RECHECKS = Path(__file__).with_name("sweden-rechecks.jsonl")
-_RECHECK_SHA256 = "f41a87eb98dbe11900af336a8592de652a8873dc12c485e5e576d8267380e8ea"
+_RECHECK_SHA256 = "0a5b195603bb67b47b03f8b9d9011ae09a46561b92145197848805a1c75ffcd1"
 
 # Codex also reviewed the next seed revision of these two English
 # paragraphs. In "going to <city> I ...", the original location update

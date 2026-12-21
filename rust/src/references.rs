@@ -24,8 +24,8 @@ fn article(p: &Policy, value: &str, lang: &str) -> Checked<&'static str> {
     match (lang, first) {
         ("sv", "mitt" | "ditt" | "vårt" | "sitt" | "ert" | "ett" | "det") => return Ok("det"),
         ("sv", "min" | "din" | "vår" | "sin" | "er" | "en" | "den") => return Ok("den"),
-        ("es", "el" | "un" | "ese" | "nuestro") => return Ok("el"),
-        ("es", "la" | "una" | "esa" | "nuestra") => return Ok("la"),
+        ("es", "el" | "un" | "ese" | "nuestro" | "vuestro") => return Ok("el"),
+        ("es", "la" | "una" | "esa" | "nuestra" | "vuestra") => return Ok("la"),
         _ => {}
     }
     let end = rx!(r"\b(?:med|con|que|de)\b")
@@ -41,11 +41,14 @@ fn article(p: &Policy, value: &str, lang: &str) -> Checked<&'static str> {
 }
 
 pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
-    if s.kind != "DETAIL" {
+    if !matches!(s.kind, "DETAIL" | "ORG" | "PERSON" | "JOB") {
         return Ok(false);
     }
     for m in p.local("REF", lang)?.all(text)? {
         if m.start() <= s.start && s.end <= m.end() {
+            if s.kind != "DETAIL" && !m.as_str().contains(' ') {
+                return Ok(false);
+            }
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
             if rx!(r"[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ]").has(&after_initial)?
                 || p.local("QUALIFIER", lang)?.begins(&text[m.end()..])?
@@ -472,6 +475,10 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             let (mut role, prefix) = owner(p, raw, &turn.speaker, other)?;
             if role == Some("")
                 && let Some(before) = p.regex["PRECEDING_OWNER"].find(&text[..s.start])?
+                && !p.regex["HAS_ARTICLE"].begins(raw)?
+                && !(lang == "sv"
+                    && clean(before.as_str().trim()) == "er"
+                    && p.regex["SV_DEFINITE"].begins(raw)?)
             {
                 role = owner(p, before.as_str(), &turn.speaker, other)?.0;
             }
@@ -532,6 +539,24 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                     !quoted && !indefinite && objects[j].descriptions.contains(&description)
                 })
                 .collect();
+            if short
+                && branded.is_none()
+                && !indefinite
+                && possible.is_empty()
+                && let Some(c) = &tint
+                && !c.shade.is_empty()
+                && objects.iter().any(|o| {
+                    compatible(o.kind)
+                        && o.color
+                            .as_ref()
+                            .is_some_and(|other| other.hue == c.hue && other.shade != c.shade)
+                        && (role.unwrap_or_default().is_empty()
+                            || o.owner.unwrap_or_default().is_empty()
+                            || role == o.owner)
+                })
+            {
+                return Err("ambiguous");
+            }
             if brand.is_some() && possible.len() != 1 {
                 return Err("ambiguous");
             }
@@ -545,6 +570,20 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             {
                 possible[0]
             } else if !annotated {
+                // A third person's plain bag of a different hue is a new referent.
+                if short
+                    && !prefix.is_empty()
+                    && role.is_none()
+                    && !quoted
+                    && let Some(c) = &tint
+                    && objects
+                        .iter()
+                        .filter(|o| compatible(o.kind))
+                        .all(|o| o.color.as_ref().is_some_and(|other| other.hue != c.hue))
+                {
+                    plain.insert(kind);
+                    continue;
+                }
                 if tint.is_some() && (ellipsis || objects.iter().any(|o| compatible(o.kind))) {
                     return Err("ambiguous");
                 }
@@ -688,6 +727,12 @@ mod tests {
             (
                 "sv",
                 "Min gröna resväska med ett silverlöv på locket försvann.",
+                "Den gröna gick sönder.",
+                true,
+            ),
+            (
+                "sv",
+                "Min gröna resväska med ett silverlöv på locket försvann.",
                 "Jag gillar den gröna färgen.",
                 false,
             ),
@@ -778,7 +823,8 @@ mod tests {
                 links
                     .iter()
                     .any(|((i, _), label)| *i == 1 && label == "[SUITCASE_1]"),
-                linked
+                linked,
+                "first={first:?} next={next:?}"
             );
         }
         Ok(())
@@ -805,7 +851,7 @@ mod tests {
                     "Hon skrev \"den gröna\".",
                     "Den gröna med silverlövet står här.",
                     "Det gröna står här.",
-                    "Den gröna gick sönder.",
+                    "Den gröna med guldspännet gick sönder.",
                 ],
             ),
             (
@@ -835,10 +881,13 @@ mod tests {
                     ],
                 };
                 let mut groups = crate::merge::detect(p, &view, |_| Ok(Vec::new()))?;
-                assert!(matches!(
-                    object_links(p, &view, &mut groups),
-                    Err("recognition" | "ambiguous")
-                ));
+                assert!(
+                    matches!(
+                        object_links(p, &view, &mut groups),
+                        Err("recognition" | "ambiguous")
+                    ),
+                    "first={first:?} next={other:?}"
+                );
             }
         }
         let text = "Jag gillar den gröna färgen.";

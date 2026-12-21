@@ -5,7 +5,7 @@ use crate::{
     aliases::direct,
     policy::{Policy, field, rx},
     references::{joined_by_relation, ordinary_reference},
-    rules::{deterministic, role_subject, without_possessive},
+    rules::{deterministic, literal_use, ordinary_uses, role_subject, without_possessive},
     schema::{Span, checked, clean},
 };
 use std::collections::{HashMap, HashSet};
@@ -27,6 +27,18 @@ fn delimiter(c: char) -> bool {
 
 fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
     let (mut a, mut b) = (s.start, s.end);
+    if matches!(
+        s.kind,
+        "PERSON" | "ORG" | "PLACE" | "JOB" | "EVENT" | "DETAIL"
+    ) && let Some(action) = p.regex["CLAIM_INTRO"].find(&text[a..])?
+    {
+        if b <= a + action.end() {
+            return Ok(None);
+        }
+        if s.kind != "DETAIL" {
+            return Err("meaning");
+        }
+    }
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
         for part in rx!(r"\S+\s+").all(&text[a..b])? {
             if !p
@@ -61,6 +73,9 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
         }
     }
     if s.kind == "DETAIL" {
+        if let Some(prefix) = p.regex["CLAIM_INTRO"].find(&text[a..b])? {
+            a += prefix.end();
+        }
         if p.regex["PRODUCT_HEAD"].begins(&text[b..])?
             && let Some(product) = p.regex["PRODUCT_MODIFIER"].exact(&text[a..b])?
         {
@@ -311,7 +326,61 @@ fn combine(
     Ok(merged)
 }
 
-fn corroborate(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()> {
+fn term_stem(word: &str, lang: &str) -> String {
+    let value = clean(word);
+    let word = value.strip_suffix("'s").unwrap_or(&value);
+    let suffixes: &[&str] = match lang {
+        "sv" => &["ska", "skt"],
+        "es" => &[
+            "vasca",
+            "vasco",
+            "kurda",
+            "kurdo",
+            "turca",
+            "turco",
+            "peruana",
+            "peruano",
+            "sueca",
+            "sueco",
+            "española",
+        ],
+        _ => &[],
+    };
+    if suffixes.iter().any(|suffix| word.ends_with(suffix)) {
+        return word[..word.len() - 1].to_owned();
+    }
+    word.to_owned()
+}
+
+fn corroborate(
+    p: &Policy,
+    view: &View,
+    groups: &mut [Vec<Span>],
+    literals: &HashSet<String>,
+) -> Checked<()> {
+    // A person's name or background may recur in an otherwise ordinary
+    // language or product description. Never reveal it or create a false link.
+    if !literals.is_empty() {
+        for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+            let allowed = ordinary_uses(p, &turn.text, &view.language)?;
+            for part in p.regex["NAME_PART"].all(&turn.text)? {
+                if !part
+                    .as_str()
+                    .split('-')
+                    .any(|w| literals.contains(&term_stem(w, &view.language)))
+                {
+                    continue;
+                }
+                if !allowed.contains(&(part.start(), part.end()))
+                    || spans
+                        .iter()
+                        .any(|s| s.start < part.end() && part.start() < s.end)
+                {
+                    return Err("ambiguous");
+                }
+            }
+        }
+    }
     if view.turns.len() == 1 && !groups[0].iter().any(|s| s.kind == "PLACE") {
         return Ok(());
     }
@@ -339,6 +408,9 @@ fn corroborate(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()>
         for m in p.regex["PROPER"].all(text)? {
             let value = clean(m.as_str());
             let word = value.strip_suffix("'s").unwrap_or(&value);
+            if !literals.is_empty() && literals.contains(&term_stem(word, &view.language)) {
+                continue;
+            }
             if word.chars().count() < 4
                 || p.prefixes.contains(word)
                 || p.regex["PROTECTED"].has(word)?
@@ -357,7 +429,16 @@ fn corroborate(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()>
                 .push((i, s, middle));
         }
     }
-    for (word, hits) in occurrences {
+    for (mut word, hits) in occurrences {
+        if let Some(stem) = crate::rules::genitive_place(p, &word, &view.language)
+            && roles.get(stem).is_some_and(|r| r.contains("PLACE"))
+            && !roles.contains_key(&word)
+        {
+            if people.contains(stem) || people.contains(&word) {
+                return Err("ambiguous");
+            }
+            word = stem.to_owned();
+        }
         if people.contains(&word) || view.language == "sv" && people.contains(&format!("{word}s")) {
             continue;
         }
@@ -512,6 +593,7 @@ pub(crate) fn detect(
 ) -> Checked<Vec<Vec<Span>>> {
     let mut groups = Vec::with_capacity(view.turns.len());
     let mut displaced = Displaced::new();
+    let mut literals = HashSet::new();
     let lang = &view.language;
     for turn in &view.turns {
         let text = &turn.text;
@@ -519,8 +601,16 @@ pub(crate) fn detect(
         let predictions = tag(text)?;
         checked(text, &predictions)?;
         let mut extra = Vec::new();
+        let uses = ordinary_uses(p, text, lang)?;
+        for &(start, end) in &uses {
+            let literal = &text[start..end];
+            if !literal.contains(' ') {
+                literals.insert(term_stem(literal, lang));
+            }
+        }
         for s in joined_nouns(p, text, predictions)? {
-            if grammatical_use(p, text, s, lang)?
+            if literal_use(&uses, s)
+                || grammatical_use(p, text, s, lang)?
                 || ordinary_reference(p, text, s, lang)?
                 || joined_by_relation(p, text, &seeds, s, lang)?
             {
@@ -560,7 +650,7 @@ pub(crate) fn detect(
         }
         groups.push(spans);
     }
-    corroborate(p, view, &mut groups)?;
+    corroborate(p, view, &mut groups, &literals)?;
     if groups.len() > 1 {
         crate::amounts::corroborate_amounts(p, view, &mut groups)?;
     }
@@ -720,7 +810,7 @@ mod tests {
             ],
         };
         let mut groups = [vec![], vec![]];
-        corroborate(p, &view, &mut groups)?;
+        corroborate(p, &view, &mut groups, &HashSet::new())?;
         assert!(groups.iter().all(Vec::is_empty));
         let text = "I want the bag  back.";
         let hit = refine(p, text, Span::new(7, text.len() - 1, "DETAIL"))?.ok_or("missing")?;

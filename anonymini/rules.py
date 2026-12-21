@@ -15,7 +15,16 @@ from .amounts import (
     add_amount,
     ranges,
 )
-from .descriptions import CAP, NAME, PERSON_VERB, RELATIVE_VERB, UPPER, distinctive_objects
+from .descriptions import (
+    CAP,
+    NAME,
+    PERSON_VERB,
+    RELATIVE_LINK,
+    RELATIVE_VERB,
+    SV_COMPOUND,
+    UPPER,
+    distinctive_objects,
+)
 from .schema import Reject, Span, checked, clean, validate_view
 
 # Local language-aware descriptions. Do not infer a region for an unknown name.
@@ -371,6 +380,96 @@ DURATION = (
     r"[ -](?:minutes?|hours?|days?|weeks?|months?|years?|minut(?:er)?|timmar|dag(?:ar)?|veck(?:a|or)|månader|år|"
     r"minutos?|horas?|días?|semanas?|mes(?:es)?|años?)"
 )
+# An adjective on a commodity or the language of a document does not
+# establish a person's background or location. Match both the noun and
+# its context. Standalone adjectives and wider phrases get no exemption.
+_LANGUAGE_USE = {
+    "en": re.compile(
+        r"\b(?:(?:receipt|invoice|letter|message|reply|document|form|copy|manual|"
+        r"contract|agreement|instructions|notice|text|email|translation|written|printed) +in|"
+        r"translate(?:d)?(?: +(?:it|this|that))? +into|(?:study|studying|learn|learning|read)) +"
+        r"(?P<value>Swedish|Danish|Norwegian|Finnish|English|German|French|Spanish|Portuguese|"
+        r"Arabic|Persian|Kurdish|Somali|Turkish|Tamil|Vietnamese|Yoruba|Bengali|Basque|Quechua)"
+        r"(?=[.!?,;:]|$| +(?:please|for work|at school|instead|today|tomorrow|is (?:due|ready)|to|by|for)\b)",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:(?:kvitto|kvittot|faktura|fakturan|brev|brevet|svar|svaret|avtal|avtalet|"
+        r"meddelande|meddelandet|översättning|text|texten) +på|översätt(?:a)?(?: +det)? +till|"
+        r"läser|studerar|lär mig) +(?P<value>svenska|norska|danska|finska|engelska|tyska|"
+        r"franska|spanska|portugisiska|arabiska|persiska|kurdiska|samiska|somaliska|turkiska|"
+        r"tamil|vietnamesiska|yoruba|bengali|baskiska|quechua)"
+        r"(?=[.!?,;:]|$| +(?:tack|på jobbet|i skolan|i stället|idag)\b)",
+        re.I,
+    ),
+    "es": re.compile(
+        r"\b(?:(?:recibo|factura|carta|mensaje|respuesta|documento|contrato|copia|texto|"
+        r"acuerdo|traducción|correo|escrito|escrita) +en|(?:traducir|traducido|traduje|"
+        r"traduzca|traduce) +al|estudio|aprendo|leo) +(?P<value>sueco|noruego|danés|finés|"
+        r"inglés|alemán|francés|español|portugués|árabe|persa|kurdo|somalí|turco|tamil|"
+        r"vietnamita|yoruba|bengalí|vasco|quechua)"
+        r"(?=[.!?,;:]|$| +(?:por favor|por la noche|en clase|hoy|mañana)\b)",
+        re.I,
+    ),
+}
+_FOOD_USE = {
+    "en": re.compile(
+        r"\b(?:order|ordered|serve|served|buy|bought|include|sell|sold|drink|drank|for|"
+        r"make|made|prefer|want|requested|brew|brewed) +(?:(?:the|some|a|an) +)?(?P<phrase>(?P<value>Ethiopian|Turkish|Persian|Kurdish|Vietnamese|"
+        r"Somali|Swedish|Spanish|Basque|Tamil|Bengali|Arab|Black|White) +"
+        r"(?:coffee|tea|rice|bread|food|soup|cuisine|pastries))(?=[.!?,;:]|$)",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:beställde|beställa|servera|serverade|köpa|köpte|dricker|drack|lagade|sålde) +"
+        r"(?P<phrase>(?P<value>(?:etiopisk|turkisk|persisk|kurdisk|vietnamesisk|somalisk|"
+        r"svensk|spansk|baskisk|samisk|arabisk)t?) +(?:kaffe|te|ris|bröd|mat|soppa))(?=[.!?,;:]|$)",
+        re.I,
+    ),
+    "es": re.compile(
+        r"\b(?:pedí|pedimos|sirven|sirvieron|preparé|compré|compramos|bebí|"
+        r"tomamos|incluye|prefiero) +(?:(?:el|la|un|una) +)?(?P<phrase>(?:café|té|arroz|pan|comida|sopa|cocina) +"
+        r"(?P<value>etíope|turc[oa]|persa|kurd[oa]|vietnamita|somalí|suec[oa]|español[a]?|"
+        r"peruan[oa]|vasc[oa]|tamil|bengalí|árabe))(?=[.!?,;:]|$)",
+        re.I,
+    ),
+}
+
+
+# A regional description may modify a commodity, a person, or both.
+# Do not assign an ethnicity to the person from this construction.
+FOOD_ACTOR = re.compile(
+    r"\b(?:Ethiopian|Turkish|Persian|Kurdish|Vietnamese|Somali|Swedish|Spanish|"
+    r"Basque|Tamil|Bengali|Arab|Black|White) +"
+    r"(?:coffee|tea|rice|bread|food|soup|pastry) +"
+    r"(?:merchant|vendor|seller|buyer|supplier|producer|farmer|dealer|trader|importer|exporter)s?\b",
+    re.I,
+)
+
+
+def ordinary_uses(text, language):
+    return {
+        m.span(group)
+        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language])
+        for m in rule.finditer(text)
+        for group in rule.groupindex
+    }
+
+
+def literal_use(allowed, span):
+    return (
+        span.kind in {"ETHNICITY", "PLACE", "PERSON", "DETAIL", "ORG", "JOB"}
+        and (span.start, span.end) in allowed
+    )
+
+
+# Explicit name fields outrank place names such as Lund and Valencia.
+NAME_FIELD = (
+    r"(?:\b(?:surname|last name|family name|given name|first name)(?: +is +| *: *)|"
+    r"\b(?:förnamn|efternamn)(?: +är +| *: *)|"
+    r"\b(?:apellido(?: +(?:paterno|materno))?|primer nombre)(?: +es +| *: *))"
+)
+
 ETHNIC = (
     r"s[aá]mi(?:sk[at]?)?|samer?|romsk[at]?|rom(?:a|an[ií])?|kurd(?:ish|isk|[ao])?|vietnam(?:ese|es|ita)|tamil|"
     r"basque|bask|vasc[oa]|latin[oa]|somali|somalier|somalí|igbo|punjabi|bengal[ií]?|arab|árabe|m[aā]ori|"
@@ -381,15 +480,51 @@ ETHNIC = (
 
 # A nationality adjective modifying a role can be an identifying clue.
 # It does not imply a particular ethnicity or the speaker's identity.
-ORIGIN_ROLE = re.compile(
-    r"(?<![\w-])(?P<value>Swedish|Norwegian|Danish|Finnish|Polish|German|Italian|Spanish|"
+_EN_ORIGIN = (
+    r"Swedish|Norwegian|Danish|Finnish|Polish|German|Italian|Spanish|"
     r"French|British|Irish|Eritrean|Kenyan|Nigerian|Ghanaian|Syrian|Egyptian|"
     r"Indian|Brazilian|American|Canadian|Mexican|Chilean|Peruvian|Chinese|Japanese|"
-    r"Australian|Colombian|Dutch|Ukrainian|Romanian|Portuguese|Greek|Korean)"
+    r"Australian|Colombian|Dutch|Ukrainian|Romanian|Portuguese|Greek|Korean|"
+    r"Swiss|Austrian|Belgian|Icelandic|Estonian|Latvian|Lithuanian|Czech|Slovak|Hungarian|"
+    r"Argentin(?:e|ian)|Venezuelan|Ecuadorian|Bolivian|Uruguayan|Paraguayan|Cuban|"
+    r"South African|Afghan|Nepalese|Nepali|Thai|Indonesian|Malaysian|Filipin[oa]|Singaporean"
+)
+ORIGIN_ROLE = re.compile(
+    rf"(?<![\w-])(?P<value>{_EN_ORIGIN})"
     r"(?= +(?:vendor|supplier|buyer|seller|resident|tenant|landlord|worker|"
     r"merchant|owner|neighbou?r|client|customer|employee|contractor|manager)\b)",
     re.I,
 )
+# A declared national origin is distinct from ethnicity. An adjective
+# identifying a speaker and the language of a receipt need different decisions.
+_NATIONAL_ADJ = (
+    rf"(?:{_EN_ORIGIN}|svensk|norsk|dansk|finsk|engelsk|spansk|polsk|tysk|italiensk|schweizisk|österrikisk|belgisk|"
+    r"fransk|brittisk|irländsk|amerikansk|kanadensisk|brasiliansk|mexikansk|chilensk|"
+    r"peruansk|kinesisk|japansk|ukrainsk|portugisisk|grekisk|koreansk|"
+    r"suec[oa]|suiz[oa]|belga|austriac[oa]|norueg[oa]|danés|danesa|finland[eé]s[a]?|español[a]?|ingl[eé]s[a]?|"
+    r"alem[aá]n[a]?|italian[oa]|franc[eé]s[a]?|británic[oa]|irland[eé]s[a]?|"
+    r"estadounidense|canadiense|brasileñ[oa]|mexican[oa]|chilen[oa]|peruan[oa]|"
+    r"colombian[oa]|argentin[oa]|venezolan[oa]|ecuatorian[oa]|bolivian[oa]|"
+    r"cuban[oa]|japon[eé]s[a]?|chin[oa]|ucranian[oa]|portugu[eé]s[a]?|grieg[oa]|corean[oa])"
+)
+_DECLARED_ORIGIN = rf"{_NATIONAL_ADJ}(?:-{_NATIONAL_ADJ})?"
+ORIGIN_WORD = re.compile(_DECLARED_ORIGIN, re.I)
+_SV_ORIGIN_ROLE = (
+    r"\b(?P<value>svensk|norsk|dansk|finsk|tysk|polsk|spansk|fransk|italiensk|"
+    r"engelsk|amerikansk|brasiliansk|chilensk|peruansk|ukrainsk)"
+    r"(?= +(?:kund|boende|arbetare|ägare|säljare|köpare|hyresgäst|hyresvärd|leverantör|anställd|granne)\b)"
+)
+_ES_ORIGIN_ROLE = (
+    r"\b(?:client[ea]|inquilin[oa]|propietari[oa]|proveedor[a]?|comprador[a]?|"
+    r"vendedor[a]?|vecin[oa]|trabajador[a]?|emplead[oa]|arrendador[a]?) +"
+    rf"(?P<value>{_NATIONAL_ADJ})\b"
+)
+_ORIGIN_CUE = (
+    r"\b(?:i am|i['’]m|(?:my|your|their|her|his) (?:background|nationality|citizenship) is|"
+    r"jag är|(?:min|din|hennes|hans) (?:bakgrund|nationalitet|medborgarskap) är|"
+    r"soy|soy de origen|(?:mi|tu|su) (?:origen|nacionalidad|ciudadanía) es) +"
+)
+_ORIGIN_END = r"(?=[.!?,;:]|$| +(?:and|och|y|but|men|pero|by birth|de nacimiento)\b)"
 # Require a speaker or community cue for names that also occur in products.
 _NATIONAL_SUFFIX = r"(?:-(?:american|british|swedish|canadian|australian|french|german))?"
 _DECLARED_GROUP = (
@@ -461,7 +596,7 @@ _SPECIALTY = (
 _ACCOUNT_ROLE = (
     r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)"
 )
-_SEPARATOR = r"(?:[ :#]+-?|- +)"
+_SEPARATOR = r"(?:[ :#]+(?:-[ :#]*)?|- +)"
 _CODE_CUE = r"(?: number| no\.?| nr)?(?: is| är| es)?" + _SEPARATOR
 _ACCOUNT_CUE = _ACCOUNT_ROLE + _CODE_CUE
 _ID_ROLE = r"\b(?:invoice|case|reference|ref|order|code|kod|código|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)"
@@ -474,32 +609,48 @@ _ID_CUE = _ID_ROLE + _CODE_CUE
 _CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
 # An explicit code wins even when it happens to look like a date.
 _EXPLICIT = rf"(?:(?: number| no\.?| nr)(?: is| är| es)?{_SEPARATOR}|(?: is| är| es)? *[#:][ :#-]*)"
-_NOT_TIME = rf"(?!(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
+_NOT_TIME = rf"(?!(?:\d{{1,2}}{RANGE_CONNECTOR})?(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
 # An ID may contain several space-separated groups. Stop before a separate
 # date, duration or sum, including a grouped amount with a decimal suffix.
 _CODE_TAIL = (
-    rf"(?: +{_NOT_TIME}(?!{NUMBER}{RANGE_CONNECTOR}{NUMBER} *{CURRENCY}(?!\w))"
+    rf"(?: +{_NOT_TIME}(?!{NUMBER_WITH_SCALE}{RANGE_CONNECTOR}{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))"
     rf"(?!{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))\d{{2,}}\b{NOT_QUANTITY})*"
 )
 _ACCOUNT_CODE = rf"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
 _ACCOUNT_VALUE = rf"(?P<value>(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
 _ID_VALUE = _ACCOUNT_VALUE
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_ROUTE_END = rf"(?:{_LOCAL_NAMES}|{'|'.join(map(re.escape, PLACE_NAMES))})"
+_KNOWN = "|".join(map(re.escape, PLACE_NAMES))
+_ROUTE_END = rf"(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}|{_KNOWN})"
 _NAMED_DISTRICT = "|".join(re.escape(s) for s in CONTEXT_DISTRICTS if " " in s)
 # A following title-cased word may be a family or company name. A day
 # or a first-person clause can follow a place without creating a name.
 _LOCAL_END = (
-    rf"\b(?![-'’]| +(?!(?:{DAY}|{MONTH}|(?-i:I))\b)(?-i:[{UPPER}])"
+    rf"\b(?![-'’]| +(?!(?:{DAY}|{MONTH}|{_KNOWN}|(?-i:I))\b)(?-i:[{UPPER}])"
     r"| +(?:ab|ltd|inc|llc|sl|gmbh|services|verkstad|market)\b)"
 )
 _LOCAL_PLACE = (
     r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
     r"i|vid|nära|utanför|stadsdelen|staden|på|en|desde|cerca de|barrio de|ciudad de|"
     r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +(?:from|to)|"
-    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +(?:från|till)|"
+    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|gick|promenerade|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +(?:från|till)|"
+    r"(?:gick|promenerade|åkte|reste) +från +(?:en |ett )?(?-i:[a-zåäö]{2,30}) +till|"
     r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|fui|voy|regresé|volé|volví|autobús|tren) +(?:de|a)) +"
     rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}"
+)
+
+# In "travel from X to Y" an endpoint need not be listed in the
+# gazetteer. Keep the direction, and never guess its country or district.
+_ROUTE_ORIGIN = (
+    r"\b(?:(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +from|"
+    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +från|"
+    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|fui|voy|regresé|volé|volví|autobús|tren) +(?:de|desde)) +"
+)
+_ENDPOINT = rf"(?:{_ROUTE_END}|(?-i:{CAP}))"
+_ARRIVAL = r" +(?:to|till|a) +"
+_CONTINUE = (
+    r"(?:(?:and|or|och|eller|y|o) +(?:(?:then|sedan|luego|después) +(?:to|till|a) +)?|"
+    r"(?:then|sedan|luego|después) +(?:to|till|a) +)"
 )
 
 PATTERNS = [
@@ -511,8 +662,6 @@ PATTERNS = [
         "CONTACT",
         r"(?<![\w.@-])(?:[\w-]+\.)+(?:se|com|co|es|de|org|net|io|ai|uk|invalid)\b(?:/[^\s]*)?",
     ),
-    # Do not remove only the phone-shaped prefix of a longer identifier.
-    ("CONTACT", r"\b0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}\b(?!-|\s+\d{2})"),
     ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b(?!-|\s+\d{2})"),
     (
         "ACCOUNT",
@@ -527,6 +676,8 @@ PATTERNS = [
         + r"-(?=[\w-]*\d)[\w-]+\b|"
         + r"(?-i:\b[A-Z]{1,8}-\d{2,}(?:-[A-Z0-9]+)+)\b(?!-)|\b(?:USD|EUR|SEK|GBP|CAD|NOK|CHF|AUD|DKK)-\d{2,}(?:-[a-z0-9]+)+\b",
     ),
+    # Do not remove only the phone-shaped prefix of a longer identifier.
+    ("CONTACT", r"\b0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}\b(?!-|\s+\d{2})"),
     ("MONEY", NUMERIC_MONEY),
     # Nine-digit, space-grouped numbers can be prices or phone numbers.
     # Let an explicit currency take precedence over the grouping alone.
@@ -641,12 +792,17 @@ PATTERNS = [
         r"(?:ographer|ologist|ometrist|wright|smith))\b"
         r"(?= +(?:at|from|in|for|on|with|who|working|employed) +)",
     ),
+    (
+        "PERSON",
+        rf"\b(?:returned|borrowed|bought|taken|damaged|packed|delivered|collected) +by +(?P<value>(?-i:{NAME}))\b",
+    ),
+    ("PERSON", rf"{NAME_FIELD}(?P<value>(?:(?:de la|de|del|van|von) +)?(?-i:{NAME}))\b"),
     ("ORG", rf"(?-i:\b{INSTITUTION} +(?:El|La|Los|Las) +{NAME}\b)"),
     ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
     ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
     (
         "ORG",
-        rf"(?-i:\b{NAME} (?:AB|LLC|Ltd|Inc|Co|SL|GmbH|Studio|Corp|University|Hospital|Guild|Works|Union|Cooperative)\b)",
+        rf"(?-i:\b{NAME} (?:AB(?!-)|LLC|Ltd|Inc|Co|SL|GmbH|Studio|Corp|University|Hospital|Guild|Works|Union|Cooperative)\b)",
     ),
     (
         "JOB",
@@ -654,7 +810,7 @@ PATTERNS = [
     ),
     (
         "PERSON",
-        rf"\b(?:my name is|jag heter|me llamo|mr\.?|mrs\.?|ms\.?|dr\.?|herr|fru|señor[a]?) +(?P<value>(?-i:{NAME}))\b",
+        rf"\b(?:my name is|jag heter|heter|me llamo|mr\.?|mrs\.?|ms\.?|dr\.?|herr|fru|señor[a]?) +(?P<value>(?-i:{NAME}))\b",
     ),
     (
         "PERSON",
@@ -662,6 +818,13 @@ PATTERNS = [
     ),
     ("DETAIL", GROUP.pattern),
     ("DETAIL", ORIGIN_ROLE.pattern),
+    ("DETAIL", _SV_ORIGIN_ROLE),
+    ("DETAIL", _ES_ORIGIN_ROLE),
+    ("DETAIL", rf"{_ORIGIN_CUE}(?P<value>{_DECLARED_ORIGIN}){_ORIGIN_END}"),
+    (
+        "DETAIL",
+        rf"{_ORIGIN_CUE}{_DECLARED_ORIGIN} +(?:and|och|y) +(?P<value>{_DECLARED_ORIGIN}){_ORIGIN_END}",
+    ),
     ("ETHNICITY", _DECLARED),
     (
         "ETHNICITY",
@@ -675,6 +838,20 @@ PATTERNS = [
     ),
     # Separate route endpoints so a consumed first place cannot skip the second.
     ("PLACE", _LOCAL_PLACE),
+    # A following active subject is not a second location ("and Lund called").
+    (
+        "PLACE",
+        rf"\b{_ROUTE_END} +{_CONTINUE}(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}(?!{PERSON_VERB.pattern})",
+    ),
+    ("PLACE", rf"{_ROUTE_ORIGIN}(?P<value>{_ENDPOINT})(?={_ARRIVAL}{_ENDPOINT}{_LOCAL_END})"),
+    (
+        "PLACE",
+        rf"{_ROUTE_ORIGIN}{_ENDPOINT}{_ARRIVAL}(?P<value>{_ENDPOINT}){_LOCAL_END}(?!{PERSON_VERB.pattern})",
+    ),
+    (
+        "PLACE",
+        rf"{_ROUTE_ORIGIN}(?:the|en|la|el) +(?:airport|station|hotel|flygplats|stationen|hotellet|aeropuerto|estación){_ARRIVAL}(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}",
+    ),
     ("PLACE", rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_NAMED_DISTRICT})){_LOCAL_END}"),
     (
         "PLACE",
@@ -832,6 +1009,25 @@ WORKPLACES = set(
 )
 
 
+# Only allow surnames and ordinary nouns such as Lund or Kista when the
+# following noun supplies a location cue. An existing final s is part of
+# the name (Västerås, Paris). Keep country names out of the city renderer.
+_SV_KNOWN_STEM = "|".join(
+    re.escape(name) for name in PLACE_NAMES if name not in COUNTRY_NAMES and not name.endswith("s")
+)
+_SV_LOCAL_STEM = "|".join(
+    re.escape(name if name.endswith("s") else name + "s")
+    for name in sorted(CONTEXT_PLACES, key=lambda x: (-len(x), x))
+)
+SV_AREA_NOUN = re.compile(
+    r" +(?:centrum|gator|hamn|kommun|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\b",
+    re.I,
+)
+SV_GENITIVE = re.compile(
+    rf"(?<!\w)(?:(?:{_SV_KNOWN_STEM})s|(?=(?-i:[{UPPER}]))(?:{_SV_LOCAL_STEM})"
+    rf"(?={SV_AREA_NOUN.pattern}))(?!\w)",
+    re.I,
+)
 SWEDISH_BUSINESS = re.compile(
     rf"\b(?:hos|från|anställd på|arbetar på|jobbar på) +(?P<company>(?-i:[{UPPER}])[^\W\d_]{{3,}}"
     r"(?:konsult(?:byrå)?|verkstad|tryckeri|bokbinderi|grossist|byggservice|försäkring|fastigheter|transport|rederi))\b",
@@ -867,7 +1063,7 @@ def proper_names(text, found, language):
         # A capitalized adverb at a sentence boundary may precede a name.
         # Keep these words available for explicit names or known aliases.
         opener = (language == "sv" and value in {"bara", "återbetalningen", "ditt", "din"}) or (
-            language == "es" and value in {"solo", "sólo", "se"}
+            language == "es" and value in {"solo", "sólo", "se", "tu"}
         )
         if (
             value in NON_NAME_KEYS
@@ -900,12 +1096,14 @@ def proper_names(text, found, language):
             or (
                 RELATIVE_VERB.match(text[s.end :])
                 and any(
-                    v.kind == "DETAIL" and v.end < s.start and text[v.end : s.start].isspace()
+                    v.kind == "DETAIL"
+                    and v.end < s.start
+                    and RELATIVE_LINK.fullmatch(text[v.end : s.start])
                     for v in found
                 )
             )
             or re.search(
-                r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
+                r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
                 r"(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$",
                 before,
             )
@@ -914,6 +1112,8 @@ def proper_names(text, found, language):
 
 
 def deterministic(text, language="en"):
+    if language == "en" and FOOD_ACTOR.search(text):
+        raise Reject("ambiguous")
     found = []
     # Resolve the unitless end as soon as its partner is confirmed.
     # A later ID cue must not recategorize the first amount as a code.
@@ -990,6 +1190,29 @@ def deterministic(text, language="en"):
             candidate = Span(*match.span("company"), "ORG")
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
+        for m in SV_GENITIVE.finditer(text):
+            candidate = Span(*m.span(), "PLACE")
+            # A full name may include a place-like surname. Never split off
+            # the surname and expose the preceding given name.
+            if text[: m.start()].endswith("-") or text[m.end() :].startswith("-"):
+                raise Reject("ambiguous")
+            if any(s.start <= candidate.start and s.end >= candidate.end for s in found):
+                continue
+            prior = text[: m.start()].rsplit(maxsplit=1)
+            if prior and PROPER.fullmatch(prior[-1]) and clean(prior[-1]) not in NON_NAME_KEYS:
+                raise Reject("ambiguous")
+            for old in list(found):
+                if not candidate.overlaps(old):
+                    continue
+                if old.kind != "PLACE" or old.start < candidate.start or old.end > candidate.end:
+                    raise Reject("ambiguous")
+                found.remove(old)
+            found.append(candidate)
+        for m in SV_COMPOUND.finditer(text):
+            if not any(
+                s.kind == "DETAIL" and s.start <= m.start() and s.end >= m.end() for s in found
+            ):
+                raise Reject("ambiguous")
     found.extend(proper_names(text, found, language))
     for match in RARE.finditer(text):
         candidate = Span(*match.span(), "DETAIL")
@@ -1000,4 +1223,7 @@ def deterministic(text, language="en"):
             candidate = Span(*match.span("value"), kind)
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
+    if found:
+        ordinary = ordinary_uses(text, language)
+        found = [s for s in found if not literal_use(ordinary, s)]
     return checked(text, sorted(found))

@@ -71,6 +71,8 @@ pub(crate) fn detail_kind<'a>(p: &'a Policy, source: &str, lang: &str) -> Checke
                     | "mi"
                     | "tu"
                     | "su"
+                    | "vuestro"
+                    | "vuestra"
                     | "nuestro"
                     | "nuestra"
                     | "la"
@@ -141,7 +143,8 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
         let detail = text[all.end()..end].trim_end();
         if (2..=14).contains(&detail.split_whitespace().count())
             && (p.regex["SURFACE"].has(detail)?
-                || opener.name("case").is_none() && p.regex["FEATURE"].has(detail)?)
+                || opener.name("case").is_none()
+                    && (p.regex["FEATURE"].has(detail)? || opener.name("design").is_some()))
             && !p.local("DAMAGE", lang)?.has(detail)?
         {
             spans.push(Span::new(all.start(), all.end() + detail.len(), "DETAIL"));

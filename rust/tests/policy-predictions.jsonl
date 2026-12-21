@@ -1,0 +1,24 @@
+{"language":"en","text":"I left my red chair with a carved pearl compass there too.","mark":"I left my red chair with a carved pearl compass","kind":"DETAIL","output":"I left my [CHAIR_1] there too."}
+{"language":"en","text":"I kept the bag with a missing clasp.","mark":"I kept the bag","kind":"DETAIL","output":"I kept [BAG_1] with a missing clasp."}
+{"language":"en","text":"Your backpack is still wet.","mark":"Your","kind":"PERSON","output":"Your backpack is still wet."}
+{"language":"en","text":"Your backpack is still wet.","mark":"Your backpack","kind":"DETAIL","output":"Your backpack is still wet."}
+{"language":"sv","text":"Jag lämnade min blå resväska med ett målat spänne.","mark":"Jag lämnade min blå resväska med ett målat spänne","kind":"DETAIL","output":"Jag lämnade min [SUITCASE_1]."}
+{"language":"sv","text":"Jag behöll din väska.","mark":"Jag behöll din väska","kind":"DETAIL","output":"Jag behöll din [BAG_1]."}
+{"language":"sv","text":"Er resväska är borta.","mark":"Er","kind":"PERSON","output":"Er resväska är borta."}
+{"language":"sv","text":"Hon lämnade sin resväska.","mark":"sin","kind":"PERSON","output":"Hon lämnade sin resväska."}
+{"language":"es","text":"Yo dejé mi maleta con un cierre de búho.","mark":"Yo dejé mi maleta con un cierre de búho","kind":"DETAIL","output":"Yo dejé mi [SUITCASE_1]."}
+{"language":"es","text":"Tu mochila sigue mojada.","mark":"Tu","kind":"PERSON","output":"Tu mochila sigue mojada."}
+{"language":"en","text":"I asked for a receipt in Swedish.","mark":"Swedish","kind":"PLACE","output":"I asked for a receipt in Swedish."}
+{"language":"en","text":"I asked for a receipt in Swedish.","mark":"Swedish","kind":"PERSON","output":"I asked for a receipt in Swedish."}
+{"language":"en","text":"I asked for a receipt in Swedish.","mark":"in Swedish","kind":"PLACE","reject":"ambiguous"}
+{"language":"en","text":"I asked for a receipt in Swedish.","mark":"Swedish.","kind":"PLACE","reject":"ambiguous"}
+{"language":"sv","text":"Jag bad om ett kvitto på samiska.","mark":"samiska","kind":"ETHNICITY","output":"Jag bad om ett kvitto på samiska."}
+{"language":"es","text":"Pedí un café etíope.","mark":"café etíope","kind":"DETAIL","output":"Pedí un café etíope."}
+{"language":"en","text":"Please include the Ethiopian coffee.","mark":"Ethiopian","kind":"ETHNICITY","output":"Please include the Ethiopian coffee."}
+{"language":"en","text":"My surname is Lee. Please include the Ethiopian coffee.","mark":"Lee. Please include the Ethiopian coffee","kind":"DETAIL","reject":"conflict"}
+{"language":"es","text":"Mi origen es quechua. Estudio quechua por la noche.","mark":"quechua por la noche","kind":"DETAIL","reject":"ambiguous"}
+{"language":"en","text":"I left my suitcase with a brass clasp.","mark":"I left my","kind":"DETAIL","reject":"conflict"}
+{"language":"en","text":"Your backpack is still wet.","mark":"Your backpack","kind":"PERSON","output":"Your backpack is still wet."}
+{"language":"en","text":"Your backpack is still wet.","mark":"Your backpack","kind":"ORG","output":"Your backpack is still wet."}
+{"language":"en","text":"I kept the bag with a missing clasp.","mark":"I kept the bag","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I left my red chair with a carved pearl compass there too.","mark":"I left my","kind":"PERSON","reject":"meaning"}
