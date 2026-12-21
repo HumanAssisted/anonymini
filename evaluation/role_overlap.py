@@ -3,7 +3,7 @@
 from research import privacy, roles
 from research.corpus import digest
 
-from . import fresh, overlap
+from . import overlap
 
 
 def key(text):
@@ -33,9 +33,19 @@ def separate(rows, other):
 
 def audit(split, train, validation):
     """Never return reference text or labels to the trainer."""
+    from . import fresh
+
     a, b = split["train"], split["validation"]
     if (len(train), len(validation)) != (15978, 447):
         raise ValueError("incomplete prior data")
+    ids = set()
+    texts = set()
+    for s, prior in (("train", train), ("validation", validation)):
+        for row in prior:
+            if row.get("split", s) != s or row["id"] in ids or row["text"].casefold() in texts:
+                raise ValueError("invalid prior split")
+            ids.add(row["id"])
+            texts.add(row["text"].casefold())
     privacy.separate(a, b, base=train, original_validation=validation)
     evidence = overlap.evidence(split)
     if any(evidence[k]["four_word_fragments_shared"] for k in split):

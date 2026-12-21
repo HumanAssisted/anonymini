@@ -11,6 +11,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from anonymini.rules import ADULT_AGES
 from anonymini.schema import LANGUAGES, Reject, clean, strict_json
 
 from . import privacy
@@ -20,7 +21,7 @@ from .review import decisions
 EDITION = "fiction-roles-v1"
 DATA = Path(__file__).with_name("role-frames.jsonl")
 LEDGER = Path(__file__).with_name("role-review.jsonl")
-LEDGER_SHA256 = "6d4d74f6d4d73efbbafa49038059b62b3c0687f89ec9e5a3469b763f0d933531"
+LEDGER_SHA256 = "8b9ca4df987a6b0264692c8075d3fb512e20a598dbab9fca269626c5921cb6e5"
 # Cycle through the value inventory, four distinct values per frame. Keep groups together in SGD.
 SAMPLES = 4
 KINDS = {
@@ -63,6 +64,14 @@ def inventory(path=DATA):
             or len({privacy.plain(clean(x)) for x in values}) != n
         ):
             raise Reject("role_inventory")
+        if topic == "age":
+            # A reviewer's label comes from the position in the authored
+            # word list. Cross-check it against the independent age lexicon.
+            bands = ((18, 29), (30, 49), (50, 69), (70, 99))
+            for j, word in enumerate(values):
+                lo, hi = bands[j % SAMPLES]
+                if not lo <= ADULT_AGES.get(word, -1) <= hi:
+                    raise Reject("role_age")
         if topic == "surface" and any(not v.isalpha() or v != v.capitalize() for v in values):
             raise Reject("role_case")
         if topic == "amount" and (
@@ -174,6 +183,7 @@ def siblings(rows):
         r = batch[0]
         if (
             tuple(x["role"] for x in batch) != KINDS[r["topic"]]
+            or len({privacy.phrase_key(x["text"]) for x in batch}) != len(batch)
             or len({(x["topic"], x["family"], x["language"], x["split"], focus(x)) for x in batch})
             != 1
             or len({x["focus"]["expected"] for x in batch}) != len(batch)

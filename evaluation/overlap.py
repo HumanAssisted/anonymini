@@ -65,6 +65,12 @@ def screen(rows, reserved, clues, vocabulary):
     rows = list(rows)
     reserved = list(reserved)
     clues = list(clues)
+    # Role trials also require whole written values (including multiword
+    # ages) and accent-insensitive four-word phrases to be new.
+    if any("role" in r for r in rows):
+        from .role_overlap import separate
+
+        separate(rows, reserved)
     vocabulary = {plain(w) for w in vocabulary}
     texts = [r["text"] for r in rows]
     lexical = set(keywords(rows))

@@ -1,5 +1,6 @@
 """Synthetic role checks, grouped receipt replay and isolation tests."""
 
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from anonymini.schema import Reject
-from evaluation import role_overlap
+from evaluation import overlap, role_overlap
 from research import corpus, edge, privacy, roles, supplement
 
 
@@ -57,12 +58,49 @@ class TestRoles(unittest.TestCase):
         for row, _ in privacy.proposals():
             (a if row["split"] == "train" else b).append(row)
         info = role_overlap.audit(self.split, a, b)
+        with self.assertRaisesRegex(ValueError, "invalid prior split"):
+            role_overlap.audit(self.split, a[:-1] + a[:1], b)
         self.assertEqual(info["prior"], 16425)
         for k, n in roles.SPLITS.items():
             self.assertEqual(info[k]["paragraphs"], n)
             self.assertEqual(info["public"][k]["four_word_fragments_shared"], 0)
         with self.assertRaises(ValueError):
             role_overlap.audit(self.split, a[:-1], b)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "requires model extras")
+    def test_every_role_round_trips_through_the_word_tagger(self):
+        from research import reasons
+
+        for rows in self.split.values():
+            for r in rows:
+                self.assertTrue(reasons.align(r, authored=True)["labels"])
+
+    def test_no_public_written_age_or_variant(self):
+        row = {
+            "text": "Enter thirty-two as my current age.",
+            "focus": {"start": 6, "end": 16},
+            "role": "AGE",
+            "topic": "age",
+        }
+        with self.assertRaisesRegex(ValueError, "role focus"):
+            overlap.screen([row], ["We counted thírty two lamps."], [], [])
+
+    def test_inventory_checks(self):
+        groups = list(roles.inventory().values())
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "roles.jsonl"
+            for topic, bad, why in (
+                ("amount", "1998", "role_number"),
+                ("age", "eighty", "role_age"),
+                ("surface", "lower", "role_case"),
+            ):
+                group = deepcopy(
+                    next(g for g in groups if g["topic"] == topic and g["language"] == "en")
+                )
+                group["values"][0] = bad
+                path.write_text(json.dumps(group), encoding="utf-8")
+                with self.assertRaisesRegex(Reject, why):
+                    roles.inventory(path)
 
     def test_canonical_multiword_leaks(self):
         r = {"text": "Someone wrote tréinta y dos.", "focus": {"start": 14, "end": 27}}
