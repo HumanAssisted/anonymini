@@ -1,9 +1,17 @@
 """Check the new roles against earlier synthetic material. Emit counts and hashes only."""
 
+from anonymini.schema import clean
 from research import privacy, roles
 from research.corpus import digest
 
 from . import overlap
+
+# Bind the exact membership of each earlier split, including the records
+# without an explicit split field (default, supplemental and objects).
+PRIOR = {
+    "train": "afdf84aef6c20d3d917ff415b40b2d061861b7e116df1f31f95c12ef974d8833",
+    "validation": "c71bfb142a379e534a9d415cca543e6a8899911442d818fecb4e80a64235983f",
+}
 
 
 def key(text):
@@ -35,17 +43,28 @@ def audit(split, train, validation):
     """Never return reference text or labels to the trainer."""
     from . import fresh
 
+    if set(split) != set(roles.SPLITS):
+        raise ValueError("invalid role split")
+    split = {k: list(v) for k, v in split.items()}
+    train, validation = list(train), list(validation)
     a, b = split["train"], split["validation"]
+    for name, rows in split.items():
+        if len(rows) != roles.SPLITS[name] or any(r["split"] != name for r in rows):
+            raise ValueError("invalid role split")
     if (len(train), len(validation)) != (15978, 447):
         raise ValueError("incomplete prior data")
     ids = set()
     texts = set()
+    membership = {}
     for s, prior in (("train", train), ("validation", validation)):
         for row in prior:
-            if row.get("split", s) != s or row["id"] in ids or row["text"].casefold() in texts:
+            if row.get("split", s) != s or row["id"] in ids or clean(row["text"]) in texts:
                 raise ValueError("invalid prior split")
             ids.add(row["id"])
-            texts.add(row["text"].casefold())
+            texts.add(clean(row["text"]))
+        membership[s] = digest(sorted((r["id"], clean(r["text"])) for r in prior))
+        if membership[s] != PRIOR[s]:
+            raise ValueError("invalid prior split")
     privacy.separate(a, b, base=train, original_validation=validation)
     evidence = overlap.evidence(split)
     if any(evidence[k]["four_word_fragments_shared"] for k in split):
@@ -58,7 +77,8 @@ def audit(split, train, validation):
         "public": evidence,
         "prior": len(earlier),
         "reserved_turns": len(reserved),
-        "inputs_sha256": digest([sorted(earlier), sorted(reserved)]),
+        "prior_splits_sha256": membership,
+        "inputs_sha256": digest([membership, sorted(reserved)]),
         **{
             name: separate(rows, [*earlier, *reserved, *(r["text"] for r in other)])
             for name, rows, other in (("train", a, b), ("validation", b, a))

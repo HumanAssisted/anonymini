@@ -60,6 +60,30 @@ def grams(texts, n):
     }
 
 
+def role_clues(rows, clues):
+    """Fold accents in whole probes, including probes without a reference turn."""
+    phrases = {words(plain(c)) for c in clues} - {()}
+    singles = {key[0] for key in phrases if len(key) == 1}
+    phrases = {key for key in phrases if len(key) > 1}
+    # Two common words in the reviewed context collide only after
+    # stripping accents across languages. Count those literal nouns.
+    # No exemption applies to a focus value, multiword clue or exact probe.
+    nouns = {("sv", "ålder"), ("es", "asa")}  # age, handle
+    ordinary = 0
+    folded = []
+    for row in rows:
+        folded.append(plain(row["text"]))
+        for token in re.findall(r"[^\W_]+", row["text"]):
+            if plain(clean(token)) in singles:
+                if (row.get("language"), token) not in nouns:
+                    raise ValueError("reused contrast clue")
+                ordinary += 1
+    for n in {len(p) for p in phrases}:
+        if grams(folded, n) & phrases:
+            raise ValueError("reused contrast clue")
+    return ordinary
+
+
 def screen(rows, reserved, clues, vocabulary):
     """Reject probes and copied contexts, retaining generic noun phrases."""
     rows = list(rows)
@@ -67,10 +91,14 @@ def screen(rows, reserved, clues, vocabulary):
     clues = list(clues)
     # Role trials also require whole written values (including multiword
     # ages) and accent-insensitive four-word phrases to be new.
-    if any("role" in r for r in rows):
+    roles = [r for r in rows if "role" in r]
+    role_evidence = {}
+    if roles:
         from .role_overlap import separate
 
-        separate(rows, reserved)
+        if reserved or clues:
+            separate(roles, [*reserved, *clues])
+        role_evidence["reviewed_ordinary_nouns"] = role_clues(roles, clues)
     vocabulary = {plain(w) for w in vocabulary}
     texts = [r["text"] for r in rows]
     lexical = set(keywords(rows))
@@ -84,6 +112,7 @@ def screen(rows, reserved, clues, vocabulary):
     return {
         "four_word_fragments_shared": len(grams(texts, 4) & grams(reserved, 4)),
         "distinct_keywords": len(lexical),
+        **role_evidence,
     }
 
 

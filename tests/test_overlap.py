@@ -25,6 +25,49 @@ class Overlap(unittest.TestCase):
             with self.subTest(issue=issue), self.assertRaisesRegex(ValueError, issue):
                 screen([test], examples, probes, vocabulary)
 
+    def test_accent_folded_clues_and_mixed_role_material(self):
+        legacy = {"topic": "item", "text": "A heading about diagrams."}
+        role = {
+            "topic": "age",
+            "role": "AGE",
+            "text": "Veintidós era mi edad al empezar.",
+            "focus": {"start": 0, "end": 9},
+        }
+        age = {
+            "topic": "age",
+            "role": "KEEP",
+            "text": "Thirty-two tyres were in the lot.",
+            "focus": {"start": 0, "end": 10},
+        }
+        for row, clue in ((role, "veintidos"), (age, "thírty two"), (role, "edád al")):
+            for reserved in ([], ["No shared phrasing."]):
+                with self.assertRaisesRegex(ValueError, "role focus|contrast clue"):
+                    screen(iter([row, legacy]), iter(reserved), iter([clue]), [])
+        self.assertEqual(
+            screen([age, legacy], ["Spare phrase."], ["No overlap."], [])[
+                "four_word_fragments_shared"
+            ],
+            0,
+        )
+
+    def test_accent_collision_allowed_only_in_reviewed_context(self):
+        row = {
+            "topic": "age",
+            "role": "AGE",
+            "language": "sv",
+            "text": "Tjugo är min ålder.",
+            "focus": {"start": 0, "end": 5},
+        }
+        self.assertEqual(screen([row], [], ["alder"], [])["reviewed_ordinary_nouns"], 1)
+        for bad, clue in (
+            (row, "min alder"),
+            (row, "ålder"),
+            (dict(row, language="en"), "alder"),
+            (dict(row, focus={"start": 13, "end": 18}), "alder"),
+        ):
+            with self.assertRaises(ValueError):
+                screen([bad], [], [clue], [])
+
     def test_generic_four_word_match_is_counted(self):
         row = {"topic": "item", "text": "The suitcase with a striped handle."}
         evidence = screen([row], ["The suitcase with a broken latch."], ["red wheel"], set())

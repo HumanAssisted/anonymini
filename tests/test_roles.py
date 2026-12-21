@@ -57,7 +57,15 @@ class TestRoles(unittest.TestCase):
             a.extend(r for r, _ in edge.pair(json.loads(line)))
         for row, _ in privacy.proposals():
             (a if row["split"] == "train" else b).append(row)
-        info = role_overlap.audit(self.split, a, b)
+        info = role_overlap.audit({k: iter(v) for k, v in self.split.items()}, iter(a), iter(b))
+        self.assertEqual(info["prior_splits_sha256"], role_overlap.PRIOR)
+        self.assertGreater(info["reserved_turns"], 0)
+        with self.assertRaisesRegex(ValueError, "invalid prior split"):
+            role_overlap.audit(self.split, [b[0], *a[1:]], [a[0], *b[1:]])
+        with self.assertRaisesRegex(ValueError, "invalid role split"):
+            role_overlap.audit(
+                {"train": self.split["validation"], "validation": self.split["train"]}, a, b
+            )
         with self.assertRaisesRegex(ValueError, "invalid prior split"):
             role_overlap.audit(self.split, a[:-1] + a[:1], b)
         self.assertEqual(info["prior"], 16425)
@@ -92,6 +100,7 @@ class TestRoles(unittest.TestCase):
             for topic, bad, why in (
                 ("amount", "1998", "role_number"),
                 ("age", "eighty", "role_age"),
+                ("age", "tjugotvå", "role_age"),
                 ("surface", "lower", "role_case"),
             ):
                 group = deepcopy(
@@ -101,6 +110,33 @@ class TestRoles(unittest.TestCase):
                 path.write_text(json.dumps(group), encoding="utf-8")
                 with self.assertRaisesRegex(Reject, why):
                     roles.inventory(path)
+
+    def test_standalone_numbers_in_each_language(self):
+        for value in ("veintiún", "veintiun", "treinta y un", "veinte y uno", "twenty-one"):
+            self.assertEqual(roles.age_value(value, "es"), -1)
+        for lang, value in (("en", "twenty-one"), ("es", "veintiuno"), ("sv", "tjugoett")):
+            self.assertEqual(roles.age_value(value, lang), 21)
+
+    def test_possessives_alone_are_not_lookup_labels(self):
+        from research.privacy import plain
+
+        for language, terms in (
+            ("en", {"i", "me", "my", "mine"}),
+            ("es", {"mi", "mis", "me", "yo", "conmigo"}),
+            ("sv", {"min", "mina", "mitt", "mig", "jag"}),
+        ):
+            for topic in ("surface", "parcel"):
+                for role in ("ID", "KEEP"):
+                    choices = [
+                        r["text"]
+                        for r in self.split["train"]
+                        if (r["language"], r["topic"], r["role"]) == (language, topic, role)
+                    ]
+                    uses = sum(
+                        bool(terms.intersection(overlap.words(plain(text)))) for text in choices
+                    )
+                    self.assertGreaterEqual(uses * 6, len(choices))
+                    self.assertGreaterEqual((len(choices) - uses) * 6, len(choices))
 
     def test_canonical_multiword_leaks(self):
         r = {"text": "Someone wrote tréinta y dos.", "focus": {"start": 14, "end": 27}}

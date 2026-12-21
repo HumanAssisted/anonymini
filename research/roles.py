@@ -21,7 +21,7 @@ from .review import decisions
 EDITION = "fiction-roles-v1"
 DATA = Path(__file__).with_name("role-frames.jsonl")
 LEDGER = Path(__file__).with_name("role-review.jsonl")
-LEDGER_SHA256 = "8b9ca4df987a6b0264692c8075d3fb512e20a598dbab9fca269626c5921cb6e5"
+LEDGER_SHA256 = "a9d75db5e9f9e8b4bd3e93311e0ce2740f5fb3284d0991630913724820874afa"
 # Cycle through the value inventory, four distinct values per frame. Keep groups together in SGD.
 SAMPLES = 4
 KINDS = {
@@ -33,6 +33,25 @@ KINDS = {
 SPLITS = {"train": 2400, "validation": 432}
 AGE_BANDS = ("18-29", "30-49", "50-69", "70+")
 REASON = {"PERSON": 1, "ID": 1, "AGE": 2, "MONEY": 2, "KEEP": 0}
+
+
+# The detector also accepts alternate number forms across languages.
+# These examples use standalone numbers in one declared language.
+AGE_STARTS = {
+    "en": "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety".split(),
+    "sv": "arton nitton tjugo trettio fyrtio femtio sextio sjuttio åttio nittio".split(),
+    "es": "dieciocho diecinueve veinte veinti treinta cuarenta cincuenta sesenta setenta ochenta noventa".split(),
+}
+
+
+def age_value(word, lang):
+    if not word.startswith(tuple(AGE_STARTS[lang])):
+        return -1
+    if lang == "es" and (
+        word in {"veintiún", "veintiun"} or word.endswith(" y un") or word.startswith("veinte y ")
+    ):
+        return -1
+    return ADULT_AGES.get(word, -1)
 
 
 def inventory(path=DATA):
@@ -70,7 +89,7 @@ def inventory(path=DATA):
             bands = ((18, 29), (30, 49), (50, 69), (70, 99))
             for j, word in enumerate(values):
                 lo, hi = bands[j % SAMPLES]
-                if not lo <= ADULT_AGES.get(word, -1) <= hi:
+                if not lo <= age_value(word, lang) <= hi:
                     raise Reject("role_age")
         if topic == "surface" and any(not v.isalpha() or v != v.capitalize() for v in values):
             raise Reject("role_case")
@@ -218,7 +237,11 @@ def reviewed_by_frame(path=LEDGER, data=DATA):
             or Counter(x["language"] for x in rows) != dict.fromkeys(LANGUAGES, SPLITS[split] // 3)
         ):
             raise Reject("role_count")
+    from evaluation.role_overlap import separate
+
     privacy.separate(result["train"], result["validation"])
+    for name, other in (("train", "validation"), ("validation", "train")):
+        separate(result[name], (row["text"] for row in result[other]))
     return result, reviewed_by
 
 
