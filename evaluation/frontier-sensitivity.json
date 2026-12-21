@@ -1,0 +1,310 @@
+{
+  "audit_sha256": "315493ed5865825f058dd74d05042fd5178116cc04888173032eeec9407d4723",
+  "first_pass_sha256": "44e151858dd3df90070f564924082fa62fa155d4f9183c3e94811d7572d428b3",
+  "systems": {
+    "1b-expanded": {
+      "aligned": {
+        "by_language": {
+          "en": 59,
+          "es": 56,
+          "sv": 58
+        },
+        "clean_changed": 5,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 174,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 3,
+        "invalid": 0,
+        "joint": 173,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 5
+      },
+      "strict": {
+        "by_language": {
+          "en": 59,
+          "es": 53,
+          "sv": 58
+        },
+        "clean_changed": 5,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 174,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 170,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 5
+      }
+    },
+    "1b-original": {
+      "aligned": {
+        "by_language": {
+          "en": 61,
+          "es": 58,
+          "sv": 55
+        },
+        "clean_changed": 4,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 171,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 3,
+        "gains": 3,
+        "invalid": 0,
+        "joint": 174,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 5
+      },
+      "strict": {
+        "by_language": {
+          "en": 61,
+          "es": 55,
+          "sv": 55
+        },
+        "clean_changed": 4,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 171,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 3,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 171,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 5
+      }
+    },
+    "270m-expanded": {
+      "aligned": {
+        "by_language": {
+          "en": 60,
+          "es": 60,
+          "sv": 56
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 171,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 3,
+        "invalid": 0,
+        "joint": 176,
+        "losses": 0,
+        "required_returned": 5,
+        "violation": 7
+      },
+      "strict": {
+        "by_language": {
+          "en": 60,
+          "es": 57,
+          "sv": 56
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 171,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 173,
+        "losses": 0,
+        "required_returned": 5,
+        "violation": 7
+      }
+    },
+    "270m-original": {
+      "aligned": {
+        "by_language": {
+          "en": 59,
+          "es": 62,
+          "sv": 52
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 172,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 4,
+        "invalid": 0,
+        "joint": 173,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 5
+      },
+      "strict": {
+        "by_language": {
+          "en": 59,
+          "es": 58,
+          "sv": 52
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 172,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 169,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 5
+      }
+    },
+    "e2b-expanded": {
+      "aligned": {
+        "by_language": {
+          "en": 60,
+          "es": 62,
+          "sv": 62
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 180,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 4,
+        "invalid": 0,
+        "joint": 184,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 4
+      },
+      "strict": {
+        "by_language": {
+          "en": 60,
+          "es": 58,
+          "sv": 62
+        },
+        "clean_changed": 3,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 180,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 2,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 180,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 4
+      }
+    },
+    "mask": {
+      "aligned": {
+        "by_language": {
+          "en": 10,
+          "es": 9,
+          "sv": 10
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 193,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 138,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 29,
+        "losses": 0,
+        "required_returned": 18,
+        "violation": 156
+      },
+      "strict": {
+        "by_language": {
+          "en": 10,
+          "es": 9,
+          "sv": 10
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 193,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 138,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 29,
+        "losses": 0,
+        "required_returned": 18,
+        "violation": 156
+      }
+    },
+    "neon": {
+      "aligned": {
+        "by_language": {
+          "en": 78,
+          "es": 80,
+          "sv": 77
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 193,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 0,
+        "gains": 9,
+        "invalid": 0,
+        "joint": 235,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 2
+      },
+      "strict": {
+        "by_language": {
+          "en": 76,
+          "es": 78,
+          "sv": 72
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 193,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 0,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 226,
+        "losses": 0,
+        "required_returned": 2,
+        "violation": 2
+      }
+    },
+    "rules": {
+      "aligned": {
+        "by_language": {
+          "en": 58,
+          "es": 54,
+          "sv": 50
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 175,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 39,
+        "gains": 2,
+        "invalid": 0,
+        "joint": 162,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 42
+      },
+      "strict": {
+        "by_language": {
+          "en": 58,
+          "es": 52,
+          "sv": 50
+        },
+        "clean_changed": 0,
+        "clean_withheld": 0,
+        "eligible_return_with_probes": 175,
+        "eligible_with_probes": 193,
+        "exposed_eligible": 39,
+        "gains": 0,
+        "invalid": 0,
+        "joint": 160,
+        "losses": 0,
+        "required_returned": 3,
+        "violation": 42
+      }
+    }
+  }
+}
