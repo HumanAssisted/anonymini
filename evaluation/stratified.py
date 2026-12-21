@@ -15,7 +15,7 @@ from research.resources import runtime_limits, single_job
 from .diagnostics import budget, write_new
 from .field import REASONS, measure, prepare_view
 from .hardware import hardware, python_version
-from .sources import CROSSWALK, documents, fingerprint
+from .sources import CROSSWALK, SOURCES, documents, fingerprint
 
 # One document may contain several paragraphs. A bounded block may be retried after
 # memory pressure. Sample blocks retain integer counts in input order for paired
@@ -281,9 +281,59 @@ def implementation():
     )
 
 
+_SOURCES = frozenset(SOURCES)
+_PAIRS = frozenset(f"{s}/{lang}" for s in _SOURCES for lang in LANGUAGES)
+_PASS = {"screen_passed", "preflight_withheld"}
+_RISK = {"risk_label", "no_risk_label"}
+_GROUPS = _SOURCES | _PAIRS | _PASS | _RISK | set(LANGUAGES) | {"all", "unflagged_after_screen"}
+
+
+def validate_groups(scores, by_language, reasons):
+    """Every displayed partition must account for the same documents."""
+    if not scores.keys() <= _GROUPS or not by_language.keys() <= set(LANGUAGES):
+        raise ValueError("unknown sample group")
+    all_counts = Counter(scores["all"])
+
+    def combined(keys):
+        return sum((Counter(scores[k]) for k in keys if k in scores), Counter())
+
+    for group in (_PASS, _RISK):
+        if combined(group) != all_counts:
+            raise ValueError("inconsistent sample totals")
+    screened = Counter(scores.get("screen_passed", {}))
+    unflagged = Counter(scores.get("unflagged_after_screen", {}))
+    if (
+        screened["documents"] != all_counts["screen_passed"]
+        or screened["screen_passed"] != screened["documents"]
+        or scores.get("risk_label", {}).get("documents", 0) != all_counts["risk_label"]
+        or scores.get("risk_label", {}).get("risk_label", 0) != all_counts["risk_label"]
+        or unflagged["documents"] != screened["documents"] - screened["risk_label"]
+        or unflagged["screen_passed"] != unflagged["documents"]
+        or unflagged["risk_label"]
+        or unflagged - screened
+    ):
+        raise ValueError("inconsistent sample totals")
+    for source in _SOURCES:
+        if combined(f"{source}/{lang}" for lang in LANGUAGES) != Counter(scores.get(source, {})):
+            raise ValueError("inconsistent sample totals")
+    for lang in LANGUAGES:
+        counts = Counter(scores.get(lang, {}))
+        if combined(f"{source}/{lang}" for source in _SOURCES) != counts:
+            raise ValueError("inconsistent sample totals")
+        if sum(by_language.get(lang, {}).values()) != counts["documents"] - counts["returned"]:
+            raise ValueError("inconsistent language refusals")
+    if combined(_PAIRS) != all_counts:
+        raise ValueError("inconsistent sample totals")
+    if sum(reasons.values()) != all_counts["documents"] - all_counts["returned"]:
+        raise ValueError("inconsistent language refusals")
+
+
 def check_part(part, mode, n, *, persisted=True):
     """Reject unknown data or malformed numeric blocks before merging or resuming."""
-    from .compare import FIELDS, KIND_FIELDS, checked_counts
+    from .compare import CALLS, FIELDS, KIND_FIELDS, checked_counts
+
+    if not isinstance(mode, str) or mode not in SHAPES or type(n) is not int or n < 1:
+        raise ValueError("invalid sample mode or count")
 
     fields = {"scores", "refusals", "by_language", "by_kind", "parity", "timing"}
     if persisted:
@@ -313,8 +363,11 @@ def check_part(part, mode, n, *, persisted=True):
     ):
         raise ValueError("invalid sample block")
     for counts in part["scores"].values():
-        checked_counts(counts, FIELDS | {"eligible_paragraphs"})
-    if part["scores"]["all"].get("documents") != n:
+        c = checked_counts(counts, FIELDS | {"eligible_paragraphs"})
+        if not 0 <= c["returned"] <= c["documents"] or not c["documents"]:
+            raise ValueError("invalid sample count")
+    overall = Counter(part["scores"]["all"])
+    if overall["documents"] != n:
         raise ValueError("invalid sample count")
     for counts in part["by_kind"].values():
         c = checked_counts(counts, KIND_FIELDS)
@@ -327,12 +380,9 @@ def check_part(part, mode, n, *, persisted=True):
             raise ValueError("invalid entity counts")
     reasons = checked_counts(part["refusals"], REASONS)
     combined = Counter()
-    for lang, counts in part["by_language"].items():
-        c = checked_counts(counts, REASONS)
-        group = Counter(part["scores"].get(lang, {}))
-        if sum(c.values()) != group["documents"] - group["returned"]:
-            raise ValueError("inconsistent language refusals")
-        combined.update(c)
+    for counts in part["by_language"].values():
+        combined.update(checked_counts(counts, REASONS))
+    validate_groups(part["scores"], part["by_language"], reasons)
     if reasons != combined:
         raise ValueError("inconsistent language refusals")
     compared = {"compared", "changed_calls", "changed_traces", "changed_metrics"}
@@ -343,8 +393,12 @@ def check_part(part, mode, n, *, persisted=True):
         raise ValueError("invalid sample mode")
     checked_counts(part["timing"], expected[mode])
     stats = checked_counts(part["parity"], compared)
+    attempted = sum(overall[field] for field in CALLS)
     if (
-        stats["changed_calls"] > stats["compared"]
+        attempted > overall["eligible_paragraphs"]
+        or mode == "paired"
+        and stats["compared"] != attempted
+        or stats["changed_calls"] > stats["compared"]
         or max(stats["changed_metrics"], stats["changed_traces"]) > n
     ):
         raise ValueError("invalid replay counts")
@@ -353,6 +407,8 @@ def check_part(part, mode, n, *, persisted=True):
 def summarize(parts, mode, rules):
     from .compare import rates
 
+    if not isinstance(mode, str) or mode not in SHAPES:
+        raise ValueError("invalid sample mode")
     totals, by_language = defaultdict(Counter), defaultdict(Counter)
     timing, reasons, parity = Counter(), Counter(), Counter()
     by_kind = defaultdict(Counter)
@@ -397,6 +453,7 @@ def summarize(parts, mode, rules):
         overall["raw_complete"] <= attempted <= overall["eligible_paragraphs"]
     ):
         raise ValueError("missing detector activity")
+    validate_groups(totals, by_language, reasons)
     if tuple(overall[k] for k in FACTS) != SHAPES[mode] or (
         overall["returned"] + sum(reasons.values()) != overall["documents"]
     ):

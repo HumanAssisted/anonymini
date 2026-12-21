@@ -138,6 +138,50 @@ class SampleTests(unittest.TestCase):
             with self.subTest(key=list(change)), self.assertRaises(ValueError):
                 check_part(part | change, "paired", 1)
 
+    def test_missing_language_unexpected_slice_and_false_batch_parity(self):
+        from copy import deepcopy
+
+        from evaluation.stratified import SHAPES, block_results, check_part, summarize
+
+        docs = [doc("We need storage."), doc("Kan vi prata?", language="sv")]
+        for mode in ("sample", "paired", "batch"):
+            part = block_results(docs, NoSpans(), mode, check)
+            part["peak_mib"] = 42
+            check_part(part, mode, 2)
+            with patch.dict(SHAPES, {mode: (2, 0, 0, 2, 2)}):
+                summarize([part], mode, False)
+                for key in ("fr", "unknown", "finance/zz"):
+                    changed = deepcopy(part)
+                    changed["scores"][key] = dict(part["scores"]["en"])
+                    with self.subTest(mode=mode, key=key), self.assertRaises(ValueError):
+                        check_part(changed, mode, 2)
+                    with self.assertRaises(ValueError):
+                        summarize([changed], mode, False)
+                missing = dict(part, by_language={}, refusals={})
+                misplaced = dict(part, by_language={"sv": {"size": 1}})
+                for invalid in (missing, misplaced):
+                    with self.assertRaisesRegex(ValueError, "language"):
+                        check_part(invalid, mode, 2)
+                    with self.assertRaisesRegex(ValueError, "language"):
+                        summarize([invalid], mode, False)
+            incomplete = deepcopy(part)
+            del incomplete["scores"]["unflagged_after_screen"]
+            with self.assertRaisesRegex(ValueError, "sample totals"):
+                check_part(incomplete, mode, 2)
+            with patch.dict(part["scores"]["en"], returned=2), self.assertRaises(ValueError):
+                check_part(part, mode, 2)
+            with patch.dict(part["scores"]["en"], targets=12), self.assertRaises(ValueError):
+                check_part(part, mode, 2)
+            if mode == "paired":
+                for compared in (1, 3):
+                    with (
+                        patch.dict(part["parity"], compared=compared),
+                        self.assertRaises(ValueError),
+                    ):
+                        check_part(part, mode, 2)
+            with self.assertRaises(ValueError):
+                check_part(part, "other", 2)
+
     def test_screen_runs_before_inference(self):
         from evaluation.stratified import block_results
 

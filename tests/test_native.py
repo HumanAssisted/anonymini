@@ -235,7 +235,18 @@ class NativeTests(unittest.TestCase):
         with patch("evaluation.startup.subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stderr = b""
-            for ns, peak, cpu in ((0, 10, 1), (True, 10, 1), (1, False, 1), (1, 10, True)):
+            for payload in (None, 1, {}, [1, 2, 3], "abcd", [1, [], 1, 2, 3]):
+                run.return_value.stdout = encoded(payload)
+                with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, "CLI usage"):
+                    isolated(["runner"], b"", "review")
+            for ns, peak, cpu in (
+                (0, 10, 1),
+                (True, 10, 1),
+                (1, False, 1),
+                (1, 10, True),
+                (1, 0.01, 1),
+                (1, 1, 1e-9),
+            ):
                 run.return_value.stdout = encoded([ns, [], peak, cpu])
                 with self.subTest(ns=ns, cpu=cpu), self.assertRaisesRegex(ValueError, "CLI usage"):
                     isolated(["runner"], b"", "review")

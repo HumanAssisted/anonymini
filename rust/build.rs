@@ -41,7 +41,6 @@ fn sources() -> String {
     ];
     let mut hash = Sha256::new();
     for path in files {
-        println!("cargo::rerun-if-changed={path}");
         let data = match std::fs::read(path) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -51,6 +50,12 @@ fn sources() -> String {
         };
         hash.update(format!("rust/{path}\0"));
         hash.update(Sha256::digest(data));
+    }
+    // Emit the explicit watch list only for a complete checkout. Cargo
+    // otherwise watches the package by default. Watching a missing sibling
+    // in a vendor tree would force a rebuild on every invocation.
+    for path in files {
+        println!("cargo::rerun-if-changed={path}");
     }
     let mut result = String::with_capacity(64);
     for b in hash.finalize() {

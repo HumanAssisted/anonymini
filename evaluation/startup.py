@@ -124,14 +124,20 @@ def isolated(command, raw, expected):
     )
     if p.returncode or p.stderr:
         raise ValueError("unexpected CLI measurement failure")
-    duration, result, peak, cpu = strict_json(p.stdout)
+    sample_data = strict_json(p.stdout)
+    if not isinstance(sample_data, list) or len(sample_data) != 4:
+        raise ValueError("missing CLI usage")
+    duration, result, peak, cpu = sample_data
     if (
         type(duration) is not int
         or duration <= 0
         or any(type(n) not in (int, float) or not 0 < n < float("inf") for n in (cpu, peak))
     ):
         raise ValueError("missing CLI usage")
-    return duration, result, round(peak, 1), round(cpu, 6)
+    peak, cpu = round(peak, 1), round(cpu, 6)
+    if not peak or not cpu:
+        raise ValueError("missing CLI usage")
+    return duration, result, peak, cpu
 
 
 def startup_sources():
