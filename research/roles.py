@@ -192,7 +192,9 @@ def siblings(rows):
         yield batch
 
 
-def reviewed(path=LEDGER, data=DATA):
+def reviewed_by_frame(path=LEDGER, data=DATA):
+    """Map each verified paragraph to its frame receipt without inventing per-row approvals."""
+    reviewed_by = {}
     if path is None:
         raise Reject("review_digest")
     approvals = decisions(Path(path), expected_sha256=LEDGER_SHA256)
@@ -203,6 +205,9 @@ def reviewed(path=LEDGER, data=DATA):
         if not item or item["decision"] != "approve" or item["binding"] != proposal["binding"]:
             raise Reject("role_review")
         for row, _ in items:
+            if row["id"] in reviewed_by:
+                raise Reject("role_duplicate")
+            reviewed_by[row["id"]] = item
             result[row["split"]].append(row)
     if approvals:
         raise Reject("review_unmatched")
@@ -214,7 +219,11 @@ def reviewed(path=LEDGER, data=DATA):
         ):
             raise Reject("role_count")
     privacy.separate(result["train"], result["validation"])
-    return result
+    return result, reviewed_by
+
+
+def reviewed(path=LEDGER, data=DATA):
+    return reviewed_by_frame(path, data)[0]
 
 
 def lineage():

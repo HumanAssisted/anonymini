@@ -34,6 +34,12 @@ configs:
   data_files:
   - split: train
     path: objects/train.jsonl
+- config_name: roles
+  data_files:
+  - split: train
+    path: roles/train.jsonl
+  - split: validation
+    path: roles/validation.jsonl
 ---
 
 # Anonymini fictional paragraphs and conversations
@@ -66,6 +72,14 @@ Each `reasons` entry aligns with one annotated span. `focus` gives the tested in
 Codex authored the examples. The `review` field records Gemini 4 Neon XHigh as `frontier` on 2,928 paragraphs and Codex as `codex` on 192. These are machine checks. The rule suggestions differed from the approved spans on 1,366 training and 116 validation paragraphs. The model responses used for review are excluded. Recurring templates, limited context, and related words across splits can make performance optimistic.
 
 Select `datasets.load_dataset(path, "objects")` for a separate optional training set of 96 pairs (192 paragraphs), covering 32 object categories in three languages. Each `family` includes a distinctive item and an ordinary comparison. Codex reviewed every row. The scanner differed on 93. This set has no validation split. The default training counts and the four controlled privacy experiments exclude it.
+
+## Same words in different contexts
+
+Select `datasets.load_dataset(path, "roles")` for 2,400 training paragraphs in 1,056 groups and 432 validation paragraphs in 192 groups. Each group changes how one phrase is used. For example, “Brook took the shift when I was sick.” calls for `[PERSON_1]`. “Brook is the sequence of letters for my parcel locker.” calls for `[ID_1]`. “Brook starts the second line of the poem.” keeps Brook. Other groups distinguish a pickup key from a sample word, a written age from a count, or a price from a lookup number.
+
+Use `group` for all readings of the same phrase and `family` for related frames across languages. The 88 training families and 16 validation families use different focus phrases. `role` and `focus` are answer keys. Feed only `text` to the detector. The training set contains 768 ordinary uses, 768 lookup keys and 288 each of people, ages and prices. The validation set contains 144 ordinary uses, 144 lookup keys and 48 of each remaining role. All examples target gaps in the initial rule suggestions. Empty `seed_spans` therefore occur even in the 1,632 training and 288 validation rows that need a change.
+
+Codex wrote and reviewed these examples. Each `frame_receipt` identifies the entry in `research/role-review.jsonl` covering four substitutions and their individual readings. The release check replays all 312 receipts and all 2,832 paragraph targets. This set is deliberately balanced around hard cases. It cannot estimate how often private information appears in real conversations. The separate `roles` configuration leaves earlier model fits and the default splits unchanged.
 
 ## Conversation references
 

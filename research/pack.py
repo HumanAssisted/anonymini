@@ -33,16 +33,21 @@ def write_text(path, value):
         file.write(value)
 
 
-def contrast_data(root, base, validation):
+def contrast_data(root, base, validation, *, supplement):
     """Additional Hub configurations never change the default detector splits."""
     from evaluation.overlap import evidence
+    from evaluation.role_overlap import audit
 
-    from . import edge, privacy
+    from . import edge, privacy, roles
+    from .supplement import reviewed_rows as extension
 
     context = privacy.reviewed()
     objects = edge.reviewed_rows()
     extra = [*context["train"], *context["validation"], *objects]
-    all_rows = [*base, *validation, *extra]
+    role_rows, frames = roles.reviewed_by_frame()
+    # Check against all the approved material even in a smaller default draft.
+    expanded = base if supplement else [*base, *extension()]
+    all_rows = [*expanded, *validation, *extra, *role_rows["train"], *role_rows["validation"]]
     if (
         (len(context["train"]), len(context["validation"]), len(objects)) != (2880, 240, 192)
         or len({r["id"] for r in all_rows}) != len(all_rows)
@@ -58,11 +63,19 @@ def contrast_data(root, base, validation):
     # Only the approved synthetic rows below enter the drafts. Evaluation
     # inputs are consulted locally to reject overlaps and never copied.
     evidence({**context, "edge": objects})
+    audit(
+        role_rows, [*expanded, *objects, *context["train"]], [*validation, *context["validation"]]
+    )
     for name, module, splits in (
         ("privacy", privacy, context),
         ("objects", edge, {"train": objects}),
+        ("roles", roles, role_rows),
     ):
-        approved = decisions(module.LEDGER, expected_sha256=module.LEDGER_SHA256)
+        approved = (
+            frames
+            if module is roles
+            else decisions(module.LEDGER, expected_sha256=module.LEDGER_SHA256)
+        )
         folder = root / name
         folder.mkdir()
         for split, rows in splits.items():
@@ -70,10 +83,15 @@ def contrast_data(root, base, validation):
                 for row in rows:
                     receipt = approved.pop(row["id"])
                     info = ticket(row)
-                    if receipt["decision"] != "approve" or receipt["binding"] != info["binding"]:
+                    # A role receipt binds the full frame, already checked above.
+                    # The other ledgers bind one proposal each.
+                    if receipt["decision"] != "approve" or (
+                        module is not roles and receipt["binding"] != info["binding"]
+                    ):
                         raise Reject("contrast_review")
                     payload = {
                         **row,
+                        **({"frame_receipt": receipt["id"]} if module is roles else {}),
                         "source": module.EDITION,
                         "review": receipt["reviewer"],
                         "seed_spans": info["seed"],
@@ -124,7 +142,7 @@ def dataset(root, *, supplement=False):
                     "review": reviewed_by[row["id"]]["reviewer"],
                 }
                 stream.write(serialized(export) + "\n")
-    contrast_data(root, exported["train"], exported["validation"])
+    contrast_data(root, exported["train"], exported["validation"], supplement=supplement)
     # Dialogue references are distinct supervision, never BIO training rows.
     dialogue_root = root / "coreference"
     dialogue_root.mkdir()

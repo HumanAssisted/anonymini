@@ -73,6 +73,8 @@ class DistributionTests(unittest.TestCase):
                     "dataset/privacy/train.jsonl",
                     "dataset/privacy/validation.jsonl",
                     "dataset/objects/train.jsonl",
+                    "dataset/roles/train.jsonl",
+                    "dataset/roles/validation.jsonl",
                 },
             )
             ds = target / "dataset"
@@ -83,16 +85,26 @@ class DistributionTests(unittest.TestCase):
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
-            from research import edge, privacy
+            from research import edge, privacy, roles
             from research.review import ticket
 
             holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}
             counts = Counter()
             context = privacy.reviewed()
+            role_rows = roles.reviewed()
+            # Reconstruct the frame binding independently of the export path.
+            by_row = {}
+            for items in roles.proposals():
+                frame = roles.review_frame(items)["id"]
+                for row, _ in items:
+                    by_row[row["id"]] = frame
+            self.assertEqual((len(set(by_row.values())), len(by_row)), (312, 2832))
             for config, split, module, expected in (
                 ("privacy", "train", privacy, context["train"]),
                 ("privacy", "validation", privacy, context["validation"]),
                 ("objects", "train", edge, edge.reviewed_rows()),
+                ("roles", "train", roles, role_rows["train"]),
+                ("roles", "validation", roles, role_rows["validation"]),
             ):
                 approvals = decisions(module.LEDGER)
                 path = ds / config / (split + ".jsonl")
@@ -105,7 +117,8 @@ class DistributionTests(unittest.TestCase):
                             record,
                             {
                                 **row,
-                                "review": approvals[row["id"]]["reviewer"],
+                                **({"frame_receipt": by_row[row["id"]]} if module is roles else {}),
+                                "review": approvals[by_row.get(row["id"], row["id"])]["reviewer"],
                                 "source": module.EDITION,
                                 "seed_spans": proposal["seed"],
                                 "replacements": proposal["replacements"],
@@ -123,6 +136,9 @@ class DistributionTests(unittest.TestCase):
                     ("privacy", "train"): 1366,
                     ("privacy", "validation"): 116,
                     ("objects", "train"): 93,
+                    ("roles", "codex"): 2832,
+                    ("roles", "train"): 1632,
+                    ("roles", "validation"): 288,
                 },
             )
             for split in ("train", "validation"):
@@ -359,10 +375,14 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(data.data.license, "apache-2.0")
         self.assertEqual(set(data.data.language), {"en", "sv", "es"})
         configs = {c["config_name"]: c["data_files"] for c in data.data.configs}
-        self.assertEqual(set(configs), {"default", "coreference", "privacy", "objects"})
+        self.assertEqual(set(configs), {"default", "coreference", "privacy", "objects", "roles"})
         self.assertEqual(
             [v["path"] for v in configs["privacy"]],
             ["privacy/train.jsonl", "privacy/validation.jsonl"],
+        )
+        self.assertEqual(
+            configs["roles"],
+            [{"split": s, "path": f"roles/{s}.jsonl"} for s in ("train", "validation")],
         )
         self.assertEqual(configs["objects"], [{"split": "train", "path": "objects/train.jsonl"}])
         files = data.data.configs[0]["data_files"]
