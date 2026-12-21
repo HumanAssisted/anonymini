@@ -136,6 +136,53 @@ class ContextTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Reader(source(text), fresh["greedy"]).detect("another view")
 
+    def test_same_emissions_separate_legality_boundaries_length_and_support(self):
+        import torch
+
+        from research.contextual import strategies
+
+        view = source("Rita Fallon", "I asked Rita", "clock broke", "lamp if", "Kate")
+        model = Mock(training=False)
+        model.side_effect = [
+            torch.tensor([seq])
+            for seq in (
+                hot("B-PERSON", "I-PERSON"),
+                hot("O", "O") + [logit(("O", 2), ("B-PERSON", 1.4))],
+                hot("B-DETAIL") + [logit(("O", 2), ("I-DETAIL", 1.7))],
+                hot("B-DETAIL", "I-DETAIL"),
+                [logit(("O", 2), ("I-PERSON", 5))],
+            )
+        ]
+        variants = strategies(view, model, lambda: None, ablate=True)
+        self.assertEqual(model.call_count, len(view.turns))
+        self.assertEqual(
+            set(variants),
+            {"greedy", "legal", "bounded", "bounded_context", "extended", "contextual"},
+        )
+        for name, groups in variants.items():
+            self.assertEqual(groups[0], [Span(0, 11, "PERSON")])
+            self.assertEqual(bool(groups[1]), name in {"bounded_context", "contextual"})
+            self.assertEqual(groups[2][0].end, 11 if name in {"extended", "contextual"} else 5)
+            self.assertEqual(groups[3][0].end, 7 if name in {"greedy", "legal"} else 4)
+            self.assertEqual(bool(groups[4]), name == "greedy")
+
+    def test_all_decoders_stop_at_the_same_failed_turn(self):
+        import torch
+
+        from research.contextual import Reader, strategies
+
+        view = source("Rita", "Stop", "Unused")
+        model = Mock(training=False, side_effect=[torch.tensor([hot("B-PERSON")]), Reject("size")])
+        variants = strategies(view, model, lambda: None, ablate=True)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(len(variants), 6)
+        for groups in variants.values():
+            self.assertEqual(len(groups), 3)
+            replay = Reader(view, groups)
+            self.assertEqual(replay.detect("Rita"), [Span(0, 4, "PERSON")])
+            with self.assertRaisesRegex(Reject, "size"):
+                replay.detect("Stop")
+
     def test_partial_edits_remain_visible_even_when_the_literal_probe_misses(self):
         from evaluation import contextual, narratives
 

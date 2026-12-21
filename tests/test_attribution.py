@@ -1,0 +1,114 @@
+"""Gold spans test downstream behavior. A gold identity never enters the detector."""
+
+import unittest
+from unittest.mock import patch
+
+from anonymini.schema import Reject, Span
+from evaluation import attribution as study
+from evaluation.objects import Replay, boundaries
+
+
+class AttributionTests(unittest.TestCase):
+    def test_dialogue_controls_and_distinctive_unseen_objects(self):
+        totals = study.compare()
+        stats = totals["all"]
+        self.assertEqual(set(stats), {"rules", "first", "full"})
+        for method, values in stats.items():
+            self.assertEqual(values["cases"], 240)
+            self.assertEqual(values["marks"], 606)
+            self.assertEqual(values["ambiguous"], 48)
+            self.assertEqual(values["claim"], 72)
+            self.assertEqual(values["link_cases"], 177)
+            self.assertEqual(values["link_pairs"], 432)
+            self.assertEqual(values["right"] + values["wrong_relation"], values["aligned"])
+            self.assertEqual(values["aligned"] + values["unaligned"], values["link_pairs"])
+            self.assertEqual(values["ambiguous_kept"], 48)
+            self.assertEqual(values["claim_kept"], 72)
+            self.assertEqual(totals["dialogues_train"][method]["cases"], 144)
+            self.assertEqual(totals["dialogues_validation"][method]["cases"], 24)
+            if method != "rules":
+                self.assertEqual(values["right"], 432)
+                self.assertEqual(values["exact"], 240)
+                self.assertEqual(values["exposed"], 0)
+            self.assertEqual(
+                sum(totals[key][method]["marks"] for key in ("en", "sv", "es")), values["marks"]
+            )
+
+    def test_referents_do_not_escape_or_turn_a_pronoun_into_a_gold_edit(self):
+        example = next(
+            case
+            for name, case in study.examples()
+            if name == "dialogues_validation" and case.source.language == "en"
+        )
+        first, full = study.proposals(example)
+        self.assertEqual(list(map(len, first)), [2, 0, 0])
+        self.assertEqual(list(map(len, full)), [2, 1, 1])
+        for mark in (m for group in full for m in group):
+            self.assertIs(type(mark), Span)
+            self.assertEqual(mark.kind, "PERSON")
+        for _, case in study.examples():
+            _, groups = study.proposals(case)
+            for index, a, b, _ in case.preserve:
+                self.assertFalse(any(s.start < b and s.end > a for s in groups[index]))
+
+    def test_rejected_endpoint_is_unaligned_not_a_wrong_link_or_a_privacy_success(self):
+        probe = next(
+            p for name, p in study.examples() if name == "objects_craft" and len(p.mentions) == 2
+        )
+        first, _ = study.proposals(probe)
+        source = {"turns": [t.text for t in probe.source.turns]}
+        errors = [Reject("size") for _ in first]
+        stats = study.measure(probe, Replay(source, errors))
+        self.assertEqual(stats["refusal_size"], 1)
+        self.assertGreater(stats["unaligned"], 0)
+        for metric in (
+            "exact",
+            "aligned",
+            "wrong_relation",
+            "right",
+            "claim_kept",
+            "probed_returns",
+        ):
+            self.assertEqual(stats[metric], 0)
+        self.assertEqual(boundaries(first, errors), {"anchors": 1, "raw_unscored": 1})
+
+    def test_bare_financial_bands_are_not_first_mentions(self):
+        case = next(
+            p for _, p in study.examples() if any(m[3] == "[MONEY_HUNDREDS]" for m in p.mentions)
+        )
+        first, full = study.proposals(case)
+        for i, a, b, tag in case.mentions:
+            if tag == "[MONEY_HUNDREDS]":
+                self.assertIn(Span(a, b, "MONEY"), full[i])
+                self.assertNotIn(Span(a, b, "MONEY"), first[i])
+
+    def test_returned_uncovered_phrase_and_wrong_relation_are_separate(self):
+        probe = next(
+            p for name, p in study.examples() if name == "objects_open" and len(p.mentions) == 2
+        )
+        with patch("evaluation.attribution._trace_draft") as trace:
+            empty = [[] for _ in probe.source.turns]
+            trace.return_value = (
+                {"turns": [{"text": t.text} for t in probe.source.turns]},
+                empty,
+                empty,
+            )
+            result = study.measure(probe, None)
+            self.assertEqual(result["incomplete"], 1)
+            self.assertEqual(result["exposed"], 1)
+            self.assertGreater(result["unaligned"], 0)
+            self.assertEqual(result["wrong_relation"], 0)
+            _, full = study.proposals(probe)
+            tag = probe.mentions[0][3].rsplit("_", 1)[0]
+            labels = [
+                [tag + ("_1]" if i == 0 else "_2]") for _ in spans] for i, spans in enumerate(full)
+            ]
+            output = [{"text": t} for t in probe.target]
+            index = probe.mentions[-1][0]
+            output[index]["text"] = output[index]["text"].replace(tag + "_1]", tag + "_2]")
+            trace.return_value = ({"turns": output}, full, labels)
+            result = study.measure(probe, None)
+            self.assertEqual(result["incomplete"], 0)
+            self.assertEqual(result["unaligned"], 0)
+            self.assertEqual(result["wrong_relation"], 1)
+            self.assertEqual(result["exact"], 0)

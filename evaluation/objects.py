@@ -9,7 +9,7 @@ from pathlib import Path
 
 from anonymini.audit import probe_hits, residual
 from anonymini.descriptions import NOUNS
-from anonymini.schema import LANGUAGES, Span, strict_json
+from anonymini.schema import LANGUAGES, Reject, Span, strict_json
 from research.corpus import digest
 from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
@@ -106,6 +106,8 @@ class Replay:
         original, spans = next(self.inputs)
         if text != original:
             raise ValueError("wrong turn")
+        if isinstance(spans, Reject):
+            raise Reject(str(spans))
         return list(spans)
 
 
@@ -115,6 +117,9 @@ def boundaries(anchors, predictions):
     for expected, predicted in zip(anchors, predictions, strict=True):
         for mark in expected:
             result["anchors"] += 1
+            if isinstance(predicted, Reject):
+                result["raw_unscored"] += 1
+                continue
             hits = [s for s in predicted if s.overlaps(mark)]
             if not hits:
                 key = "no_span"

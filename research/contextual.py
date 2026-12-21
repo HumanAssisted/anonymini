@@ -21,7 +21,7 @@ SUFFIXES = {"AB", "Oy", "Ltd", "LLC", "SL", "SA"}
 ENDS = frozenset(".!?;¿¡")
 
 
-def prepared(text, scores, seeds):
+def prepared(text, scores, seeds, *, extend=True):
     offsets = words(text)
     expected = ["O"] + [p + "-" + k for k in KINDS for p in ("B", "I")]
     if LABELS != expected or len(offsets) != len(scores):
@@ -55,7 +55,7 @@ def prepared(text, scores, seeds):
         )
         for j, kind in enumerate(KINDS):
             inside = 2 * j + 2
-            if kind in DESCRIPTIONS:
+            if extend and kind in DESCRIPTIONS:
                 row[inside] += CONFIG["description_bonus"]
             if (
                 borders - {kind}
@@ -186,7 +186,17 @@ def support(text, index, rows, known, seeds, provisional=()):
             rows[j + 1][label + 1] = -1e6
 
 
-def strategies(view, model, check):
+def _context(view, scores, seeds, edits, provisional):
+    # Support mutates its score table, so never share it across variants.
+    linked = anchors(view, scores, provisional, seeds)
+    result = []
+    for i, turn in enumerate(view.turns):
+        support(turn.text, i, edits[i], linked, seeds[i], provisional[i])
+        result.append(decode_labels(turn.text, labels(edits[i], 0.0)))
+    return result
+
+
+def strategies(view, model, check, *, ablate=False):
     """Score one complete screened view. Do not evaluate any withheld view as a batch."""
     import torch
 
@@ -194,6 +204,15 @@ def strategies(view, model, check):
     if model.training:
         raise Reject("model")
     scores, seeds, greedy, edits, provisional = [], [], [], [], []
+    legal, masked, bounded = [], [], []
+    variants = {"greedy": greedy, "contextual": provisional}
+    if ablate:
+        variants.update(
+            legal=legal,
+            bounded=bounded,
+            extended=provisional,
+            bounded_context=bounded,
+        )
     for turn in view.turns:
         check()
         text = turn.text
@@ -208,23 +227,23 @@ def strategies(view, model, check):
                 raise
             failure = Reject(str(exc))
             tail = [failure] * (len(view.turns) - len(greedy))
-            return {
-                "greedy": greedy + tail,
-                "contextual": provisional + tail,
-            }
+            return {key: groups + tail for key, groups in variants.items()}
         ids, rows = prepared(text, emissions, fixed)
         scores.append(emissions)
         seeds.append(fixed)
         greedy.append(decode_labels(text, ids))
         edits.append(rows)
         provisional.append(decode_labels(text, labels(rows, 0.0)))
-    linked = anchors(view, scores, provisional, seeds)
-    result = []
-    for i, turn in enumerate(view.turns):
-        support(turn.text, i, edits[i], linked, seeds[i], provisional[i])
-        result.append(decode_labels(turn.text, labels(edits[i], 0.0)))
+        if ablate:
+            legal.append(decode_labels(text, labels(emissions, 0.0)))
+            _, guarded = prepared(text, emissions, fixed, extend=False)
+            masked.append(guarded)
+            bounded.append(decode_labels(text, labels(guarded, 0.0)))
+    if ablate:
+        variants["bounded_context"] = _context(view, scores, seeds, masked, bounded)
+    variants["contextual"] = _context(view, scores, seeds, edits, provisional)
     check()
-    return {"greedy": greedy, "contextual": result}
+    return variants
 
 
 class Reader:

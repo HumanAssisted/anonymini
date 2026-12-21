@@ -1,0 +1,251 @@
+"""Attribute errors on reviewed development conversations without providing identities.
+
+First-mention and full-span interventions supply coarse tags to the standard merger.
+They do not supply a rendered label, antecedent, ambiguity decision or reference map.
+The learned strategies share each turn's logits. No record text leaves the scorer.
+"""
+
+import argparse
+import hashlib
+import json
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from anonymini.audit import probe_hits
+from anonymini.descriptions import NOUNS
+from anonymini.pipeline import _trace_draft
+from anonymini.schema import Reject, Span, View, checked
+from research.corpus import digest
+from research.dialogues import LEDGER, reviewed, view
+from research.infer import model_arguments, validate_arguments
+from research.resources import runtime_limits
+
+from . import objects
+from .decoding import coverage
+from .diagnostics import development_model, vacant, write_new
+from .field import REASONS, effective_edits
+from .hardware import hardware, python_version
+from .pairs import kind, link_scores
+from .score import request
+
+
+@dataclass(frozen=True)
+class Probe:
+    source: View
+    target: list
+    mentions: list
+    # Each item is a turn, a source interval, and a reason to retain it.
+    preserve: list
+    clues: list
+
+
+def examples():
+    for split, rows in reviewed().items():
+        for row in rows:
+            target = [t["target"] for t in row["turns"]]
+            mentions, preserve, clues = [], [], []
+            for index, turn in enumerate(row["turns"]):
+                for item in turn["mentions"]:
+                    a, b, refs = item["start"], item["end"], item["referents"]
+                    if item["action"] == "replace":
+                        mentions.append((index, a, b, refs[0]))
+                        phrase = turn["text"][a:b]
+                        if not probe_hits(target, [phrase]):
+                            clues.append(phrase)
+                    else:
+                        keep = "ambiguous" if len(refs) > 1 else "preserved"
+                        preserve.append((index, a, b, keep))
+            yield "dialogues_" + split, Probe(view(row), target, mentions, preserve, clues)
+    for row, anchors in objects.cases():
+        i, fragment = row["claim"]
+        start = row["turns"][i].index(fragment)
+        keep = [(i, start, start + len(fragment), "claim")]
+        if "open_turn" in row:
+            j = row["open_turn"]
+            keep.append((j, 0, len(row["turns"][j]), "ambiguous"))
+        probe = Probe(request(row), row["target"], row["mentions"], keep, row["probes"])
+        if proposals(probe)[0] != anchors:
+            raise ValueError("inconsistent first mentions")
+        yield "objects_" + row["task"], probe
+
+
+def proposals(probe):
+    """Only numbered referents have first mentions. Repeated bare bands need no link."""
+    anchors = [[] for _ in probe.source.turns]
+    full = [[] for _ in probe.source.turns]
+    known = set()
+    for i, start, end, tag in probe.mentions:
+        if tag.startswith(("[MONEY_", "[PERCENT_")):
+            role = "MONEY"
+        elif kind(tag) in NOUNS:
+            role = "DETAIL"
+        elif kind(tag) == "PERSON":
+            role = "PERSON"
+        else:
+            raise ValueError("unknown development label")
+        span = Span(start, end, role)
+        full[i].append(span)
+        if kind(tag) and tag not in known:
+            anchors[i].append(span)
+            known.add(tag)
+    for turn, group in zip(probe.source.turns, full, strict=True):
+        checked(turn.text, group)
+    return anchors, full
+
+
+def measure(probe, detector):
+    """A missed endpoint counts against unconditional accuracy, including on refusal."""
+    source = probe.source
+    stats = Counter(cases=1, marks=len(probe.mentions))
+    predicted, edits = [], []
+    try:
+        result, groups, values = _trace_draft(source, detector, include_replacements=True)
+    except Reject as exc:
+        if str(exc) not in REASONS:
+            raise
+        stats["refused"] += 1
+        stats["refusal_" + str(exc)] += 1
+        output = None
+    else:
+        output = [turn["text"] for turn in result["turns"]]
+        edits = effective_edits(source, groups, values)
+        marks = [[] for _ in source.turns]
+        for i, start, end, _ in probe.mentions:
+            marks[i].append((start, end))
+        stats.update(coverage(source, marks, edits))
+        stats.update(
+            returned=1,
+            exact=int(output == probe.target),
+            probed_returns=int(bool(probe.clues)),
+            exposed=int(bool(probe_hits(output, probe.clues))),
+        )
+        predicted = [
+            (i, span.start, span.end, label)
+            for i, group in enumerate(edits)
+            for span, label in group
+            if label is not None
+        ]
+    for i, a, b, purpose in probe.preserve:
+        stats[purpose] += 1
+        if output is not None:
+            changed = any(s.start < b and a < s.end for s, _ in edits[i])
+            stats[purpose + ("_overwritten" if changed else "_kept")] += 1
+    links = link_scores(probe.mentions, predicted)
+    stats.update(links)
+    n = links["same"] + links["distinct"]
+    aligned = links["same_aligned"] + links["distinct_aligned"]
+    right = links["same_right"] + links["distinct_right"]
+    if n:
+        stats.update(
+            link_cases=1,
+            link_cases_aligned=int(aligned == n),
+            link_cases_right=int(right == n),
+            link_pairs=n,
+            aligned=aligned,
+            right=right,
+            unaligned=n - aligned,
+            wrong_relation=aligned - right,
+        )
+    return stats
+
+
+def compare(model=None, check=lambda: None):
+    totals = defaultdict(lambda: defaultdict(Counter))
+    for subset, probe in examples():
+        check()
+        source = probe.source
+        first, full = proposals(probe)
+        if model is None:
+            variants = {"rules": None, "first": first, "full": full}
+        else:
+            from research.contextual import strategies
+
+            variants = strategies(source, model, check, ablate=True)
+        scores = {}
+        for name, groups in variants.items():
+            detector = None
+            if groups is not None:
+                detector = objects.Replay({"turns": [t.text for t in source.turns]}, groups)
+            scores[name] = measure(probe, detector)
+            if model is not None:
+                scores[name].update(objects.boundaries(first, groups))
+        baseline = scores["rules" if model is None else "greedy"]
+        for name, stats in scores.items():
+            for metric in ("exact", "exposed", "refused", "incomplete", "link_cases_right"):
+                stats["gain_" + metric] = int(stats[metric] > baseline[metric])
+                stats["loss_" + metric] = int(stats[metric] < baseline[metric])
+            for group in (subset, subset + "/" + source.language, "all", source.language):
+                totals[group][name].update(stats)
+    return totals
+
+
+def implementation(rules=False):
+    root = Path(__file__).resolve().parents[1]
+    files = [
+        Path(__file__),
+        LEDGER,
+        root / "research/dialogues.py",
+        root / "research/dialogue_frames.py",
+        root / "research/review.py",
+        root / "research/corpus.py",
+    ]
+    return digest(
+        [
+            objects.implementation(rules=rules),
+            *[hashlib.sha256(p.read_bytes()).hexdigest() for p in files],
+        ]
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    model_arguments(parser)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    validate_arguments(args, optional=True)
+    vacant(args.output)
+    report = {"size": args.size or "rules", "python": python_version()}
+    if args.size:
+        with development_model(args) as (model, selection, check):
+            from research.contextual import CONFIG
+
+            initial = implementation()
+            report.update(
+                adapter=args.expected_sha256,
+                selection=selection,
+                config=CONFIG,
+                base=model.base,
+                base_revision=model.revision,
+                hardware=hardware(),
+                limits=runtime_limits(),
+                results=compare(model, check),
+                peak_mib=check(),
+            )
+            if initial != implementation():
+                raise ValueError("changed diagnostic")
+    else:
+        from research.pack import offline
+        from research.resources import single_job
+
+        with single_job():
+            offline()
+            initial = implementation(rules=True)
+            report.update(results=compare())
+            if initial != implementation(rules=True):
+                raise ValueError("changed diagnostic")
+    report["implementation"] = initial
+    write_new(args.output, report)
+    print(
+        json.dumps(
+            {
+                name: [s["exact"], s["link_cases_right"], s["exposed"]]
+                for name, s in report["results"]["all"].items()
+            },
+            sort_keys=True,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
