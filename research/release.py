@@ -29,6 +29,8 @@ from .review import TRAIN_REVIEW, VALIDATION_REVIEW
 SCOPE = (
     "anonymini",
     "research",
+    "rust",
+    "tests",
     "evaluation",
     "examples",
     "pyproject.toml",

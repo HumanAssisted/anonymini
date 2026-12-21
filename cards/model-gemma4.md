@@ -40,6 +40,20 @@ python -m research.infer --size e2b --adapter "$ADAPTER" \
 
 The verifier compares fictional examples with intended rewrites and refusals. It reports disagreements and exits with code 1 for a mismatch. A match on these known examples does not certify safety. A new training run can produce a different digest or a different decision.
 
+### Rust on Linux or macOS
+
+The [Rust runner](https://github.com/HumanAssisted/anonymini/tree/{{code}}/rust) reads the same text checkpoint and adapter offline on CPU. It is experimental. Build from the matching checkout with Rust 1.88 or newer. In the following example, `ADAPTER` is the directory containing `adapter.safetensors`. `ANONYMINI_BASE_E2B` must point to the pinned local snapshot. Verify both directories and the expected digest independently.
+
+```sh
+export RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+cargo build --release --locked --manifest-path rust/Cargo.toml
+./rust/target/release/anonymini --size e2b --base "$ANONYMINI_BASE_E2B" \
+  --adapter "$ADAPTER" --expected-sha256 {{artifact}} < examples/city.json
+```
+
+The runner checks the full base on startup and reads selected embedding rows from that file during inference. Keep it immutable. A host can use `Anonymizer::load_for` once and call `review` for each isolated view. Treat every output as sensitive. On refusal, withhold the entire view. Avoid logging the input or draft.
+
 ## What was measured
 
 The tagger matched every labeled span on {{exact_spans}} of 207 validation paragraphs, with equal-weight language macro F2 of {{macro_f2}}. After merging rules and rendering, {{exact_text}} of 207 rewrites matched the intended text exactly. The combined system matched the label sequences of {{coreference}} of 24 known validation dialogues. These measurements share the training author's assumptions. They cannot establish correct resolution of ambiguous pronouns.
