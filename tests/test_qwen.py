@@ -16,6 +16,18 @@ from anonymini.schema import Reject
     "optional research dependencies",
 )
 class ChallengerTests(unittest.TestCase):
+    def test_pinned_file_digest_follows_hub_pointer_not_xet_cache_key(self):
+        from research import qwen
+
+        # The revision's LFS oid is also verified locally over the complete 4,548,221,488 bytes.
+        self.assertEqual(
+            (qwen.REVISION, qwen.WEIGHT_SHA),
+            (
+                "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+                "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+            ),
+        )
+
     def test_conversion_checks_ram_without_touching_output_disk(self):
         from types import SimpleNamespace
 

@@ -47,7 +47,8 @@ from .train import EPOCHS, _fit
 BASE = "Qwen/Qwen3.5-2B-Base"
 REVISION = "b1485b2fa6dfa1287294f269f5fb618e03d52d7c"
 WEIGHTS = "model.safetensors-00001-of-00001.safetensors"
-WEIGHT_SHA = "6cb808828f2829da873eb9e83ef220d632e340d54272f0ebdd1a31bd8ee0ded2"
+# Pin the published SHA-256 of file contents. The Hub cache also uses a distinct Xet hash.
+WEIGHT_SHA = "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d"
 HEADER_SHA = "ccba2c1f645fe59268f89ee7ea552e02ce6bf0c8a087bf332fb0e3bd99bfee9d"
 PREFIX = "model.language_model."
 ELEMENTS = 1_881_825_088
