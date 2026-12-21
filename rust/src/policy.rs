@@ -284,8 +284,8 @@ impl Policy {
     fn validate_tables(&self) -> Checked<()> {
         const RULES: &str =
             "AMBIGUOUS_PREPOSITION ATTACHED_DETAIL BARE_REPLY BIRTH_CALENDAR BIRTH_CUE BIRTH_DATE
-            CLAUSE CONNECTOR CRAFT CURRENCY DAMAGE_CLAUSE DAMAGE_TAIL
-            DANGLING DISCLOSURE_REQUEST EN_NAME ES_USE ES_COMPOUND FACT_PREFIX FALSE_SCALE FEATURE FOOD_ACTOR
+            CLAUSE CLEAR_TIME CONNECTOR CRAFT CURRENCY DAMAGE_CLAUSE DAMAGE_TAIL
+            DANGLING DISCLOSURE_REQUEST DURATION_RANGE DURATION_ID EN_NAME ES_USE ES_USE_LEAD ES_COMPOUND FACT_PREFIX FALSE_SCALE FEATURE FOOD_ACTOR
             GROUP GROUPED_PRICE GROUPS HANS_SUBJECT HAS_ARTICLE HEAD_END IDENTIFIER IDENTIFIER_HEAD
             IDENTIFIER_TAIL INJECTION LABEL MAY_DATE MINOR MINOR_SHORT MULTIPLIER
             NAME_INTRO NAME_PART NOT_YET_ADULT NUMERIC OBFUSCATED ORIGIN_WORD ORNAMENT
@@ -299,9 +299,11 @@ impl Policy {
             "AFTER AFTER_OWNER BRANDED BRAND_TAIL CLAIM_INTRO CLAIM_LEAD COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT
             FEATURE_CUE FOOD_USE IMPERATIVE LANGUAGE_USE LUGGAGE MODIFIER OCCASIONS
             OPENERS QUALIFIER REF SECOND_GENDER TRADES";
-        if RULES
-            .split_whitespace()
-            .any(|name| !self.regex.contains_key(name))
+        if RULES.split_whitespace().count() != self.regex.len()
+            || LOCALIZED.split_whitespace().count() != self.localized.len()
+            || RULES
+                .split_whitespace()
+                .any(|name| !self.regex.contains_key(name))
             || LOCALIZED
                 .split_whitespace()
                 .any(|name| !self.localized.contains_key(name))
@@ -372,9 +374,13 @@ mod tests {
     #[test]
     fn reject_incomplete_tables_before_serving_text() -> Checked<()> {
         let mut p = Policy::parse()?;
-        let pattern = p.regex.remove("PROPER").ok_or("fixture")?;
-        assert_eq!(p.validate_tables(), Err("policy"));
-        p.regex.insert("PROPER".into(), pattern);
+        for key in ["PROPER", "ES_USE_LEAD"] {
+            let pattern = p.regex.remove(key).ok_or("fixture")?;
+            p.regex.insert("unexpected".into(), pattern);
+            assert_eq!(p.validate_tables(), Err("policy"));
+            let pattern = p.regex.remove("unexpected").ok_or("fixture")?;
+            p.regex.insert(key.into(), pattern);
+        }
         let label = p.countries.remove("sweden").ok_or("fixture")?;
         assert_eq!(p.validate_tables(), Err("policy"));
         p.countries.insert("sweden".into(), label);
@@ -390,7 +396,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 71);
+        assert_eq!(p.seeds.len(), 76);
         assert_eq!(
             p.seeds
                 .iter()

@@ -243,9 +243,25 @@ class PrivacyTests(unittest.TestCase):
             ("sv", "Min bror är sjutton."),
             ("en", "Our neighbour is sixteen."),
             ("en", "My sister is 13."),
+            ("en", "My sister's sixteen."),
+            ("en", "Your brother is fifteen."),
+            ("en", "His daughter is sixteen."),
+            ("en", "Her son’s only fourteen."),
+            ("sv", "Din syster är sjutton."),
+            ("sv", "Hans bror är femton."),
+            ("en", "Mira Lind, 14."),
+            ("es", "Paz, quince."),
+            ("sv", "Mira Lind, 17!"),
+            ("en", "I am 17 years old."),
+            ("es", "Tengo dieciséis años."),
+            ("sv", "Vi är sjutton år."),
+            ("en", "Almost eighteen."),
         ):
             with self.subTest(text=t), self.assertRaisesRegex(Reject, "^ineligible$"):
                 render(t, language=lang, detector=NoInference())
+
+        with self.assertRaisesRegex(Reject, "^ineligible$"):
+            render("My sister is 16.", "We waited 15-20 minutes.", detector=NoInference())
 
     def test_explicit_relative_ages_leave_units_and_claims_intact(self):
         self.assertEqual(render("My partner was fifty."), ["My partner was [AGE_50-69]."])

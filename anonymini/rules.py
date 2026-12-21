@@ -235,24 +235,37 @@ REPUTATION = re.compile(
     rf"(?:conocid|famos)[oa]s? (?:en|por tod[oa]) {BUSINESS[2]}.{{1,80}} (?:por|como))\b",
     re.I,
 )
-# Do not screen just the first digits of a complete, currency-marked price.
-# Keep ordinary numbers and ages visible to the eligibility gate.
-GROUPED_PRICE = re.compile(rf"\b{NUMBER} *(?:(?:{CURRENCY})\b|[%$€£¥₹])|[$€£¥₹] *{NUMBER}", re.I)
+# Resolve the complete unit-bearing interval before punctuation folding.
+# Otherwise 1.5 hours and 10-15 minutes can look like ages of one and ten.
+_INTERVAL = rf"{NUMBER}(?:{RANGE_CONNECTOR}{NUMBER})?"
+_SHORTFALL = r"\d{1,3}(?:[,. ]\d{3})+"
+GROUPED_PRICE = re.compile(
+    rf"\b{_INTERVAL} *(?:(?:{CURRENCY})\b|[%$€£¥₹])|[$€£¥₹] *{_INTERVAL}|"
+    rf"\b{_SHORTFALL} +short\b",
+    re.I,
+)
 AGE_LEAD = (
     r"(?:i am|i['’]m|i was|my age is|aged?|turned|turning|will turn|"
     r"(?:i|you|we|they|he|she|my daughter|my son)(?:['’]ll)? turns?|"
     r"fyller|fyllde|fyllt|fylla|cumpl(?:o|es?|en|í|ió|ir(?:é|á)?)|"
-    r"(?:she|he|they|my son|my daughter) (?:is|was|are|were)|"
-    r"(?:my|our) (?:sister|brother|mother|father|partner|spouse|wife|husband|neighbou?r) (?:is|was)|"
-    r"(?:min|vår) (?:syster|bror|mor|far|mamma|pappa|partner|fru|man|granne) (?:är|var)|"
-    r"(?:she|he)['’]s|(?:jag|han|hon|min dotter|min son) (?:är|var)|min ålder är|"
+    r"(?:she|he|they|you|we) (?:is|was|are|were)|"
+    r"(?:my|our|your|his|her|their) (?:daughter|son|sister|brother|mother|father|partner|spouse|wife|husband|neighbou?r)"
+    r"(?: (?:is|was)|['’]s)|"
+    r"(?:min|din|sin|vår|er|hans|hennes|deras) (?:son|dotter|syster|bror|mor|far|mamma|pappa|partner|fru|man|granne) (?:är|var)|"
+    r"(?:she|he)['’]s|(?:jag|han|hon|hen|du|ni|vi|de) (?:är|var)|min ålder är|"
     r"tengo|tiene|tenía|tienen|tenían|edad de)"
 )
 AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|åring(?:en|ar(?:na)?)?|años)"
+_LONG_UNIT = (
+    r"(?:minutes?|hours?|days?|weeks?|months?|"
+    r"minut(?:er)?|timm(?:e|ar)|dag(?:ar)?|veck(?:a|or)|månad(?:er)?|"
+    r"minutos?|horas?|días?|semanas?|mes(?:es)?)"
+)
+_TIME_UNIT = rf"(?:seconds?|sekund(?:er)?|segundos?|{_LONG_UNIT})"
 NOT_QUANTITY = (
-    r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|cents?|céntimos?|bucks?|"
-    r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
-    rf"horas?|minutos?|procent|por ciento|hundreds?|thousands?|millions?|billions?|grand|mil|millón|millones|hundra|tusen|miljon(?:er)?|miljard(?:er)?|{CURRENCY})\b| *[%$€£¥₹])"
+    rf"(?![ -]+(?:{_TIME_UNIT}|blocks? away|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|cents?|céntimos?|bucks?|"
+    r"sek|usd|eur|procent|por ciento|hundreds?|thousands?|millions?|billions?|grand|mil|millón|millones|"
+    rf"hundra|tusen|miljon(?:er)?|miljard(?:er)?|{CURRENCY})\b| *[%$€£¥₹])"
 )
 
 
@@ -303,8 +316,10 @@ def _adult_ages():
 
 ADULT_AGES = _adult_ages()
 AGE_WORDS = "(?:" + "|".join(sorted(ADULT_AGES, key=lambda s: (-len(s), s))) + ")"
+# Do not fall back to just "twenty" in "twenty-one hours".
+NOT_COMPOUND = r"(?![ -]+(?:one|two|three|four|five|six|seven|eight|nine)\b| +y +(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b)"
 WRITTEN_AGE = re.compile(
-    rf"\b{AGE_LEAD} +(?P<leading>{AGE_WORDS})\b{NOT_QUANTITY}|"
+    rf"\b{AGE_LEAD} +(?P<leading>{AGE_WORDS})\b{NOT_QUANTITY}{NOT_COMPOUND}|"
     rf"\b(?P<suffix>{AGE_WORDS})[ -]{AGE_SUFFIX}\b",
     re.IGNORECASE,
 )
@@ -319,6 +334,31 @@ LOW_NUM = (
     r"thirteen|fourteen|fifteen|sixteen|seventeen|noll|ett|två|tre|fyra|fem|sex|sju|åtta|nio|"
     r"tio|elva|tolv|tretton|fjorton|femton|sexton|sjutton|cero|uno|dos|tres|cuatro|cinco|"
     r"seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|diecis[eé]is|diecisiete)"
+)
+# "Years" also marks an age. Give it duration priority only with an
+# explicit time relation or a contract noun, keeping "years old" eligible
+# for the age checks. Share the exact contexts with the renderer.
+_TIME_COUNT = rf"(?:{_INTERVAL}|{AGE_WORDS}|{LOW_NUM})"
+_YEAR_UNIT = r"(?:years?|år|años?)"
+_RELATION = (
+    r"(?:late|behind|overdue|older|younger|ago|earlier|later|away|"
+    r"sen[at]?|försenad[et]?|äldre|yngre|sedan|"
+    r"de +(?:experiencia|contrato|antigüedad|garantía|alquiler|retraso)|después|antes)"
+)
+_TERM = r"(?:contrato de|plazo de|garantía de|dura(?:n|nte)?|hace)"
+_CONTRACT = r"(?:avtal|kontrakt|lån|abonnemang|hyresavtal)"
+_QUANTITY = rf"\b{_TIME_COUNT}[ -]{_TIME_UNIT}\b"
+CLEAR_TIME = re.compile(
+    rf"{_QUANTITY}|\b{_TIME_COUNT}[ -](?:{_YEAR_UNIT} +{_RELATION}|årig[at]? +{_CONTRACT})\b|"
+    rf"\b{_TERM} +{_TIME_COUNT} años?\b|"
+    r"\b(?:ett (?:vittne|ombud|biträde|bud|stöd)|one of (?:the|our|their|my|your)|"
+    rf"(?:{LOW_NUM}|\d+) blocks? away)\b",
+    re.I,
+)
+MINOR_SHORT = re.compile(
+    rf",\s*{LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]|"
+    rf"\b[^\W\d_]+,\s*{LOW_NUM}\s*(?:[;!?]|[.,](?:$|\D)|$)",
+    re.I,
 )
 # Check future birthdays before replacing spelled-out adult ages for the
 # lower-bound test. "Turning eighteen" is not proof of eligibility.
@@ -353,14 +393,16 @@ def screen(text: str):
         raise Reject("unsafe_unicode")
     folded = clean(text)
     spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
-    age_text = WRITTEN_AGE.sub(" adult ", GROUPED_PRICE.sub(" price ", folded))
+    unpriced = GROUPED_PRICE.sub(" price ", folded)
+    possible_ages = CLEAR_TIME.sub(" interval ", unpriced)
+    age_text = WRITTEN_AGE.sub(" adult ", possible_ages)
     if (
         POLICY.search(spaced)
         or BIRTH_DATE.search(spaced)
         or (BIRTH_CUE.search(spaced) and BIRTH_CALENDAR.search(spaced))
-        or NOT_YET_ADULT.search(spaced)
+        or NOT_YET_ADULT.search(re.sub(r"[^\w'’]+|_+", " ", possible_ages))
         or MINOR.search(age_text)
-        or re.search(rf",\s*{LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]", age_text, re.I)
+        or MINOR_SHORT.search(age_text)
         or MINOR.search(re.sub(r"[^\w'’]+|_+", " ", age_text))
     ):
         raise Reject("ineligible")
@@ -425,8 +467,7 @@ DAY = (
 DURATION = (
     r"(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|forty|"
     r"en|ett|två|tre|fyra|fem|sex|sju|åtta|nio|tio|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)"
-    r"[ -](?:minutes?|hours?|days?|weeks?|months?|years?|minut(?:er)?|timmar|dag(?:ar)?|veck(?:a|or)|månader|år|"
-    r"minutos?|horas?|días?|semanas?|mes(?:es)?|años?)"
+    rf"[ -](?:{_LONG_UNIT}|{_YEAR_UNIT})"
 )
 # An adjective on a commodity or the language of a document does not
 # establish a person's background or location. Match both the noun and
@@ -652,6 +693,14 @@ _ID_ROLE = r"\b(?:invoice|case|reference|ref|order|code|kod|código|ärende|fakt
 # A joined role like REF-55Q is part of the identifier. Preserve a
 # separate cue such as "the reference is" outside its replacement.
 _ID_CUE = _ID_ROLE + _CODE_CUE
+# Retain both bounds (including alternatives) and the exact connector.
+# A leading order/account number with only one unit remains ambiguous.
+DURATION_RANGE = re.compile(
+    rf"(?P<left>{NUMBER})(?P<link>{RANGE_CONNECTOR})(?P<right>{NUMBER})"
+    rf"(?P<unit>[ -](?:{_TIME_UNIT}|{_YEAR_UNIT}))",
+    re.I,
+)
+DURATION_ID = re.compile(rf"(?:{_ACCOUNT_CUE}|{_ID_CUE})$", re.I)
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
@@ -757,10 +806,14 @@ PATTERNS = [
     ("DATE", _CALENDAR),
     # A complete compound amount must win over a shorter age prefix.
     ("MONEY", WRITTEN_MONEY),
+    ("MONEY", rf"\b(?P<value>{_SHORTFALL})(?= +short\b)"),
+    ("DURATION", _QUANTITY),
+    ("DURATION", rf"\b(?P<value>{_TIME_COUNT}[ -]{_YEAR_UNIT})\b(?= +{_RELATION}\b)"),
+    ("DURATION", rf"\b{_TERM} +(?P<value>{_TIME_COUNT} años?)\b"),
+    ("DURATION", rf"\b(?P<value>{_TIME_COUNT}[ -]årig[at]?) +{_CONTRACT}\b"),
     (
         "AGE",
-        rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}"
-        r"(?![ -]+(?:one|two|three|four|five|six|seven|eight|nine)\b| +y +(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b)",
+        rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}{NOT_COMPOUND}",
     ),
     ("AGE", rf"\b(?P<value>{AGE_WORDS})[ -]{AGE_SUFFIX}\b"),
     (
@@ -799,7 +852,8 @@ PATTERNS = [
         rf" +(?P<value>{NUMBER_WITH_SCALE})"
         rf"(?=$|[.,;!?](?!\d)| +(?:{CONDITION}|but|and|or|for|to|per|och|för|men|till|pero|por|y|a)\b)",
     ),
-    ("DURATION", rf"\b{DURATION}\b"),
+    # Require an explicit count before "second" (compare "a second form").
+    ("DURATION", rf"\b(?:{_TIME_COUNT}[ -]{_YEAR_UNIT}|{DURATION})\b"),
     (
         "ADDRESS",
         r"\b(?:unit|suite|apartment|apt\.?|p\.?o\.? box|lägenhet(?:snummer)?|lgh|piso|apartamento|unidad) *#? *\d+[a-z]?\b",
@@ -1285,6 +1339,10 @@ def deterministic(text, language="en"):
                     clean(text[:a]),
                 ):
                     continue
+            if kind == "AGE" and any(
+                s.kind in {"DURATION", "MONEY"} and s.start <= a and b <= s.end for s in found
+            ):
+                continue
             if kind == "AGE" and not 18 <= age_number(text[a:b]) <= 120:
                 raise Reject("age")
             candidate = Span(a, b, kind)

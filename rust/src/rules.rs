@@ -19,11 +19,12 @@ fn screen(p: &Policy, text: &str) -> Checked<()> {
     let spaced = separate.replace(&folded, " ")?;
     let r = &p.regex;
     let prices = r["GROUPED_PRICE"].replace(&folded, " price ")?;
-    let age_text = r["WRITTEN_AGE"].replace(&prices, " adult ")?;
+    let possible_ages = r["CLEAR_TIME"].replace(&prices, " interval ")?;
+    let age_text = r["WRITTEN_AGE"].replace(&possible_ages, " adult ")?;
     if r["POLICY"].has(&spaced)?
         || r["BIRTH_DATE"].has(&spaced)?
         || r["BIRTH_CUE"].has(&spaced)? && r["BIRTH_CALENDAR"].has(&spaced)?
-        || r["NOT_YET_ADULT"].has(&spaced)?
+        || r["NOT_YET_ADULT"].has(&separate.replace(&possible_ages, " ")?)?
         || r["MINOR"].has(&age_text)?
         || r["MINOR_SHORT"].has(&age_text)?
         || r["MINOR"].has(&separate.replace(&age_text, " ")?)?
@@ -284,6 +285,11 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                     }
                 }
                 "AGE" => {
+                    if found.iter().any(|s| {
+                        matches!(s.kind, "DURATION" | "MONEY") && s.start <= a && b <= s.end
+                    }) {
+                        continue;
+                    }
                     age_number(p, raw)?;
                 }
                 _ => {}

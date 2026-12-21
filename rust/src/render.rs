@@ -98,6 +98,7 @@ fn calendar(p: &Policy, value: &str) -> Checked<&'static str> {
 
 fn duration(value: &str) -> &'static str {
     for (label, terms) in [
+        ("SECONDS", "second|sekund|segundo"),
         ("MINUTES", "minut"),
         ("HOURS", "hour|timm|hora"),
         ("DAYS", "day|dag|día"),
@@ -351,13 +352,26 @@ impl<'a> Renderer<'a> {
                     label = format!("DATE_{}", calendar(p, &value)?);
                 }
             }
-            "DURATION" => label = format!("DURATION_{}", duration(&value)),
+            "DURATION" => {
+                label = format!("DURATION_{}", duration(&value));
+                if let Some(range) = p.regex["DURATION_RANGE"].exact(original)? {
+                    let unit = clean(field(&range, "unit")?.as_str());
+                    let left = field(&range, "left")?.as_str().to_owned() + &unit;
+                    let right = field(&range, "right")?.as_str().to_owned() + &unit;
+                    let link = field(&range, "link")?.as_str();
+                    return Ok(self.numbered(&label, left) + link + &self.numbered(&label, right));
+                }
+            }
             _ => {}
         }
-        let table = self.ids.entry(label.clone()).or_default();
+        Ok(self.numbered(&label, value) + suffix)
+    }
+
+    fn numbered(&mut self, label: &str, value: String) -> String {
+        let table = self.ids.entry(label.to_owned()).or_default();
         let next = table.len() + 1;
         let n = table.entry(value).or_insert(next);
-        Ok(format!("[{label}_{n}]{suffix}"))
+        format!("[{label}_{n}]")
     }
 
     fn render(&mut self, text: &str, spans: &[Span], i: usize) -> Checked<String> {
@@ -376,6 +390,12 @@ impl<'a> Renderer<'a> {
             if matches!(s.kind, "ACCOUNT" | "ID" | "CONTACT")
                 && (p.regex["IDENTIFIER_TAIL"].begins(&text[s.end..])?
                     || p.regex["IDENTIFIER_HEAD"].has(&text[..s.start])?)
+            {
+                return Err("residual");
+            }
+            if s.kind == "DURATION"
+                && p.regex["DURATION_RANGE"].full(raw)?
+                && p.regex["DURATION_ID"].has(&text[..s.start])?
             {
                 return Err("residual");
             }

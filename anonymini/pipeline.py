@@ -26,6 +26,8 @@ from .rules import (
     COUNTRIES,
     COUNTRY_NAMES,
     DISTRICT,
+    DURATION_ID,
+    DURATION_RANGE,
     EN_NAME,
     GROUP,
     HANS_SUBJECT,
@@ -860,6 +862,7 @@ def calendar_day(value):
 
 def duration(value):
     for label, cue in (
+        ("SECONDS", r"second|sekund|segundo"),
         ("MINUTES", r"minut"),
         ("HOURS", r"hour|timm|hora"),
         ("DAYS", r"day|dag|día"),
@@ -982,9 +985,19 @@ class Renderer:
             kind = "DATE_" + calendar(value)
         if kind == "DURATION":
             kind = "DURATION_" + duration(value)
+            if interval := DURATION_RANGE.fullmatch(original):
+                unit = clean(interval["unit"])
+                return (
+                    self._numbered(kind, interval["left"] + unit)
+                    + interval["link"]
+                    + self._numbered(kind, interval["right"] + unit)
+                )
+        return self._numbered(kind, value) + suffix
+
+    def _numbered(self, kind, value):
         table = self.ids[kind]
         number = table.setdefault(value, len(table) + 1)
-        return f"[{kind}_{number}]" + suffix
+        return f"[{kind}_{number}]"
 
     def render(self, text, spans, turn_index=0):
         return self.render_with_replacements(text, spans, turn_index)[0]
@@ -1004,6 +1017,12 @@ class Renderer:
                 raise Reject("recognition")
             if s.kind in {"ACCOUNT", "ID", "CONTACT"} and (
                 IDENTIFIER_TAIL.match(text, s.end) or IDENTIFIER_HEAD.search(text, 0, s.start)
+            ):
+                raise Reject("residual")
+            if (
+                s.kind == "DURATION"
+                and DURATION_RANGE.fullmatch(s.source(text))
+                and DURATION_ID.search(text[: s.start])
             ):
                 raise Reject("residual")
             copied.append(text[offset : s.start])

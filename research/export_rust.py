@@ -111,8 +111,8 @@ def export():
     for module, names in [
         (
             rules,
-            "POLICY INJECTION DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE WRITTEN_AGE NOT_YET_ADULT "
-            "MINOR OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS AFTER_OWNER EN_NAME ES_USE ES_USE_LEAD HANS_SUBJECT ORIGIN_WORD GROUP "
+            "POLICY INJECTION DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE CLEAR_TIME WRITTEN_AGE NOT_YET_ADULT "
+            "MINOR MINOR_SHORT OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS AFTER_OWNER EN_NAME ES_USE ES_USE_LEAD DURATION_RANGE DURATION_ID HANS_SUBJECT ORIGIN_WORD GROUP "
             "TRADE_AT_WORKPLACE RARE TRADES OCCASIONS PROPER PERSON_VERB SWEDISH_BUSINESS SWEDISH_SUBJECT SV_GENITIVE SV_AREA_NOUN "
             "_LANGUAGE_USE _FOOD_USE FOOD_ACTOR",
         ),
@@ -154,6 +154,7 @@ def export():
         exact = regex[key]
         probe = (
             exact.replace(rules.NOT_QUANTITY.replace(r"\ ", " "), "")
+            .replace(rules.NOT_COMPOUND, "")
             .replace(r"(?=[,!.?;]|$)", "")
             .replace(rules.ORIGINAL, "original")
         )
@@ -163,7 +164,6 @@ def export():
         if probe == exact or "(?!" in probe or "(?=" in probe:
             raise ValueError("unrecognised screening pattern")
         regex[key] = [exact, probe]
-    regex["MINOR_SHORT"] = rf"(?i),\s*{rules.LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]"
     regex["ORNAMENT"] = rf"\b(?:{descriptions._MATERIAL}) +(?:{descriptions._ANIMAL})$"
     regex["CURRENCY"] = _pattern(re.compile(amounts.CURRENCY, re.I))
     localized["COLOR"] = {lang: _pattern(regex) for lang, regex in references._COLOR_WORD.items()}
