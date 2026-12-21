@@ -125,7 +125,11 @@ def isolated(command, raw, expected):
     if p.returncode or p.stderr:
         raise ValueError("unexpected CLI measurement failure")
     duration, result, peak, cpu = strict_json(p.stdout)
-    if type(duration) is not int or duration <= 0 or peak <= 0 or cpu <= 0:
+    if (
+        type(duration) is not int
+        or duration <= 0
+        or any(type(n) not in (int, float) or not 0 < n < float("inf") for n in (cpu, peak))
+    ):
         raise ValueError("missing CLI usage")
     return duration, result, round(peak, 1), round(cpu, 6)
 
@@ -173,8 +177,13 @@ def measure(runner, adapter, output, passes):
             "outcome": expected,
             "passes": dict(usage),
             "input_sha256": digest(raw),
-            "python": summary(times["python"]),
-            "rust": summary(times["rust"]),
+            **{
+                backend: {
+                    **summary(times[backend]),
+                    "within_cpu_budget": all(v["within_cpu_budget"] for v in usage[backend]),
+                }
+                for backend in ("python", "rust")
+            },
         }
     if runner_sha != digest(runner.read_bytes()) or code != startup_sources():
         raise ValueError("benchmark implementation changed")

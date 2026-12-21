@@ -8,18 +8,10 @@ fn main() {
 }
 
 fn sources() -> String {
-    let mut hash = Sha256::new();
-    macro_rules! include_sources {
-        ($($path:literal),+ $(,)?) => {
-            $(
-                println!(concat!("cargo::rerun-if-changed=", $path));
-                hash.update(concat!("rust/", $path, "\0"));
-                hash.update(Sha256::digest(include_bytes!($path)));
-            )+
-        };
-    }
-    // Keep sorted by path. A missing or stale file fails the Python check.
-    include_sources!(
+    // A Cargo vendor tree may install the nested BLAS crates separately.
+    // The host can still embed the library. Measurements require a complete
+    // source checkout and reject a missing or stale digest.
+    let files = [
         "Cargo.lock",
         "Cargo.toml",
         "accelerate/Cargo.toml",
@@ -46,7 +38,20 @@ fn sources() -> String {
         "src/render.rs",
         "src/rules.rs",
         "src/schema.rs",
-    );
+    ];
+    let mut hash = Sha256::new();
+    for path in files {
+        println!("cargo::rerun-if-changed={path}");
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return "unavailable".to_owned();
+            }
+            Err(error) => panic!("cannot fingerprint {path}: {error}"),
+        };
+        hash.update(format!("rust/{path}\0"));
+        hash.update(Sha256::digest(data));
+    }
     let mut result = String::with_capacity(64);
     for b in hash.finalize() {
         use std::fmt::Write as _;

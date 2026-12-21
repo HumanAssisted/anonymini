@@ -107,9 +107,7 @@ class NativeTests(unittest.TestCase):
 
         from evaluation.native import ROOT, fingerprint
 
-        body = (
-            (ROOT / "rust/build.rs").read_text().split("include_sources!(", 1)[1].split(");", 1)[0]
-        )
+        body = (ROOT / "rust/build.rs").read_text().split("let files = [", 1)[1].split("];", 1)[0]
         declared = re.findall(r'"([^"]+)"', body)
         expected = [path[5:] for path in sorted(fingerprint()) if path.startswith("rust/")]
         self.assertEqual(declared, expected)
@@ -196,7 +194,9 @@ class NativeTests(unittest.TestCase):
 
         def measurement(command, raw, expected):
             calls.append(("rust" if command[0].endswith("runner") else "python", expected))
-            return 1000000 * len(calls), [expected, "digest"], 234, 0.002
+            # One Rust measurement overruns the requested CPU budget.
+            cpu = 0.1 if len(calls) == 5 else 0.002
+            return 1000000 * len(calls), [expected, "digest"], 234, cpu
 
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -223,7 +223,22 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(data["trials"]["token_limit"]["outcome"], "size")
         self.assertEqual(data["trials"]["city"]["passes"]["rust"][0]["cpu_per_wall"], 0.5)
         self.assertTrue(data["trials"]["city"]["passes"]["rust"][0]["within_cpu_budget"])
+        self.assertFalse(data["trials"]["city"]["rust"]["within_cpu_budget"])
+        self.assertTrue(data["trials"]["city"]["python"]["within_cpu_budget"])
         self.assertNotIn("digest", str(data))
+
+    def test_invalid_cli_measurement_does_not_produce_a_speed(self):
+        from unittest.mock import patch
+
+        from evaluation.startup import isolated
+
+        with patch("evaluation.startup.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stderr = b""
+            for ns, peak, cpu in ((0, 10, 1), (True, 10, 1), (1, False, 1), (1, 10, True)):
+                run.return_value.stdout = encoded([ns, [], peak, cpu])
+                with self.subTest(ns=ns, cpu=cpu), self.assertRaisesRegex(ValueError, "CLI usage"):
+                    isolated(["runner"], b"", "review")
 
     def test_reference_protocol_and_worker_identity_are_checked_early(self):
         import tempfile
@@ -260,7 +275,13 @@ class NativeTests(unittest.TestCase):
                 reference_run(f, protocol)
             sample = {**reference_sample(), **protocol}
             f.write_bytes(encoded(sample))
-            self.assertEqual(reference_run(f, protocol), sample)
+            with patch("evaluation.native.time.monotonic_ns", return_value=11_000_000_000):
+                self.assertEqual(reference_run(f, protocol), sample)
+            with (
+                patch("evaluation.native.time.monotonic_ns", return_value=10_500_000_000),
+                self.assertRaisesRegex(ValueError, "different benchmark protocol"),
+            ):
+                reference_run(f, protocol)
             for replacement in (
                 {"suite": "field"},
                 {"repeats": 2},
@@ -379,6 +400,15 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(over["parity"], {"exact": 13})
         deferred = {**native, "started_ns": 5_000_000_000, "deferred": True}
         del deferred["parity"], deferred["differences"]
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            trial(python, {**deferred, "started_ns": 9_500_000_000}, {})
+        trial(python, {**deferred, "started_ns": 9_000_000_000}, {})
+        for change in ({"worker_wall_s": 1e-10}, {"started_ns": 2**63 - 100}):
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(ValueError, "invalid worker interval"),
+            ):
+                trial(python, {**native, **change}, {})
         other = trial(python, deferred, {})
         self.assertEqual(other["first"], "rust")
         self.assertNotIn("boot_sha256", other)

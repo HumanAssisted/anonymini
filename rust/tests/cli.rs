@@ -176,6 +176,13 @@ fn text_rejects_controls_or_empty_input_before_reading_weights() {
 
 #[test]
 fn report_build_without_reading_weights_or_requests() {
+    let stamp = env!("ANONYMINI_SOURCE_SHA256");
+    assert_eq!(stamp.len(), 64);
+    assert!(
+        stamp
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    );
     let result = Command::new(env!("CARGO_BIN_EXE_anonymini"))
         .arg("--build-info")
         .stdin(Stdio::null())
