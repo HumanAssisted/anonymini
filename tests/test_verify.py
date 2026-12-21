@@ -240,9 +240,34 @@ class ResearchInferenceTests(unittest.TestCase):
                     expanded.load_experiment.assert_called_once_with("e2b", args.adapter, "1" * 64)
                     model.close.assert_called_once_with()
 
+    def test_qwen_uses_only_explicit_pin_and_always_closes(self):
+        args = Namespace(adapter=Path("adapter"), size="qwen2b", expected_sha256="1" * 64)
+        model, report, qwen, expanded = Mock(), Mock(), Mock(), Mock()
+        qwen.load.return_value = (model, {})
+        with (
+            patch.dict(os.environ),
+            patch.dict(
+                sys.modules,
+                {"evaluation.report": report, "research.qwen": qwen, "research.expanded": expanded},
+            ),
+            patch("research.resources.single_job"),
+            patch("research.resources.check_pressure"),
+        ):
+            with self.assertRaisesRegex(Reject, "size"), infer.model_session(args) as (loaded, _):
+                self.assertIs(loaded, model)
+                raise Reject("size")
+            qwen.load.assert_called_once_with(args.adapter, args.expected_sha256)
+            expanded.load_experiment.assert_not_called()
+            model.close.assert_called_once()
+            args.expected_sha256 = None
+            with self.assertRaisesRegex(Reject, "arguments"):
+                infer.load_pinned(args)
+            qwen.load.assert_called_once()
+
     def test_bad_arguments_never_reach_loader_or_echo_arguments(self):
         for module, args in (
             ("infer", ["--size", "e2b", "--adapter", "canary"]),
+            ("infer", ["--size", "qwen2b", "--adapter", "canary"]),
             ("verify", ["--size", "1b", "--size", "e2b", "--adapter", "canary"]),
             ("verify", ["--expected-sha256", "canary"]),
             ("verify", ["--dataset", " "]),

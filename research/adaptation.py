@@ -356,7 +356,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    model_arguments(parser)
+    model_arguments(parser, gemma_only=True)
     parser.add_argument("--score-only", action="store_true")
     parser.add_argument("--arm", action=_Once, choices=blend.ARMS)
     parser.add_argument("--output", action=_Once, type=Path, required=True)

@@ -258,6 +258,28 @@ class DevelopmentTests(unittest.TestCase):
                 with development_model(args):
                     self.fail("missing training digest")
             self.assertEqual(model.close.call_count, 7)
+            args.size = "qwen2b"
+            qmodel = Mock()
+            with patch(
+                "research.qwen.load", return_value=(qmodel, {"experiment": validation})
+            ) as load:
+                with development_model(args) as (detector, _, _):
+                    self.assertIs(detector, qmodel)
+                load.assert_called_once_with(args.adapter, args.expected_sha256)
+                qmodel.close.assert_called_once()
+                with (
+                    patch.dict(recipe, {}, clear=True),
+                    self.assertRaisesRegex(ValueError, "incomplete experiment"),
+                    development_model(args),
+                ):
+                    self.fail("challenger must be an expanded fit")
+                self.assertEqual(qmodel.close.call_count, 2)
+                with (
+                    self.assertRaisesRegex(ValueError, "uses Gemma only"),
+                    development_model(args, training=True),
+                ):
+                    self.fail("challenger cannot enter an adaptation arm")
+                self.assertEqual(load.call_count, 2)
 
     def test_length_mismatch_fails_before_scoring(self):
         import torch

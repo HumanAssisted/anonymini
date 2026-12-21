@@ -36,8 +36,13 @@ def write_result(result):
         raw = raw[n:]
 
 
-def model_arguments(parser):
-    parser.add_argument("--size", action=_Once, choices=("270m", "1b", "e2b"))
+GEMMA = ("270m", "1b", "e2b")
+MODELS = (*GEMMA, "qwen2b")
+DISK_BACKED = ("e2b", "qwen2b")
+
+
+def model_arguments(parser, *, gemma_only=False):
+    parser.add_argument("--size", action=_Once, choices=GEMMA if gemma_only else MODELS)
     parser.add_argument("--adapter", type=directory, action=_Once, help="local adapter directory")
     parser.add_argument("--expected-sha256", action=_Once, help="trusted adapter digest")
 
@@ -48,11 +53,24 @@ def validate_arguments(args, *, optional=False):
         return
     if (
         not isinstance(args.adapter, Path)
-        or args.size not in ("270m", "1b", "e2b")
+        or args.size not in MODELS
         or not isinstance(args.expected_sha256, str)
         or not re.fullmatch("[0-9a-f]{64}", args.expected_sha256)
     ):
         raise Reject("arguments")
+
+
+def load_pinned(args):
+    """Only the operator may select the model. Never dispatch from file content."""
+    validate_arguments(args)
+    if args.size == "qwen2b":
+        from .qwen import load
+
+        return load(args.adapter, args.expected_sha256)
+
+    from .expanded import load_experiment
+
+    return load_experiment(args.size, args.adapter, args.expected_sha256)
 
 
 @contextmanager
@@ -70,19 +88,16 @@ def model_session(args):
     with _quiet_dependencies(), single_job():
         from evaluation.report import pin_replay
 
-        from .expanded import load_experiment
-
         pin_replay()
         # Unlike a fit, replay does not reserve any checkpoint space.
         check_pressure()
-        # The caller chooses a known backbone. Never dispatch on a file's contents.
-        instance, _ = load_experiment(args.size, args.adapter, args.expected_sha256)
+        instance, _ = load_pinned(args)
         try:
             check_pressure()
             yield instance, check_pressure
             check_pressure()
         finally:
-            if args.size == "e2b":
+            if args.size in DISK_BACKED:
                 instance.close()
 
 

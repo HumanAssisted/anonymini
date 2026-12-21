@@ -16,7 +16,7 @@ def budget(volume, size):
     # No dense 7 GiB prefix in the streamed E2B benchmark.
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak /= 2**20 if sys.platform == "darwin" else 1024
-    cap = {"rules": 4096, "270m": 4096, "1b": 8192, "e2b": 4096}[size]
+    cap = {"rules": 4096, "270m": 4096, "1b": 8192, "e2b": 4096, "qwen2b": 9216}[size]
     if peak > cap:
         raise SystemExit("Peak memory limit exceeded.")
     if shutil.disk_usage(volume).free < disk_reserve(20) * 2**30:
@@ -48,7 +48,11 @@ def write_new(path, data):
 @contextmanager
 def development_model(args, *, training=False):
     """Load a pinned experiment for diagnostics or a guarded development continuation."""
+    from research.infer import DISK_BACKED, GEMMA, load_pinned
     from research.pack import clean_progress, clean_recipe, offline
+
+    if training and args.size not in GEMMA:
+        raise ValueError("the continuation study uses Gemma only")
 
     def check():
         if training:
@@ -64,12 +68,11 @@ def development_model(args, *, training=False):
         check()
         from anonymini.model import checksum
         from evaluation.report import pin_replay
-        from research.expanded import load_experiment
         from research.review import VALIDATION_REVIEW
         from research.train import EPOCHS, prepare
 
         pin_replay()
-        model, meta = load_experiment(args.size, args.adapter, args.expected_sha256)
+        model, meta = load_pinned(args)
         try:
             check()
             recipe = clean_recipe(meta)
@@ -82,7 +85,7 @@ def development_model(args, *, training=False):
                 or experiment.get("validation_review_sha256") != review_id
                 or len(fit["history"]) != EPOCHS
                 or ("supplement" in recipe and recipe.get("training_rows") != 12906)
-                or (args.size == "e2b" and "supplement" not in recipe)
+                or (args.size in DISK_BACKED and "supplement" not in recipe)
             ):
                 raise ValueError("different validation data or incomplete experiment")
             selection = {
@@ -106,5 +109,5 @@ def development_model(args, *, training=False):
             if not training:
                 check()
         finally:
-            if args.size == "e2b":
+            if args.size in DISK_BACKED:
                 model.close()
