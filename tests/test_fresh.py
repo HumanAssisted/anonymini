@@ -1,5 +1,6 @@
 import json
 import unittest
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,6 +48,67 @@ class Comparison(unittest.TestCase):
                 json.loads(c.prompt().split("Input [language, turns]\n")[-1]), [c.lang, c.turns]
             )
             self.assertNotIn("|", c.prompt().split("Input [language, turns]\n")[-1])
+
+    def test_archived_comparison_reconciles_every_paired_count(self):
+        # These claims belong to the first pinned implementation. Subsequent
+        # policy changes must not silently update the earlier model results.
+        root = fresh.DATA.parent
+        pin = "99d4222850e11660d7efee753e813fcca1bbdf87efa1fcf8f1557ef3a4a9474e"
+        raw = frontier.pinned(root / "fresh-results.json", pin)
+        archive = json.loads(raw)
+        review = json.loads(
+            frontier.pinned(
+                root / "fresh-review.json",
+                "9470b4fb4bea2b65fb2fbb0d61a8fa856f5179a0803853243087a59ca080aff5",
+            )
+        )
+        self.assertEqual(review["results_sha256"], pin)
+        self.assertEqual(archive["primary"], fresh.PRIMARY)
+        self.assertEqual(
+            archive["analysis_sha256"], frontier.sha(Path(stats.__file__).read_bytes())
+        )
+        self.assertEqual(archive["binding"]["data"], fresh.DATA_SHA)
+        self.assertEqual(archive["binding"]["prompt"], frontier.PROMPT_SHA)
+        self.assertEqual(archive["verdict"], "criterion_not_met")
+        self.assertEqual(archive["clusters"], 24)
+        self.assertEqual(archive["draws"], 20_000)
+        systems = archive["systems"]
+        self.assertEqual(len(systems), 17)
+        self.assertEqual(systems[fresh.PRIMARY]["meta"]["parent"], fresh.PRIMARY_PARENT)
+        self.assertEqual(systems["neon"]["meta"]["model"], frontier.MODEL)
+        topics = {r.task for r in self.rows}
+        languages = {"en", "es", "sv"}
+        for name, result in systems.items():
+            with self.subTest(name=name):
+                self.assertEqual(set(result), {"counts", "meta", "sha256"})
+                by = result["counts"]
+                self.assertEqual(set(by), {"all"} | topics | languages)
+                all_rows = by["all"]
+                self.assertEqual(all_rows["cases"], 144)
+                for parts in [languages, topics]:
+                    self.assertEqual(
+                        Counter(all_rows), sum((Counter(by[k]) for k in parts), Counter())
+                    )
+                if name in review["counts"]:
+                    count = review["language_counts"][name]
+                    self.assertEqual(set(count), languages)
+                    self.assertTrue(all(sum(c.values()) == 48 for c in count.values()))
+                    self.assertEqual(
+                        sum((Counter(c) for c in count.values()), Counter()),
+                        Counter(review["counts"][name]),
+                    )
+        self.assertEqual(set(review["counts"]), {"neon", fresh.PRIMARY})
+        self.assertEqual(len(archive["paired"]), 25)
+        for label, metrics in archive["paired"].items():
+            local, other = label.split(" vs ")
+            self.assertEqual(set(metrics), set(stats.METRICS))
+            for field, value in metrics.items():
+                with self.subTest(label=label, field=field):
+                    a, b = [systems[k]["counts"]["all"][field] for k in [local, other]]
+                    self.assertEqual(a - b, value["local_only"] - value["reference_only"])
+                    n = 72 if field == "both_joint" else 144
+                    self.assertEqual(value["n"], n)
+                    self.assertEqual(value["delta_pp"], round(100 * (a - b) / n, 3))
 
     def test_all_languages_and_siblings_resampled_together(self):
         scores = deepcopy(self.gold)

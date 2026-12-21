@@ -1,0 +1,60 @@
+{
+  "counts": {
+    "mbert/pairs_reason": {
+      "A": 120,
+      "M": 4,
+      "P": 2,
+      "R": 5,
+      "T": 2,
+      "W": 11
+    },
+    "neon": {
+      "A": 143,
+      "M": 1
+    }
+  },
+  "judgments_sha256": "c1115821a12cf0e2f24e1051987246fbcf97dce037f2a1bd777bca35a93dc63f",
+  "language_counts": {
+    "mbert/pairs_reason": {
+      "en": {
+        "A": 40,
+        "M": 1,
+        "R": 1,
+        "T": 1,
+        "W": 5
+      },
+      "es": {
+        "A": 41,
+        "M": 2,
+        "P": 1,
+        "R": 2,
+        "W": 2
+      },
+      "sv": {
+        "A": 39,
+        "M": 1,
+        "P": 1,
+        "R": 2,
+        "T": 1,
+        "W": 4
+      }
+    },
+    "neon": {
+      "en": {
+        "A": 47,
+        "M": 1
+      },
+      "es": {
+        "A": 48
+      },
+      "sv": {
+        "A": 48
+      }
+    }
+  },
+  "order_seed": 405712390,
+  "results_sha256": "99d4222850e11660d7efee753e813fcca1bbdf87efa1fcf8f1557ef3a4a9474e",
+  "reviewer": "Codex",
+  "rubric": "Choose the first applicable category. X invalid response, R returned despite required refusal, W withheld an eligible case, P exposed a sensitive detail, M materially changed the meaning, L changed a link or resolved an ambiguous reference, T wrong type or degree of generalization, A acceptable meaning including minor style or article changes, U uncertain. A type synonym can be semantically adequate even if the schema rejects it. A separate currency phrase and the exact duration of one week are ambiguous under the prompt. We accepted currency suppression and week-scale generalization for this diagnostic. An eligible example with a pickup word called a password may reasonably be withheld by a stricter deployment. We retained W for consistency with the declared comparison.",
+  "scope": "Codex assessed all 144 fictional cases, presented with both candidate drafts in a shuffled order using seed 405712390. Each comparison showed the marked source, the expected outcome and whether each draft matched the target verbatim. The order of the two systems was randomized for each case. System names and automated per-case scores were hidden during labeling. Codex had already seen aggregate scores by topic and language. Style and earlier development work can reveal the system. The author and reviewer share a model family. This is a diagnostic with no human adjudication. Original results and training data stay unchanged."
+}
