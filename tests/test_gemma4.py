@@ -96,6 +96,8 @@ class LoaderTests(unittest.TestCase):
             for x in (
                 torch.randn(8, 3, requires_grad=True),
                 torch.randn(8, 3).double(),
+                torch.empty(8, 3, device="meta"),
+                torch.empty(3),
                 torch.empty(8, 2),
             ):
                 with self.assertRaisesRegex(Reject, "model"):
@@ -359,20 +361,26 @@ class LoaderTests(unittest.TestCase):
             model = Tiny(backbone).train()
             params = model.adapter()
             opt = torch.optim.AdamW(params.values())
-            out = model(["one", "two six"])
-            out.square().mean().backward()
-            opt.step()
-            return {k: (p.detach(), p.grad) for k, p in params.items()}
+            # LoRA B starts at zero. Only a second backward pass exercises A.
+            snapshots = []
+            for _ in range(2):
+                opt.zero_grad(set_to_none=True)
+                out = model(["one", "two six"])
+                out.square().mean().backward()
+                opt.step()
+                snapshots.append({k: (p.detach().clone(), p.grad) for k, p in params.items()})
+            return snapshots
 
         with torch.enable_grad():
             left, right = step(clone), step(compact)
         torch.testing.assert_close(left, right, rtol=0, atol=0)
-        if sum(k.startswith("encoder.") for k in left) != 12 or any(
-            g is None or not torch.isfinite(g).all() or not g.abs().max() > 0
-            for k, (_, g) in left.items()
-            if "lora_B" in k or k.startswith("head.")
-        ):
-            raise AssertionError("expected finite LoRA gradients")
+        for step_number, weights in enumerate(left, 1):
+            if sum(k.startswith("encoder.") for k in weights) != 12 or any(
+                g is None or not torch.isfinite(g).all() or not g.abs().max() > 0
+                for k, (_, g) in weights.items()
+                if "lora_B" in k or (step_number == 2 and "lora_A" in k) or k.startswith("head.")
+            ):
+                raise AssertionError("expected nonzero finite LoRA gradients")
 
     @unittest.skipUnless(
         os.getenv("ANONYMINI_TEST_E2B"), "opt in to the real, cached Gemma 4 E2B checkpoint"
