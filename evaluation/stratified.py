@@ -288,10 +288,62 @@ _RISK = {"risk_label", "no_risk_label"}
 _GROUPS = _SOURCES | _PAIRS | _PASS | _RISK | set(LANGUAGES) | {"all", "unflagged_after_screen"}
 
 
+def validate_slice(counts):
+    from .compare import CALLS, FIELDS, GOLD, checked_counts
+
+    fields = FIELDS | {"eligible_paragraphs"}
+    c = checked_counts(counts, fields)
+    screened = c["screen_passed"]
+    if (
+        not 0 <= c["returned"] <= screened <= c["documents"]
+        or c["risk_label"] > c["documents"]
+        or c["raw_complete"] + c["detector_failed"] + c["supplementary_failed"] > screened
+        or c["raw_complete"] > c["detector_calls"] + c["supplementary_calls"]
+        or sum(c[k] for k in CALLS) > c["eligible_paragraphs"]
+        or not screened <= c["eligible_paragraphs"] <= c["paragraphs"]
+        or not screened
+        and any(c[k] for k in fields - set(GOLD) - {"documents"})
+        or not c["documents"]
+        and any(c.values())
+    ):
+        raise ValueError("inconsistent sample totals")
+
+
+def validate_replay(overall, parity, mode):
+    from .compare import CALLS, checked_counts
+
+    fields = (
+        {"compared", "changed_calls", "changed_traces", "changed_metrics"}
+        if mode == "paired"
+        else set()
+    )
+    stats = checked_counts(parity, fields)
+    if set(parity) != fields:
+        raise ValueError("invalid sample mode")
+    if mode != "sample" and (
+        overall["raw_complete"] + overall["detector_failed"] + overall["supplementary_failed"]
+        != overall["screen_passed"]
+    ):
+        raise ValueError("missing detector activity")
+    if mode == "paired" and (
+        stats["compared"] != sum(overall[k] for k in CALLS)
+        or stats["changed_calls"] > stats["compared"]
+        or stats["changed_calls"]
+        and not stats["changed_traces"]
+        or stats["changed_traces"] > overall["screen_passed"]
+        or stats["changed_metrics"] > overall["documents"]
+    ):
+        raise ValueError("invalid replay counts")
+
+
 def validate_groups(scores, by_language, reasons):
     """Every displayed partition must account for the same documents."""
     if not scores.keys() <= _GROUPS or not by_language.keys() <= set(LANGUAGES):
         raise ValueError("unknown sample group")
+    for counts in scores.values():
+        if not counts.get("documents"):
+            raise ValueError("invalid sample count")
+        validate_slice(counts)
     all_counts = Counter(scores["all"])
 
     def combined(keys):
@@ -302,6 +354,8 @@ def validate_groups(scores, by_language, reasons):
             raise ValueError("inconsistent sample totals")
     screened = Counter(scores.get("screen_passed", {}))
     unflagged = Counter(scores.get("unflagged_after_screen", {}))
+    risk = Counter(scores.get("risk_label", {}))
+    no_risk = Counter(scores.get("no_risk_label", {}))
     if (
         screened["documents"] != all_counts["screen_passed"]
         or screened["screen_passed"] != screened["documents"]
@@ -310,9 +364,16 @@ def validate_groups(scores, by_language, reasons):
         or unflagged["documents"] != screened["documents"] - screened["risk_label"]
         or unflagged["screen_passed"] != unflagged["documents"]
         or unflagged["risk_label"]
-        or unflagged - screened
+        or not unflagged <= screened
+        or not unflagged <= no_risk
+        or not screened - unflagged <= risk
+        or unflagged["screen_passed"] != no_risk["screen_passed"]
     ):
         raise ValueError("inconsistent sample totals")
+    # The intersections must also be possible samples. When all no-risk
+    # documents pass, no counts can remain in the withheld intersection.
+    for intersection in (screened - unflagged, no_risk - unflagged, risk - (screened - unflagged)):
+        validate_slice(intersection)
     for source in _SOURCES:
         if combined(f"{source}/{lang}" for lang in LANGUAGES) != Counter(scores.get(source, {})):
             raise ValueError("inconsistent sample totals")
@@ -330,7 +391,7 @@ def validate_groups(scores, by_language, reasons):
 
 def check_part(part, mode, n, *, persisted=True):
     """Reject unknown data or malformed numeric blocks before merging or resuming."""
-    from .compare import CALLS, FIELDS, KIND_FIELDS, checked_counts
+    from .compare import KIND_FIELDS, checked_counts
 
     if not isinstance(mode, str) or mode not in SHAPES or type(n) is not int or n < 1:
         raise ValueError("invalid sample mode or count")
@@ -362,10 +423,8 @@ def check_part(part, mode, n, *, persisted=True):
         or "all" not in part["scores"]
     ):
         raise ValueError("invalid sample block")
-    for counts in part["scores"].values():
-        c = checked_counts(counts, FIELDS | {"eligible_paragraphs"})
-        if not 0 <= c["returned"] <= c["documents"] or not c["documents"]:
-            raise ValueError("invalid sample count")
+    if any(not isinstance(c, dict) for c in part["scores"].values()):
+        raise ValueError("invalid sample count")
     overall = Counter(part["scores"]["all"])
     if overall["documents"] != n:
         raise ValueError("invalid sample count")
@@ -385,23 +444,11 @@ def check_part(part, mode, n, *, persisted=True):
     validate_groups(part["scores"], part["by_language"], reasons)
     if reasons != combined:
         raise ValueError("inconsistent language refusals")
-    compared = {"compared", "changed_calls", "changed_traces", "changed_metrics"}
     expected = {"sample": {"serial_us"}, "paired": {"serial_us", "batch_us"}, "batch": {"batch_us"}}
-    if set(part["timing"]) != expected[mode] or set(part["parity"]) != (
-        compared if mode == "paired" else set()
-    ):
+    if set(part["timing"]) != expected[mode]:
         raise ValueError("invalid sample mode")
     checked_counts(part["timing"], expected[mode])
-    stats = checked_counts(part["parity"], compared)
-    attempted = sum(overall[field] for field in CALLS)
-    if (
-        attempted > overall["eligible_paragraphs"]
-        or mode == "paired"
-        and stats["compared"] != attempted
-        or stats["changed_calls"] > stats["compared"]
-        or max(stats["changed_metrics"], stats["changed_traces"]) > n
-    ):
-        raise ValueError("invalid replay counts")
+    validate_replay(overall, part["parity"], mode)
 
 
 def summarize(parts, mode, rules):
@@ -458,13 +505,7 @@ def summarize(parts, mode, rules):
         overall["returned"] + sum(reasons.values()) != overall["documents"]
     ):
         raise ValueError("incomplete diagnostic")
-    if mode == "paired" and parity["compared"] != (
-        overall["detector_calls"]
-        + overall["detector_failed"]
-        + overall["supplementary_calls"]
-        + overall["supplementary_failed"]
-    ):
-        raise ValueError("incomplete parity check")
+    validate_replay(overall, parity, mode)
     return {
         "scores": {
             key: {"counts": counts, "rates": rates(counts, rules=rules)}

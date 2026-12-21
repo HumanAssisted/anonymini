@@ -135,7 +135,7 @@ def isolated(command, raw, expected):
     ):
         raise ValueError("missing CLI usage")
     peak, cpu = round(peak, 1), round(cpu, 6)
-    if not peak or not cpu:
+    if not peak or not cpu or not round(duration / 1e6, 3):
         raise ValueError("missing CLI usage")
     return duration, result, peak, cpu
 

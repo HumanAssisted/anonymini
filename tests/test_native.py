@@ -242,13 +242,18 @@ class NativeTests(unittest.TestCase):
             for ns, peak, cpu in (
                 (0, 10, 1),
                 (True, 10, 1),
-                (1, False, 1),
-                (1, 10, True),
-                (1, 0.01, 1),
-                (1, 1, 1e-9),
+                (1, 10, 1),
+                (499, 10, 1),
+                (1000, False, 1),
+                (1000, 10, True),
+                (1000, 0.01, 1),
+                (1000, 1, 1e-9),
             ):
                 run.return_value.stdout = encoded([ns, [], peak, cpu])
-                with self.subTest(ns=ns, cpu=cpu), self.assertRaisesRegex(ValueError, "CLI usage"):
+                with (
+                    self.subTest(ns=ns, peak=peak, cpu=cpu),
+                    self.assertRaisesRegex(ValueError, "CLI usage"),
+                ):
                     isolated(["runner"], b"", "review")
 
     def test_reference_protocol_and_worker_identity_are_checked_early(self):
