@@ -174,7 +174,9 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 "JOB" if clean(raw) == "manager" => continue,
                 "DURATION"
                     if clean(raw).starts_with("a ")
-                        && found.iter().any(|s| s.kind == "MONEY" && s.end + 1 == a) =>
+                        && found
+                            .iter()
+                            .any(|s| s.kind == "MONEY" && text.get(s.end..a) == Some(" ")) =>
                 {
                     continue;
                 }

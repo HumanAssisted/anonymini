@@ -20,6 +20,11 @@ pub(crate) fn protected(p: &Policy, raw: &str, kind: &str) -> Checked<bool> {
         && !(kind == "DATE" && p.regex["MAY_DATE"].full(&value)?))
 }
 
+const EDGE: &str = ".,;:!?¿¡\"“”«» \t";
+fn delimiter(c: char) -> bool {
+    EDGE.contains(c) || "()".contains(c)
+}
+
 fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
     let (mut a, mut b) = (s.start, s.end);
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
@@ -39,17 +44,19 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
     {
         a += prefix.end();
     }
-    const EDGE: &str = ".,;:!?¿¡\"“”«» \t";
-    let punctuation = |c: char| EDGE.contains(c) || (s.kind != "CONTACT" && "()".contains(c));
+    let punctuation = |c: char| {
+        if s.kind == "CONTACT" {
+            EDGE.contains(c)
+        } else {
+            delimiter(c)
+        }
+    };
     let leading = |c: char| punctuation(c) && (s.kind != "MONEY" || !".,".contains(c));
     a = b - text[a..b].trim_start_matches(leading).len();
     b = a + text[a..b].trim_end_matches(punctuation).len();
     if s.kind == "PERSON" && clean(&text[a..b]).ends_with("'s") {
         b = without_possessive(&text[a..b], b);
-        if b == a
-            || text[a..b].ends_with(|c: char| EDGE.contains(c) || "()".contains(c))
-            || without_possessive(&text[a..b], b) != b
-        {
+        if b == a || text[a..b].ends_with(delimiter) || without_possessive(&text[a..b], b) != b {
             return Err("ambiguous");
         }
     }
@@ -90,6 +97,7 @@ fn refine(p: &Policy, text: &str, s: Span) -> Checked<Option<Span>> {
         {
             b = a + text[a..b - " back".len()].trim_end().len();
         }
+        b = a + text[a..b].trim_end_matches(delimiter).len();
     }
     let value = clean(&text[a..b]);
     if !value.chars().any(char::is_alphanumeric)
@@ -235,18 +243,18 @@ fn combine(p: &Policy, text: &str, seeds: &[Span], predictions: &[Span]) -> Chec
                 return Err("conflict");
             }
         }
-        if hits.iter().filter(|s| s.kind == "DETAIL").count() > 1 {
-            return Err("conflict");
-        }
-        if matches!(
-            pred.kind,
-            "PERSON" | "ORG" | "PLACE" | "DETAIL" | "JOB" | "EVENT" | "ETHNICITY" | "ADDRESS"
-        ) && hits.iter().all(|s| {
-            !direct(s.kind)
-                && (s.kind == pred.kind || description(s.kind) && description(pred.kind))
-                && pred.start <= s.start
-                && s.end <= pred.end
-        }) && (pred.kind != "PERSON" || hits.len() == 1)
+        // A wider prediction can refine one fact, never fuse two.
+        if hits.len() == 1
+            && matches!(
+                pred.kind,
+                "PERSON" | "ORG" | "PLACE" | "DETAIL" | "JOB" | "EVENT" | "ETHNICITY" | "ADDRESS"
+            )
+            && hits.iter().all(|s| {
+                !direct(s.kind)
+                    && (s.kind == pred.kind || description(s.kind) && description(pred.kind))
+                    && pred.start <= s.start
+                    && s.end <= pred.end
+            })
         {
             merged.retain(|s| !s.overlaps(&pred));
             merged.push(pred);
@@ -275,11 +283,12 @@ fn combine(p: &Policy, text: &str, seeds: &[Span], predictions: &[Span]) -> Chec
         if let Some(link) =
             rx!(r"(?i) +(?:from|in|on|från|i|på|vid|de|del|en)$").find(left.source(text))?
             && link.start() != 0
-            && !seeds
-                .iter()
-                .any(|s| s.start < left.end && left.start + link.start() < s.end)
         {
-            merged[i - 1].end = left.start + link.start();
+            let stem = left.source(text)[..link.start()].trim_end_matches(delimiter);
+            let end = left.start + stem.len();
+            if !stem.is_empty() && !seeds.iter().any(|s| s.start < left.end && end < s.end) {
+                merged[i - 1].end = end;
+            }
         }
     }
     checked(text, &merged)?;
@@ -420,7 +429,7 @@ fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool>
             return Ok(
                 rx!(r"^ +(?:the|our|your|my|these|those) +[a-z]").has(after)?
                     && (before.is_empty()
-                        || rx!(r"(?i)\b(?:please|to|could you) +$").has(before)?),
+                        || rx!(r"(?i)(?:[.!?]|\b(?:please|to|could you)) +$").has(before)?),
             );
         }
         if lang == "es"
@@ -736,6 +745,52 @@ mod tests {
             combine(p, "Mira and Nell", &people, &[Span::new(0, 13, "PERSON")]),
             Err("conflict")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn proposals_cannot_fuse_distinct_facts_or_erase_punctuation() -> Checked<()> {
+        let p = policy()?;
+        for (a, left, link, b, right) in [
+            ("London", "PLACE", " for ", "Stockholm", "PLACE"),
+            ("Lumen", "ORG", " and ", "Venlo", "ORG"),
+            ("Basque", "ETHNICITY", " or ", "Sami", "ETHNICITY"),
+            ("winter fair", "EVENT", " or ", "ice show", "EVENT"),
+            ("piano tuner", "JOB", " and ", "locksmith", "JOB"),
+            (
+                "the piano tuner",
+                "JOB",
+                " moved ",
+                "my blue suitcase with a brass clasp",
+                "DETAIL",
+            ),
+        ] {
+            let text = format!("{a}{link}{b}");
+            let seeds = [
+                Span::new(0, a.len(), left),
+                Span::new(a.len() + link.len(), text.len(), right),
+            ];
+            assert!(matches!(
+                combine(p, &text, &seeds, &[Span::new(0, text.len(), right)]),
+                Err("conflict")
+            ));
+        }
+        let text = "the table, with a broken leg";
+        let core = Span::new(0, "the table".len(), "DETAIL");
+        assert!(combine(p, text, &[], &[Span::new(0, text.len(), "DETAIL")])? == [core]);
+        let text = "the table, in Madrid";
+        let place = Span::new("the table, in ".len(), text.len(), "PLACE");
+        let pred = Span::new(0, "the table, in".len(), "DETAIL");
+        assert!(combine(p, text, &[place], &[pred])? == [core, place]);
+        for before in ["", "All agreed. "] {
+            let s = Span::new(before.len(), before.len() + 6, "ETHNICITY");
+            assert!(grammatical_use(
+                p,
+                &format!("{before}Polish the table."),
+                s,
+                "en"
+            )?);
+        }
         Ok(())
     }
 

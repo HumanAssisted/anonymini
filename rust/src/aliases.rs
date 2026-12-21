@@ -160,9 +160,11 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
                 ) {
                     continue;
                 }
-                if part.chars().count() > 1
-                    && !p.prefixes.contains(part)
-                    && !p.regex["PROTECTED"].full(part)?
+                // A dotted initial is not a standalone name in an abbreviation.
+                let stem = part.trim_end_matches('.');
+                if stem.chars().count() > 1
+                    && !p.prefixes.contains(stem)
+                    && !p.regex["PROTECTED"].full(stem)?
                 {
                     people.entry(part.into()).or_default().insert(actor.into());
                 }

@@ -702,7 +702,7 @@ Vem Vilka Vilken Vilket Man Vad Var Varför Hur Vart Vars Vems Hurdan
 Quién Quien Quiénes Quienes Qué Cuál Cuáles Cómo Dónde Cuándo Cuánto Cuántos
 Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
-Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both Someone Ours Her Him Myself Another
+Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both All Someone Ours Her Him Myself Another
 According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
 Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
 Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
@@ -818,7 +818,7 @@ def deterministic(text, language="en"):
             if (
                 kind == "DURATION"
                 and clean(text[a:b]).startswith("a ")
-                and any(s.kind == "MONEY" and s.end == a - 1 for s in found)
+                and any(s.kind == "MONEY" and text[s.end : a] == " " for s in found)
             ):
                 continue
             if kind == "CONTACT":

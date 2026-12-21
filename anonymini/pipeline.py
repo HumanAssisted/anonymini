@@ -215,6 +215,9 @@ def refine(text, s):
         )
     ):
         b = a + len(text[a : b - len(" back")].rstrip())
+    if s.kind == "DETAIL":
+        # Trimming a trailing clause can expose a comma or closing quote.
+        b = a + len(text[a:b].rstrip(DELIMITERS))
     value = text[a:b]
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
@@ -371,10 +374,9 @@ def combine(text, seeds, predictions):
         if any(s.kind == "DETAIL" and GROUP.fullmatch(s.source(text)) for s in overlaps):
             raise Reject("conflict")
         # A broad prediction must never fuse independent references.
-        if sum(s.kind == "DETAIL" for s in overlaps) > 1:
-            raise Reject("conflict")
         if (
-            pred.kind in MULTI
+            len(overlaps) == 1
+            and pred.kind in MULTI
             and all(s.kind not in DIRECT for s in overlaps)
             # A longer phrase can refine a description or extend one name.
             # It must not absorb a person into an organization or an event.
@@ -382,7 +384,6 @@ def combine(text, seeds, predictions):
                 s.kind == pred.kind or (s.kind in DESCRIPTIONS and pred.kind in DESCRIPTIONS)
                 for s in overlaps
             )
-            and (pred.kind != "PERSON" or len(overlaps) == 1)
             and all(pred.start <= s.start and pred.end >= s.end for s in overlaps)
         ):
             for s in overlaps:
@@ -407,12 +408,11 @@ def combine(text, seeds, predictions):
         ):
             continue
         link = re.search(r" +(?:from|in|on|från|i|på|vid|de|del|en)$", left.source(text), re.I)
-        if (
-            link
-            and link.start()
-            and not any(s.start < left.end and left.start + link.start() < s.end for s in seeds)
-        ):
-            ordered[i] = Span(left.start, left.start + link.start(), left.kind)
+        if link and link.start():
+            stem = left.source(text)[: link.start()].rstrip(DELIMITERS)
+            end = left.start + len(stem)
+            if stem and not any(s.start < left.end and end < s.end for s in seeds):
+                ordered[i] = Span(left.start, end, left.kind)
     return checked(text, ordered)
 
 
@@ -521,7 +521,9 @@ def aliases(view, groups):
             for part in parts:
                 if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"}:
                     continue
-                if len(part) > 1 and part not in PREFIXES and not PROTECTED.fullmatch(part):
+                # A dotted initial is not evidence for the S. in "U.S.".
+                stem = part.rstrip(".")
+                if len(stem) > 1 and stem not in PREFIXES and not PROTECTED.fullmatch(stem):
                     people[part].add(actor)
     known = (values | set(people)) - PREFIXES
     if not known:
@@ -681,7 +683,7 @@ class Renderer:
         if kind == "DETAIL" and GROUP.fullmatch(value):
             kind = "GROUP"
         elif kind == "DETAIL":
-            kind = detail_kind(value, LANGUAGES[self.index])
+            kind = detail_kind(original, LANGUAGES[self.index])
         suffix = ""
         if kind == "PERSON":
             if value.endswith("'s"):
@@ -865,7 +867,9 @@ def grammatical_use(text, span, language):
                 re.match(r" +(?:the|our|your|my|these|those) +[a-z]", text[span.end :])
                 and (
                     not text[: span.start]
-                    or re.search(r"\b(?:please|to|could you) +$", text[: span.start], re.I)
+                    or re.search(
+                        r"(?:[.!?]|\b(?:please|to|could you)) +$", text[: span.start], re.I
+                    )
                 )
             )
     if language == "es" and span.kind in {"ETHNICITY", "DETAIL", "JOB"}:

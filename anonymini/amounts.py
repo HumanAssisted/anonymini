@@ -104,8 +104,11 @@ MONEY_WORDS = (
 )
 WRITTEN = rf"(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS}"
 # Keep unit and scale in the same span. The sign may precede or follow a currency.
+# After a suffix symbol (10%-20%), the hyphen is a range separator.
+# A leading sign, a sign inside a currency prefix, and U+2212 stay explicit.
 NUMERIC_MONEY = (
-    rf"(?<!\w)[+−-]?(?:{CURRENCY} *[+−-]?{NUMBER_WITH_SCALE}(?: +{CURRENCY}(?! *\d))?(?!\w|[.,]\d)|"
+    r"(?<!\w)(?:(?<![%$€£¥₹])-|[+−])?"
+    rf"(?:{CURRENCY} *[+−-]?{NUMBER_WITH_SCALE}(?: +{CURRENCY}(?! *\d))?(?!\w|[.,]\d)|"
     rf"{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))"
 )
 # Spanish "un veinte por ciento" has an article before the number.
@@ -307,7 +310,8 @@ _BARE_REPLY = re.compile(
     r"\b(?:dispute[ds]?|reject(?:ed)?|reimburse[ds]?|repay|repaid|charge[ds]?|"
     r"bestrida|bestrider|bestred|återbetala|återbetalar|ersätta|ersätter|"
     r"(?:reclamaría|reclamo|rechazo|rechacé|devolvería|devuelvo)(?: +los)?) +"
-    r"(?P<value>(?!(?:19|20)[0-9]{2}\b)(?:[1-9][0-9]{0,2}(?:[,. ][0-9]{3}){1,4}|[1-9][0-9]{1,14}))"
+    r"(?P<value>(?!(?:19|20)[0-9]{2}\b)(?:[1-9][0-9]{0,2}"
+    r"(?:(?:,[0-9]{3}){1,4}|(?:[.][0-9]{3}){1,4}|(?: [0-9]{3}){1,4})|[1-9][0-9]{1,14}))"
     r"(?=$|[.,;!?](?!\d)| +(?:if|but|unless|instead|om|men|istället|si|pero)\b)",
     re.I,
 )

@@ -361,6 +361,13 @@ def _candidates(text, spans, lang, mark_ref, quoted):
                     raise Reject("ambiguous")
                 spans.remove(hit)
                 candidates.pop(hit, None)
+            # The full mark takes precedence over a generic reference
+            # inside it, e.g. "bilen" in a repeated "Kalvo-Bilen".
+            for other in list(candidates):
+                if other.overlaps(s):
+                    if other.start < s.start or other.end > s.end or other in brand_refs:
+                        raise Reject("ambiguous")
+                    del candidates[other]
             candidates[s] = False
             brand_refs[s] = clean(match["mark"])
     return candidates, brand_refs
@@ -410,7 +417,7 @@ def object_links(view, groups):
                 raise Reject("ambiguous")
             if ellipsis and (
                 re.search(r"[A-ZÀ-ÖØ-Þ]", raw[1:])
-                or re.match(r" *(?:, +|(?:och|eller|y|o) +)\w", text[s.end :])
+                or re.match(r" *(?:, +|(?:och|eller|y|o) +)\w", text[s.end :], re.I)
                 and lang != "en"
             ):
                 raise Reject("ambiguous")

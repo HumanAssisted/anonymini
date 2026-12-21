@@ -4,6 +4,7 @@ import subprocess
 import sys
 import unittest
 from copy import deepcopy
+from pathlib import Path
 
 from anonymini.audit import AuditCase, audit_cohort, residual, validate_envelope
 from anonymini.pipeline import combine, draft
@@ -24,6 +25,52 @@ def render(*texts, language="en", detector=None):
 
 
 class IdentityTests(unittest.TestCase):
+    def test_shared_policy_cases(self):
+        source = Path(__file__).resolve().parents[1] / "rust/tests/policy-cases.json"
+        cases = json.loads(source.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 15)
+        for i, case in enumerate(cases):
+            with self.subTest(i=i):
+                view = parse(case["input"])
+                if "reject" in case:
+                    with self.assertRaisesRegex(Reject, f"^{case['reject']}$"):
+                        draft(view)
+                else:
+                    self.assertEqual(validate_envelope(view, draft(view)), case["output"])
+
+    def test_a_prediction_cannot_fuse_two_distinct_facts(self):
+        for a, left, link, b, right in [
+            ("London", "PLACE", " for ", "Stockholm", "PLACE"),
+            ("Lumen", "ORG", " and ", "Venlo", "ORG"),
+            ("Basque", "ETHNICITY", " or ", "Sami", "ETHNICITY"),
+            ("winter fair", "EVENT", " or ", "ice show", "EVENT"),
+            ("piano tuner", "JOB", " and ", "locksmith", "JOB"),
+            ("the piano tuner", "JOB", " moved ", "my blue suitcase with a brass clasp", "DETAIL"),
+        ]:
+            with self.subTest(left=left, right=right):
+                text = a + link + b
+                seeds = [Span(0, len(a), left), Span(len(a + link), len(text), right)]
+                with self.assertRaisesRegex(Reject, "conflict"):
+                    combine(text, seeds, [Span(0, len(text), right)])
+
+    def test_restore_delimiters_after_trimming_a_prediction(self):
+        text = "the table, with a broken leg"
+        core = Span(0, len("the table"), "DETAIL")
+        self.assertEqual(combine(text, [], [Span(0, len(text), "DETAIL")]), [core])
+        text = "the table, in Madrid"
+        place = Span(text.index("Madrid"), len(text), "PLACE")
+        pred = Span(0, text.index(" Madrid"), "DETAIL")
+        self.assertEqual(combine(text, [place], [pred]), [core, place])
+
+    def test_polish_as_an_imperative_inside_a_paragraph(self):
+        class Guess:
+            def detect(self, text):
+                start = text.index("Polish")
+                return [Span(start, start + 6, "ETHNICITY")]
+
+        for text in ("Polish the table.", "All agreed. Polish the table."):
+            self.assertEqual(render(text, detector=Guess()), [text])
+
     def test_broad_geography_and_cross_turn_parent(self):
         self.assertEqual(render("Meet in Stockholm."), ["Meet in a larger city in Sweden."])
         self.assertEqual(render("Meet in Södermalm."), ["Meet in a district in Stockholm."])

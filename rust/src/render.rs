@@ -254,7 +254,7 @@ impl<'a> Renderer<'a> {
         }
         let mut label = match kind {
             "DETAIL" if p.regex["GROUP"].full(&value)? => "GROUP".into(),
-            "DETAIL" => detail_kind(p, &value, self.lang)?.to_owned(),
+            "DETAIL" => detail_kind(p, original, self.lang)?.to_owned(),
             _ => kind.to_owned(),
         };
         let mut suffix = "";
@@ -521,6 +521,34 @@ mod tests {
         }
         assert_eq!(total, 6480);
         assert_eq!(mismatches, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_policy_cases() -> Checked<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Case {
+            input: serde_json::Value,
+            output: Option<Vec<String>>,
+            reject: Option<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../tests/policy-cases.json"))
+            .map_err(|_| "fixture")?;
+        assert!(cases.len() >= 15);
+        for (i, case) in cases.into_iter().enumerate() {
+            let result = rules(case.input.to_string().as_bytes());
+            match (case.output, case.reject) {
+                (Some(expected), None) => {
+                    let texts: Vec<_> = result?.into_iter().map(|turn| turn.text).collect();
+                    assert_eq!(texts, expected, "case {i}");
+                }
+                (None, Some(expected)) => {
+                    assert_eq!(result.err(), Some(expected.as_str()), "case {i}")
+                }
+                _ => return Err("fixture"),
+            }
+        }
         Ok(())
     }
 

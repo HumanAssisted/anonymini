@@ -314,6 +314,13 @@ fn candidates(
             }
             entries.remove(&hit);
         }
+        // A generic noun or color inside this mark is not another object.
+        if entries.iter().any(|(x, entry)| {
+            x.overlaps(&s) && (x.start < s.start || x.end > s.end || entry.brand.is_some())
+        }) {
+            return Err("ambiguous");
+        }
+        entries.retain(|x, _| !x.overlaps(&s));
         spans.retain(|x| !x.overlaps(&s));
         entries.insert(
             s,
@@ -379,7 +386,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             if ellipsis
                 && (rx!(r"[A-ZÀ-ÖØ-Þ]").has(&raw.chars().skip(1).collect::<String>())?
                     || (lang != "en"
-                        && rx!(r"^ *(?:, +|(?:och|eller|y|o) +)\w").has(&text[s.end..])?))
+                        && rx!(r"(?i)^ *(?:, +|(?:och|eller|y|o) +)\w").has(&text[s.end..])?))
             {
                 return Err("ambiguous");
             }

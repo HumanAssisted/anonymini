@@ -1,0 +1,18 @@
+[
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"Elin S. declined."},{"speaker":"B","text":"That follows U.S. rules."},{"speaker":"A","text":"P.S. I disagree."}]},"output":["[PERSON_1] declined.","That follows U.S. rules.","P.S. I disagree."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"Elin S. declined."},{"speaker":"B","text":"Nora S. declined."},{"speaker":"A","text":"That follows U.S. rules."}]},"output":["[PERSON_1] declined.","[PERSON_2] declined.","That follows U.S. rules."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"M. Lind called."},{"speaker":"B","text":"We met in the a.m. session."}]},"output":["[PERSON_1] called.","We met in the a.m. session."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"$500 a month"},{"speaker":"B","text":"$500–a month"}]},"output":["[MONEY_HUNDREDS] a month","[MONEY_HUNDREDS]–[DURATION_MONTHS_1]"]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I propose 10%-20%."},{"speaker":"B","text":"I accept -20%."},{"speaker":"A","text":"I accept 20%."}]},"output":["I propose [PERCENT_TENS_1]-[PERCENT_TENS_2].","I accept -[PERCENT_TENS_3].","I accept [PERCENT_TENS_2]."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I could pay 1,000€-2,000€."},{"speaker":"B","text":"I dispute 2,000."}]},"output":["I could pay [MONEY_THOUSANDS_1]-[MONEY_THOUSANDS_2].","I dispute [MONEY_THOUSANDS_2]."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I could pay 1,000€-2,400€."},{"speaker":"B","text":"I dispute 2400."}]},"output":["I could pay [MONEY_THOUSANDS_1]-[MONEY_THOUSANDS_2].","I dispute [MONEY_THOUSANDS_2]."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I proposed $-250."},{"speaker":"B","text":"I dispute 250 dollars."}]},"output":["I proposed -[MONEY_HUNDREDS_1].","I dispute [MONEY_HUNDREDS_2]."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I could pay €1,200,300."},{"speaker":"B","text":"I dispute 1,200 300."}]},"reject":"residual"},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I could pay 1,000€-2,000€."},{"speaker":"B","text":"I dispute 2000."}]},"reject":"residual"},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min Kalvo-Bilen bil försvann."},{"speaker":"B","text":"OK."},{"speaker":"A","text":"Min Kalvo-Bilen står här."}]},"output":["Min [CAR_1] försvann.","OK.","Min [CAR_1] står här."]},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min Kalvo-Bilen bil försvann."},{"speaker":"B","text":"Min Kalvo-Bilen står här."}]},"reject":"ambiguous"},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Dejé mi maleta Roja-Pro."},{"speaker":"B","text":"La Roja-Pro está aquí."}]},"output":["Dejé mi [SUITCASE_1].","[SUITCASE_1] está aquí."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Dejé mi maleta roja con un búho en el asa."},{"speaker":"B","text":"La roja Y blanca mesa sigue allí."}]},"reject":"ambiguous"},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Min gröna resväska med ett silverlöv på locket försvann."},{"speaker":"B","text":"Jag gillar den gröna OCH blåa vasen."}]},"reject":"ambiguous"},
+  {"input":{"language":"en","view":"shared","turns":[{"speaker":"A","text":"All agreed. Polish the table."}]},"output":["All agreed. Polish the table."]}
+]
