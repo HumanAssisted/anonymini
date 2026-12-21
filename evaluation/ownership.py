@@ -122,7 +122,11 @@ def cases():
 
 
 def raw_turns(gold, groups, turns):
-    """Score the four raw turn outputs once per shared pair of inputs."""
+    """Count raw anchor and unmarked turns once, outside identity assignment.
+
+    The last turn can be a generic phrase requiring a link. Report its
+    tagger output separately, never as a required single-turn detection.
+    """
     if not len(gold) == len(groups) == len(turns) == 4:
         raise ValueError("misaligned ownership turns")
     if any(isinstance(g, Reject) for g in groups):
@@ -131,6 +135,14 @@ def raw_turns(gold, groups, turns):
     for i, (expected, observed, text) in enumerate(zip(gold, groups, turns, strict=True)):
         truth = set(checked(text, expected))
         guesses = set(checked(text, observed))
+        if i == 3 and truth:
+            counts.update(
+                raw_follow_turns=1,
+                raw_follow_tagged=int(bool(guesses)),
+                raw_follow_aligned=int(guesses == truth),
+                raw_follow_extra_spans=sum(not any(s.overlaps(t) for t in truth) for s in guesses),
+            )
+            continue
         fp = len(guesses - truth)
         counts.update(
             raw_tp=len(guesses & truth),
@@ -138,6 +150,8 @@ def raw_turns(gold, groups, turns):
             raw_fp=fp,
             raw_extra_spans=sum(not any(s.overlaps(t) for t in truth) for s in guesses),
         )
+        counts[f"raw_turn_{i}_tp"] += len(guesses & truth)
+        counts[f"raw_turn_{i}_fn"] += len(truth - guesses)
         counts[f"raw_turn_{i}_fp"] += fp
         counts[f"raw_turn_{i}_exact"] += int(truth == guesses)
         if not truth:
@@ -222,33 +236,39 @@ def main():
     args = parser.parse_args()
     validate_arguments(args, optional=True)
     result_path(args)
-    result = {
-        "suite": PIN,
-        "implementation": fingerprint(not args.size),
-        "size": args.size or "rules",
-        "python": python_version(),
-        "hardware": hardware(),
-        "limits": runtime_limits(),
-        "decoder": CONTEXT_CONFIG if args.size else None,
-    }
+
+    def collect(model, check):
+        initial = fingerprint(model is None)
+        result = {
+            "suite": PIN,
+            "implementation": initial,
+            "size": args.size or "rules",
+            "python": python_version(),
+            "hardware": hardware(),
+            "limits": runtime_limits(),
+            "decoder": CONTEXT_CONFIG if args.size else None,
+            "results": compare(model, check),
+            "peak_mib": check(),
+        }
+        if (
+            fingerprint(model is None) != initial
+            or hashlib.sha256(PATH.read_bytes()).hexdigest() != PIN
+        ):
+            raise ValueError("changed ownership evaluation")
+        return result
+
     if args.size:
         with development_model(args) as (model, selection, check):
+            result = collect(model, check)
             result.update(
                 adapter=args.expected_sha256,
                 selection=selection,
                 base=model.base,
                 base_revision=model.revision,
-                results=compare(model, check),
-                peak_mib=check(),
             )
     else:
         with rules_session(args) as check:
-            result.update(results=compare(None, check), peak_mib=check())
-    if (
-        fingerprint(not args.size) != result["implementation"]
-        or hashlib.sha256(PATH.read_bytes()).hexdigest() != PIN
-    ):
-        raise ValueError("changed ownership evaluation")
+            result = collect(None, check)
     write_new(args.output, result)
 
 

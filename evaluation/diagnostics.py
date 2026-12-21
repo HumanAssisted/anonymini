@@ -1,5 +1,6 @@
 """Local-only files and tighter limits for secondary CPU experiments."""
 
+import gzip
 import json
 import os
 import resource
@@ -32,10 +33,12 @@ def vacant(path):
         raise FileExistsError("choose a new path in an existing directory")
 
 
-def result_path(args):
-    vacant(args.output)
+def result_path(args, *, create_parent=False):
     if args.adapter and args.output.resolve().is_relative_to(args.adapter.resolve()):
         raise ValueError("write outside the adapter")
+    if create_parent:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+    vacant(args.output)
 
 
 @contextmanager
@@ -55,10 +58,12 @@ def rules_session(args):
         check()
 
 
-def write_new(path, data):
+def write_new(path, data, *, compress=False):
     """Never replace a prior result, including a concurrent or broken symlink."""
     vacant(path)
     raw = json.dumps(data, indent=2, sort_keys=True, allow_nan=False).encode() + b"\n"
+    if compress:
+        raw = gzip.compress(raw, compresslevel=3, mtime=0)
     temp = NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with temp:

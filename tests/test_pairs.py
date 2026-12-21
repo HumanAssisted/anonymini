@@ -9,6 +9,44 @@ from evaluation.score import request
 
 
 class ContrastTests(unittest.TestCase):
+    def test_standalone_rules_never_require_a_model_or_replace_an_existing_report(self):
+        import gzip
+        import json
+        import tempfile
+        from argparse import Namespace
+        from pathlib import Path
+
+        from evaluation import pairs
+
+        with tempfile.TemporaryDirectory() as root:
+            for stress in (True, False):
+                output = Path(root) / "runs" / ("stress.json.gz" if stress else "pairs.json")
+                args = Namespace(
+                    size="rules", adapter=None, expected_sha256=None, output=output, supplement=True
+                )
+                with (
+                    self.subTest(stress=stress),
+                    patch("research.pack.offline") as offline,
+                    patch("evaluation.diagnostics.budget", return_value=10),
+                    patch("evaluation.report.pin_replay", side_effect=AssertionError("torch")),
+                    patch.object(pairs, "dialogues", return_value={"metrics": {"all": {}}}),
+                    patch.object(
+                        pairs, "existing", return_value={"validation": {"exact_target": 10}}
+                    ),
+                    patch("evaluation.stress.stress", return_value={"metrics": {"all": {}}}),
+                    patch("builtins.print"),
+                ):
+                    pairs.run(args, stress=stress)
+                    offline.assert_called_once()
+                    raw = output.read_bytes()
+                    data = json.loads(gzip.decompress(raw) if stress else raw)
+                    self.assertEqual(data["model"], {"size": "rules"})
+                    self.assertEqual("stress_scorer" in data, stress)
+                    self.assertEqual(data["budget"]["peak_mib"], 10)
+                    with self.assertRaises(FileExistsError):
+                        pairs.run(args, stress=stress)
+                    self.assertEqual(output.read_bytes(), raw)
+
     def test_frozen_answers_and_contrast_balance(self):
         by_family = Counter()
         labels = Counter()

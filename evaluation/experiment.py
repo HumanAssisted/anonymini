@@ -22,32 +22,10 @@ from research.train import BATCH, EPOCHS, prepare, recipe, validate
 
 from .field import BREAK, measure, paragraphs
 from .hardware import hardware, python_version
-from .report import code_provenance
+from .report import experiment_provenance as provenance
 from .sources import documents, fingerprint
 
 BLOCK = 256
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def provenance():
-    files = code_provenance()["files"]
-    files.update(
-        (name, checksum(ROOT / name))
-        for name in (
-            "research/scale.py",
-            "research/train-review.jsonl",
-            "research/validation-review.jsonl",
-            "research/supplement-review.jsonl",
-            "research/dialogue-review.jsonl",
-            "research/resources.py",
-            "evaluation/field.py",
-            "evaluation/experiment.py",
-            "evaluation/hardware.py",
-            "evaluation/sources.py",
-            "evaluation/sources.json",
-        )
-    )
-    return {"sha256": digest(files), "files": files}
 
 
 def run_budget(volume, size, supplement=False):

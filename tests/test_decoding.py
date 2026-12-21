@@ -25,6 +25,70 @@ def legal(path):
 
 
 class DecoderTests(unittest.TestCase):
+    def test_scores_pin_the_effective_priority_inside_the_session(self):
+        from contextlib import contextmanager
+
+        from evaluation import attribution, ownership
+
+        inside = False
+        for module in (attribution, ownership):
+
+            @contextmanager
+            def session(args):
+                nonlocal inside
+                inside = True
+                yield lambda: 9
+                inside = False
+
+            def limits():
+                self.assertTrue(inside)
+                return {"nice": 19}
+
+            with (
+                self.subTest(module=module.__name__),
+                tempfile.TemporaryDirectory() as tmp,
+                patch("sys.argv", ["test", "--output", str(Path(tmp) / "result")]),
+                patch.object(module, "rules_session", session),
+                patch.object(module, "runtime_limits", side_effect=limits),
+                patch.object(module, "compare", return_value={"all": {}}),
+                patch.object(module, "write_new") as write,
+                patch("builtins.print"),
+            ):
+                module.main()
+                self.assertEqual(write.call_args.args[1]["limits"], {"nice": 19})
+                self.assertFalse(inside)
+
+    def test_diagnostics_reject_duplicate_or_in_adapter_reports_before_load(self):
+        from evaluation import contextual, decoding, pairs
+
+        for module in (contextual, decoding, pairs):
+            with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as tmp:
+                argv = [
+                    "test",
+                    "--size",
+                    "270m",
+                    "--adapter",
+                    tmp,
+                    "--expected-sha256",
+                    "a" * 64,
+                    "--output",
+                    str(Path(tmp) / "result"),
+                ]
+                with (
+                    patch("sys.argv", argv + ["--output", "second"]),
+                    self.assertRaisesRegex(Reject, "arguments"),
+                ):
+                    module.main()
+                from contextlib import nullcontext
+
+                with (
+                    patch("sys.argv", argv),
+                    patch("research.resources.single_job", return_value=nullcontext()),
+                    self.assertRaisesRegex(ValueError, "outside the adapter"),
+                ):
+                    module.main()
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_never_start_inside_or_jump_between_kinds(self):
         scores = [row(2, 3, 50), row(2, 1, 8, 1, 9)]
         self.assertEqual(labels(scores, None), [2, 4])

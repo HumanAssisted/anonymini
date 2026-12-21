@@ -1,10 +1,8 @@
 """Diagnostic sweeps of amount thresholds and referent changes, outside the fit."""
 
-import argparse
 import itertools
 import re
 from collections import Counter, defaultdict
-from pathlib import Path
 
 from anonymini.schema import LANGUAGES
 from research.corpus import digest
@@ -437,51 +435,6 @@ def stress(model, check=lambda: None):
 
 
 if __name__ == "__main__":
-    import torch
+    from .pairs import main
 
-    from anonymini.model import checksum
-
-    from . import pairs
-    from .experiment import detector, run_budget, save
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
-    parser.add_argument("--supplement", action="store_true")
-    parser.add_argument("--adapter", type=Path)
-    parser.add_argument("--expected-sha256")
-    args = parser.parse_args()
-    from research.resources import single_job
-
-    with single_job():
-        if args.output.exists() or args.output.is_symlink():
-            raise ValueError("choose a fresh file")
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        torch.set_num_threads(1)
-        torch.set_num_interop_threads(1)
-        run_budget(args.output.parent, args.size, args.supplement)
-
-        def inputs():
-            return {**pairs.inputs(), "stress_scorer": checksum(Path(__file__))}
-
-        binding = inputs()
-        model, meta = detector(
-            args.size,
-            args.adapter,
-            args.expected_sha256,
-            supplement=args.supplement,
-            check=lambda: run_budget(args.output.parent, args.size, args.supplement),
-        )
-        report = stress(model, lambda: run_budget(args.output.parent, args.size, args.supplement))
-        if binding != inputs():
-            raise ValueError("diagnostic inputs changed during evaluation")
-        save(
-            args.output,
-            {
-                "model": meta,
-                **binding,
-                "budget": run_budget(args.output.parent, args.size, args.supplement),
-                **report,
-            },
-        )
-        print(report["metrics"]["all"])
+    main(stress=True)

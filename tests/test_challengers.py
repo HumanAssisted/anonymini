@@ -167,6 +167,47 @@ class Development(unittest.TestCase):
         self.assertEqual(stats["refused_recognition"], 2)
         self.assertEqual(stats["controls_returned"], 0)
 
+    def test_joint_focus_needs_the_other_clues_and_their_correct_replacements(self):
+        rows = self.rows("joint")
+        model = unittest.mock.Mock()
+        model.detect.side_effect = lambda text: [
+            s for row in rows if row["text"] == text for s in annotations(row) if s.kind == "PLACE"
+        ]
+        stats = bench.context_scores(rows, model, lambda: None)["all"]
+        self.assertEqual(stats["both_raw_focus_only_right"], 1)
+        self.assertEqual(stats["both_raw_focus_right"], 0)
+        self.assertEqual(stats["both_raw_exact"], 0)
+        for row, kind in [(rows[0], "JOB"), (rows[0], "AGE"), (self.rows("repeat")[1], "DETAIL")]:
+            spans = list(annotations(row))
+            _, values = render_with_replacements(row)
+            values = list(values)
+            index = next(i for i, s in enumerate(spans) if s.kind == kind)
+            spans[index] = dataclasses.replace(spans[index], kind="PERSON")
+            values[index] = "[PERSON_1]"
+            stats = self.partial_trace(row, spans, values)
+            self.assertEqual(stats["focus_only_right"], 1)
+            self.assertEqual(stats["focus_right"], 0)
+            self.assertEqual(stats["incomplete"], 0)
+            self.assertEqual(stats["keep_right"] + stats["change_right"], 0)
+            self.assertEqual(stats["keep_returned"] + stats["change_returned"], 1)
+
+    def test_refusal_does_not_erase_expected_link_or_control_counts(self):
+        rows = self.rows("repeat")
+        with patch.object(bench, "_trace_draft", side_effect=Reject("recognition")):
+            stats = bench.context_scores(rows, None, lambda: None)["all"]
+        self.assertEqual([stats[k] for k in ("links", "keep", "change")], [1, 1, 1])
+        self.assertEqual(
+            [stats[k] for k in ("links_returned", "keep_returned", "change_returned")], [0, 0, 0]
+        )
+        row = rows[1]
+        _, values = render_with_replacements(row)
+        stats = self.partial_trace(
+            row, [Span(0, 1, "PERSON"), *annotations(row)], ["[PERSON_1]", *values]
+        )
+        self.assertEqual(
+            (stats["keep_returned"], stats["keep_right"], stats["changed_keep"]), (1, 0, 0)
+        )
+
     def test_plan_binds_version_parent_decoder_and_lineage(self):
         with patch.object(privacy, "lineage", return_value={"edition": "test"}):
             plan = {

@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.audit import probe_hits
 from anonymini.descriptions import BY_NOUN, NOUNS
 from anonymini.schema import Reject, parse
@@ -17,7 +18,7 @@ from research.resources import runtime_limits
 from research.review import VALIDATION_REVIEW, reviewed, ticket
 
 from .decoding import observed
-from .diagnostics import development_model, vacant, write_new
+from .diagnostics import development_model, result_path, write_new
 from .field import REASONS
 from .hardware import hardware, python_version
 from .pairs import kind
@@ -31,7 +32,7 @@ def clue(label, phrase, first):
     if kind(label) not in NOUNS:
         return phrase
     feature = re.match(
-        r"^(?:the one with (?:the |an? )?|de[nt] med |(?:el|la) "
+        r"^(?:the one with (?:the |an? )?|de[nt] med (?:(?:en|ett|den|det) )?|(?:el|la) "
         r"(?:del |(?:de|con|que (?:tiene|lleva)) (?:la |las |los |el |un |una )?))(.+)$",
         phrase,
         re.I,
@@ -76,15 +77,30 @@ def clue(label, phrase, first):
         "vuestro",
         "vuestra",
     }
+    skip.update(
+        "these those hans hennes deras mina dina våra sina er ert era los las unos unas mis tus sus "
+        "nuestros nuestras vuestros vuestras este esta ese esa".split()
+    )
+    # A colour at the start of a sentence is not a brand name.
+    from anonymini.references import _COLOR_WORD
+
     words = phrase.split()
     if len(words) <= 4:
-        for word in words:
+        for index, word in enumerate(words):
             mark = word.split("-", 1)[0]
             if (
                 len(mark) > 1
                 and mark[0].isupper()
                 and mark.lower() not in skip
                 and mark.lower() not in BY_NOUN
+                and not any(pattern.fullmatch(word.lower()) for pattern in _COLOR_WORD.values())
+                and not (
+                    index == 0
+                    and "-" not in word
+                    and any(
+                        later[0].isupper() and later.lower() not in BY_NOUN for later in words[1:]
+                    )
+                )
                 and (len(words) > 1 or "-" in word)
             ):
                 return mark
@@ -278,10 +294,10 @@ def revision():
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
     args = parser.parse_args()
     validate_arguments(args)
-    vacant(args.output)
+    result_path(args)
     with development_model(args) as (model, selection, check):
         from research import contextual
 

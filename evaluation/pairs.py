@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, strict_json
@@ -216,15 +217,16 @@ def dialogues(model, check=lambda: None):
 
 
 def existing(model, check):
-    from research.train import prepare
+    from research.corpus import digest
+    from research.review import VALIDATION_REVIEW, reviewed
 
     from .score import SUITES, evaluate
     from .utility import coreference, utility
     from .validation import transformations
 
     key = "gemma" if model is not None else "rules"
-    validation, validation_hash = prepare("validation")
-    result = {"validation_sha256": validation_hash}
+    validation = reviewed("validation", VALIDATION_REVIEW, require_all=True)
+    result = {"validation_sha256": digest(validation)}
     earlier = {
         "validation": transformations(validation, model, check=check)[key],
         "utility": utility(model, check=check)[key]["metrics"],
@@ -251,18 +253,17 @@ def existing(model, check):
 
 
 def inputs():
-    from anonymini.model import checksum
     from research.resources import runtime_limits
 
-    from .experiment import provenance
     from .hardware import hardware, python_version
+    from .report import experiment_provenance, source_checksum
 
-    pin = checksum(PAIRS)
+    pin = source_checksum(PAIRS)
     if pin != PIN:
         raise ValueError("unrecognized dialogues")
     return {
-        "implementation": provenance()["sha256"],
-        "pair_scorer": checksum(Path(__file__)),
+        "implementation": experiment_provenance()["sha256"],
+        "pair_scorer": source_checksum(Path(__file__)),
         "dialogues": pin,
         "limits": runtime_limits(),
         "hardware": hardware(),
@@ -270,53 +271,97 @@ def inputs():
     }
 
 
-def run(args):
-    import torch
+def run(args, *, stress=False):
+    """Use the same admission, recipe, provenance and write rules for both suites."""
+    from research.infer import validate_arguments
+    from research.pack import offline
 
-    from .experiment import detector, run_budget, save
+    from .diagnostics import budget, result_path, write_new
+    from .report import pin_replay, source_checksum
 
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
-    if args.output.exists() or args.output.is_symlink():
-        raise ValueError("choose a fresh output path")
-    args.output.parent.mkdir(exist_ok=True, parents=True)
+    if args.size == "rules":
+        if args.adapter is not None or args.expected_sha256 is not None:
+            raise ValueError("rules take no adapter")
+    else:
+        validate_arguments(args)
+    result_path(args, create_parent=True)
+    offline()
+
+    def binding():
+        data = inputs()
+        if stress:
+            data["stress_scorer"] = source_checksum(Path(__file__).with_name("stress.py"))
+        return data
 
     def check():
-        return run_budget(args.output.parent, args.size, args.supplement)
+        import shutil
 
-    check()
-    binding = inputs()
-    model, meta = detector(
-        args.size, args.adapter, args.expected_sha256, check=check, supplement=args.supplement
+        if args.size != "rules":
+            from .experiment import run_budget
+
+            return run_budget(args.output.parent, args.size, args.supplement)
+        peak = budget(args.output.parent, args.size)
+        return {
+            "peak_mib": peak,
+            "free_gib": round(shutil.disk_usage(args.output.parent).free / 2**30, 1),
+        }
+
+    budget(args.output.parent, args.size)
+    initial = binding()
+    if args.size == "rules":
+        model, meta = None, {"size": "rules"}
+    else:
+        pin_replay()
+        from .experiment import detector
+
+        model, meta = detector(
+            args.size, args.adapter, args.expected_sha256, check=check, supplement=args.supplement
+        )
+    try:
+        check()
+        if stress:
+            from .stress import stress as evaluate_stress
+
+            report = evaluate_stress(model, check)
+            summary = report["metrics"]["all"]
+        else:
+            pair_result = dialogues(model, check)
+            earlier = existing(model, check)
+            report = {"pairs": pair_result, "earlier": earlier}
+            summary = {
+                **pair_result["metrics"]["all"],
+                "validation_targets": earlier["validation"]["exact_target"],
+            }
+        if initial != binding():
+            raise ValueError("diagnostic inputs changed during evaluation")
+        final = check()
+        write_new(
+            args.output,
+            {"model": meta, **initial, **report, "budget": final},
+            compress=args.output.suffix == ".gz",
+        )
+        print({**summary, **final})
+    finally:
+        if args.size == "e2b":
+            model.close()
+
+
+def main(*, stress=False):
+    from research.infer import directory
+    from research.resources import single_job
+
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
+    parser.add_argument(
+        "--size", choices=["rules", "270m", "1b", "e2b"], required=True, action=_Once
     )
-    check()
-    pair_result = dialogues(model, check)
-    print(pair_result["metrics"]["all"], flush=True)
-    earlier = existing(model, check)
-    if binding != inputs():
-        raise ValueError("dialogue inputs changed during evaluation")
-    save(
-        args.output,
-        {
-            "model": meta,
-            **binding,
-            "pairs": pair_result,
-            "earlier": earlier,
-            "budget": check(),
-        },
-    )
-    print({"validation_targets": earlier["validation"]["exact_target"], **check()})
+    parser.add_argument("--supplement", action="store_true")
+    parser.add_argument("--adapter", type=directory, action=_Once)
+    parser.add_argument("--expected-sha256", action=_Once)
+    args = parser.parse_args()
+    with single_job():
+        run(args, stress=stress)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--size", choices=["rules", "270m", "1b", "e2b"], required=True)
-    parser.add_argument("--supplement", action="store_true")
-    parser.add_argument("--adapter", type=Path)
-    parser.add_argument("--expected-sha256")
-    from research.resources import single_job
-
-    args = parser.parse_args()
-    with single_job():
-        run(args)
+    main()

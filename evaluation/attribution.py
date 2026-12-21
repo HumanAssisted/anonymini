@@ -253,6 +253,16 @@ def compare(model=None, check=lambda: None, *, validation_only=False):
                 scores[name].update(
                     objects.boundaries(first, groups, [t.text for t in source.turns])
                 )
+                # Include false alarms even if the merger later refused.
+                for gold, tagged in zip(full, groups, strict=True):
+                    if gold:
+                        continue
+                    scores[name]["raw_clean_turns"] += 1
+                    if isinstance(tagged, Reject):
+                        scores[name]["raw_clean_turns_unscored"] += 1
+                    else:
+                        scores[name]["raw_clean_turns_changed"] += int(bool(tagged))
+                        scores[name]["raw_clean_spans"] += len(tagged)
         baseline = scores["rules" if model is None else "greedy"]
         for name, stats in scores.items():
             for metric in ("exact", "exposed", "refused", "incomplete", "link_cases_right"):
@@ -271,6 +281,9 @@ def implementation(rules=False):
         root / "research/dialogues.py",
         root / "research/dialogue_frames.py",
         root / "research/review.py",
+        root / "research/pack.py",
+        root / "research/resources.py",
+        root / "research/infer.py",
         root / "research/sweden-rechecks.jsonl",
         root / "evaluation/contextual.py",
         root / "research/corpus.py",
@@ -296,12 +309,12 @@ def main():
         "python": python_version(),
         "validation_only": args.validation_only,
         "hardware": hardware(),
-        "limits": runtime_limits(),
     }
     if args.size:
         with development_model(args) as (model, selection, check):
             from research.contextual import CONFIG
 
+            report["limits"] = runtime_limits()
             initial = implementation()
             report.update(
                 adapter=args.expected_sha256,
@@ -316,6 +329,7 @@ def main():
                 raise ValueError("changed diagnostic")
     else:
         with rules_session(args) as check:
+            report["limits"] = runtime_limits()
             initial = implementation(rules=True)
             report.update(
                 results=compare(None, check, validation_only=args.validation_only),

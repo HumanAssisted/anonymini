@@ -162,6 +162,23 @@ class OwnershipTests(unittest.TestCase):
             ownership.raw_turns(groups, [Reject("size")] * 4, texts), {"raw_pairs_unscored": 1}
         )
 
+    def test_only_anchors_are_required_before_the_linker(self):
+        case = next(x for x in ownership.cases() if x[1] == "own")
+        anchors, full = proposals(case[2][0])
+        for groups, expected in [(anchors, 0), (full, 1)]:
+            with (
+                patch.object(ownership, "cases", return_value=[case]),
+                patch.object(ownership, "observed_strategies", return_value={"greedy": groups}),
+            ):
+                stats = ownership.compare(object())["all"]["learned"]
+            self.assertEqual((stats["raw_tp"], stats["raw_fn"], stats["raw_fp"]), (2, 0, 0))
+            self.assertEqual((stats["raw_turn_0_tp"], stats["raw_turn_1_tp"]), (1, 1))
+            self.assertEqual(stats["raw_clean_turns"], 1)
+            self.assertEqual(stats["raw_follow_turns"], 1)
+            self.assertEqual(stats["raw_follow_tagged"], expected)
+            self.assertEqual(stats["raw_follow_aligned"], expected)
+            self.assertNotIn("raw_turn_3_exact", stats)
+
     def test_claim_entries_never_count_punctuation_or_duplicate_turns(self):
         for _, _, pair in ownership.cases():
             for probe in pair:

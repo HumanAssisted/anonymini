@@ -6,6 +6,7 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.audit import validate_envelope
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import KINDS, LANGUAGES, MAX_TOKENS, Reject, parse
@@ -14,7 +15,7 @@ from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
 from research.review import VALIDATION_REVIEW, reviewed, ticket
 
-from .diagnostics import development_model, vacant, write_new
+from .diagnostics import development_model, result_path, write_new
 from .field import REASONS, effective_edits
 from .hardware import hardware, python_version
 from .score import run, score
@@ -229,10 +230,10 @@ def evaluate(model, check):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True, action=_Once)
     args = parser.parse_args()
     validate_arguments(args)
-    vacant(args.output)
+    result_path(args)
 
     with development_model(args) as (model, selection, limits):
         from anonymini.model import checksum

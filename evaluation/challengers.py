@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from anonymini.__main__ import _Once
-from anonymini.audit import probe_hits
+from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
 from anonymini.schema import Reject, checked, parse
 from research import privacy
@@ -42,8 +42,23 @@ def context_row(row, model):
     view = parse(
         {"language": row["language"], "view": "private", "turns": [{"speaker": "A", "text": text}]}
     )
+    # Build denominators independently of whether inference can return a view.
+    target, gold_values = render_with_replacements(row)
+    expected = effective_edits(view, [spans], [gold_values])[0]
+    private = [s for s, _ in expected]
+    mentions = [(0, s.start, s.end, tag) for s, tag in expected]
+    named = [v for v in mentions if v[3] is not None]
+    opportunities = link_scores(named, [], same_turn=True)
+    if f["reason"] == "REPEATED_CLUE" and not opportunities["same"]:
+        raise ValueError("missing repeated-clue antecedent")
+    n_links = opportunities["same"] + opportunities["distinct"]
     stats = Counter(
-        rows=1, keep=int(keep), change=int(not keep), marks=len(spans), controls=int(not spans)
+        rows=1,
+        keep=int(keep),
+        change=int(not keep),
+        marks=len(spans),
+        controls=int(not spans),
+        links=n_links,
     )
     if model is not None:
         # The model only sees text. Replay that prediction through the same merger.
@@ -56,9 +71,9 @@ def context_row(row, model):
         if not isinstance(raw, Reject):
             gold = set(spans)
             observed = set(checked(text, raw))
-            # Raw focus credit requires the exact annotated BIO spans crossing
-            # the focus. Also report whole-view misses and collateral labels.
-            stats["raw_focus_right"] = int(
+            # The focus alone can look right on both sides of a joint
+            # contrast even if every conditioning clue is missed.
+            stats["raw_focus_only_right"] = int(
                 {s for s in gold if s.start < b and a < s.end}
                 == {s for s in observed if s.start < b and a < s.end}
             )
@@ -69,6 +84,7 @@ def context_row(row, model):
             stats.update(
                 raw_scored=1,
                 raw_exact=int(gold == observed),
+                raw_focus_right=int(gold == observed and stats["raw_focus_only_right"]),
                 raw_tp=len(gold & observed),
                 raw_fn=len(gold - observed),
                 raw_fp=len(observed - gold),
@@ -85,9 +101,11 @@ def context_row(row, model):
         stats["refused_" + str(exc)] += 1
         return stats
     output = result["turns"][0]["text"]
-    target, gold_values = render_with_replacements(row)
     stats.update(
         returned=1,
+        keep_returned=int(keep),
+        change_returned=int(not keep),
+        links_returned=n_links,
         exact=int(output == target),
         controls_returned=int(not spans),
         untouched_controls=int(not spans and output == text),
@@ -96,16 +114,20 @@ def context_row(row, model):
     # Use the rendered boundaries on both sides. A copied possessive or a
     # retained suffix must not count as an edit to an adjacent word.
     edits = effective_edits(view, groups, values)
-    expected = effective_edits(view, [spans], [gold_values])[0]
-    private = [s for s, _ in expected]
     marks = [[(s.start, s.end) for s in private]]
     stats.update(coverage(view, marks, edits))
     actual = []
     for (s, _), original, value in zip(edits[0], groups[0], values[0], strict=True):
         if s.start < b and a < s.end:
-            actual.append(
-                (s, value[s.start - original.start : len(value) - (original.end - s.end)])
-            )
+            # For possessives the effective span can exclude whitespace
+            # before a retained suffix. Slice at the rendered label itself.
+            end = len(value)
+            if s.end != original.end:
+                label = LABEL.search(value)
+                if label is None:
+                    raise ValueError("missing rendered label")
+                end = label.end()
+            actual.append((s, value[s.start - original.start : end]))
     focused = (
         not actual
         if keep
@@ -116,22 +138,17 @@ def context_row(row, model):
     )
     # A removed repeated word must resolve to its antecedent. An exact
     # location alone gets no credit if the age or profession survived.
-    mentions = [(0, s.start, s.end, tag) for s, tag in expected]
     outside = collateral(mentions, edits)
     links = link_scores(
-        [v for v in mentions if v[3] is not None],
+        named,
         [(0, s.start, s.end, tag) for s, tag in edits[0] if tag is not None],
         same_turn=True,
     )
-    n_links = links["same"] + links["distinct"]
     n_right = links["same_right"] + links["distinct_right"]
-    if f["reason"] == "REPEATED_CLUE" and not links["same"]:
-        raise ValueError("missing repeated-clue antecedent")
     stats.update(
         focus_only_right=int(focused),
         extra_edits=sum(outside.values()),
         non_mention_overwritten=int(bool(outside)),
-        links=n_links,
         links_right=n_right,
     )
     probes = [s.source(text) for s in private if not probe_hits([target], [s.source(text)])]
@@ -141,7 +158,14 @@ def context_row(row, model):
         exposed=int(exposed),
         incomplete_without_probe_hit=int(not exposed and stats["incomplete"]),
     )
-    success = focused and n_links == n_right and not (outside or stats["incomplete"] or exposed)
+    # Full credit requires all other replacements and surrounding wording
+    # too. Hiding a job with a person tag must not count as success.
+    success = (
+        focused
+        and output == target
+        and n_links == n_right
+        and not (outside or stats["incomplete"] or exposed)
+    )
     stats.update(
         focus_right=int(success),
         keep_right=int(keep and success),
@@ -171,6 +195,7 @@ def context_scores(rows, model, check):
         if model is not None:
             pair["both_raw_exact"] = int(pair["raw_exact"] == 2)
             pair["both_raw_focus_right"] = int(pair["raw_focus_right"] == 2)
+            pair["both_raw_focus_only_right"] = int(pair["raw_focus_only_right"] == 2)
         for group in ("all", a["language"], a["topic"], a["language"] + "/" + a["topic"]):
             totals[group].update(pair)
     return totals
@@ -276,7 +301,7 @@ def participant(args):
     from .report import pin_replay
 
     def check():
-        return budget(args.output.parent, args.size or "rules")
+        return budget(args.output.parent, args.size)
 
     with single_job():
         check()
@@ -286,6 +311,7 @@ def participant(args):
         try:
             check()
             yield model, continuation_binding(meta, args.plan_sha256, args.size), check
+            check()
         finally:
             if args.size in DISK_BACKED:
                 model.close()

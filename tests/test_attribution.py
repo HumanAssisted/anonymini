@@ -231,12 +231,33 @@ class AttributionTests(unittest.TestCase):
             self.assertTrue(any(brand in p.clues for _, p in study.examples(validation_only=True)))
         for phrase, expected in (
             ("my Kalvo suitcase", "Kalvo"),
+            ("Hans Kalvo-väska", "Kalvo"),
+            ("Mis maletas Valuria", "Valuria"),
+            ("Red suitcase", None),
+            ("Those blue bags", None),
+            ("Den med ett silverlöv", "silverlöv"),
             ("mi maleta Valuria", "Valuria"),
             ("la con el barco", "barco"),
             ("el que tiene una hebilla", "hebilla"),
             ("la que lleva las flores", "flores"),
         ):
             self.assertEqual(study.clue("[SUITCASE_1]", phrase, False), expected)
+
+    def test_raw_control_edits_count_even_if_the_merger_refuses(self):
+        item = next(x for x in study.examples() if x[0] == "objects_control")
+        turns = item[1].source.turns
+        groups = [[] for _ in turns]
+        groups[0] = [Span(0, 1, "PERSON")]
+        with (
+            patch.object(study, "examples", return_value=[item]),
+            patch.object(study.objects, "observed_strategies", return_value={"greedy": groups}),
+            patch.object(study, "_trace_draft", side_effect=Reject("ambiguous")),
+        ):
+            stats = study.compare(object())["all"]["greedy"]
+        self.assertEqual(stats["refused"], 1)
+        self.assertEqual(stats["raw_clean_turns"], len(turns))
+        self.assertEqual(stats["raw_clean_turns_changed"], 1)
+        self.assertEqual(stats["raw_clean_spans"], 1)
 
     def test_same_turn_identity_is_measured_separately(self):
         gold = [(0, 0, 2, "[BAG_1]"), (0, 5, 8, "[BAG_2]")]

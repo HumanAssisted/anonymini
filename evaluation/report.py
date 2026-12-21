@@ -1,6 +1,7 @@
 """Replay a local checkpoint and print only aggregate evidence and fictional case IDs."""
 
 import argparse
+import hashlib
 import json
 import re
 from collections import Counter
@@ -28,10 +29,36 @@ def pin_replay():
         torch.set_num_interop_threads(1)
 
 
+def source_checksum(path):
+    """Fingerprint small source files without importing the model stack."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def experiment_provenance():
+    root = Path(__file__).resolve().parents[1]
+    files = code_provenance()["files"]
+    files.update(
+        (name, source_checksum(root / name))
+        for name in (
+            "research/scale.py",
+            "research/train-review.jsonl",
+            "research/validation-review.jsonl",
+            "research/supplement-review.jsonl",
+            "research/dialogue-review.jsonl",
+            "research/resources.py",
+            "evaluation/field.py",
+            "evaluation/experiment.py",
+            "evaluation/hardware.py",
+            "evaluation/sources.py",
+            "evaluation/sources.json",
+        )
+    )
+    return {"sha256": digest(files), "files": files}
+
+
 def code_provenance():
     """Pin the code around the weights, including the replacement and rejection policy."""
-    from anonymini.model import checksum
-
     root = Path(__file__).resolve().parents[1]
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
@@ -39,12 +66,14 @@ def code_provenance():
         "evaluation": "report score utility validation pairs stress field hardware diagnostics ownership overlap attribution contextual decoding challengers objects narratives",
     }
     values = {
-        f"{package}/{module}.py": checksum(root / package / f"{module}.py")
+        f"{package}/{module}.py": source_checksum(root / package / f"{module}.py")
         for package, modules in files.items()
         for module in modules.split()
     }
-    values["evaluation/dialogue-pairs.jsonl"] = checksum(root / "evaluation/dialogue-pairs.jsonl")
-    values["research/verification.json"] = checksum(root / "research/verification.json")
+    values["evaluation/dialogue-pairs.jsonl"] = source_checksum(
+        root / "evaluation/dialogue-pairs.jsonl"
+    )
+    values["research/verification.json"] = source_checksum(root / "research/verification.json")
     return {"sha256": digest(values), "files": values}
 
 
