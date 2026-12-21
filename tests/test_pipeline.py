@@ -86,6 +86,20 @@ class IdentityTests(unittest.TestCase):
             ("es", "la mesa", ", hecha de ámbar verde", None),
             ("es", "la mesa", ", de ámbar verde", None),
             ("es", "la mesa", " hecha de Madrid", None),
+            ("en", "the table", ", made from blue resin", None),
+            ("en", "the table", " made with myrtle", None),
+            ("en", "the table", " made of green jade", None),
+            ("es", "la mesa", ", hecha con ámbar verde", None),
+            ("es", "la mesa", " hecha a mano", None),
+            ("es", "la mesa", " hecha en París", None),
+            ("es", "la mesa", ", que lleva un búho", None),
+            ("es", "la mesa", " que tiene un búho", None),
+            ("sv", "bordet", ", gjort med grön bärnsten", None),
+            ("sv", "bordet", " gjort i ek", None),
+            ("sv", "bordet", " gjort av grönt glas", None),
+            ("es", "la mesa hecha de", " Madrid", None),
+            ("es", "las entradas", " grabadas con un búho", None),
+            ("es", "los billetes", ", pintados a mano", None),
         ):
             with self.subTest(text=prediction + tail):
                 detector = Head(len(prediction))

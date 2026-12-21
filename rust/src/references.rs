@@ -89,7 +89,12 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
     let Some(m) = p.local("COLOR", lang)?.find(head)? else {
         return Ok(String::new());
     };
-    let mut color = m.as_str().replace("grey", "gray");
+    let mut color = m
+        .as_str()
+        .rsplit('-')
+        .next()
+        .ok_or("model")?
+        .replace("grey", "gray");
     if lang == "sv" && !matches!(color.as_str(), "lila" | "rosa") && color.ends_with('a') {
         color.pop();
     }
@@ -363,8 +368,14 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 continue;
             }
             let short = brand.is_some() || common;
+            // Brand and model tokens cannot establish a colour reference.
+            // An explicit colour before the mark is still evidence.
+            let branded = named_item(p, text, s, lang)?;
             let tint = if brand.is_some() {
                 String::new()
+            } else if let Some(mark) = branded {
+                let (head, _) = raw.split_once(mark).ok_or("model")?;
+                color(p, &clean(head), lang)?
             } else {
                 color(p, &value, lang)?
             };
@@ -471,9 +482,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             {
                 possible[0]
             } else if !annotated {
-                if !tint.is_empty()
-                    && (ellipsis || brand.is_some() || objects.iter().any(|o| compatible(o.kind)))
-                {
+                if !tint.is_empty() && (ellipsis || objects.iter().any(|o| compatible(o.kind))) {
                     return Err("ambiguous");
                 }
                 if !ellipsis && possible.is_empty() {
@@ -494,7 +503,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                     article: article(p, &value, lang)?,
                     descriptions: HashSet::new(),
                     features: HashSet::new(),
-                    mark: named_item(p, text, s, lang)?.map(clean).unwrap_or_default(),
+                    mark: branded.map(clean).unwrap_or_default(),
                     quoted,
                 });
                 objects.len() - 1

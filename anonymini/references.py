@@ -28,9 +28,12 @@ _COLORS = {
     "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|orangea|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
     "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada",
 }
-# Hyphenated product names such as Blue-Max supply no evidence of colour.
+# Only ordinary shade modifiers can cross a hyphen. Do not take the
+# last word in a model name, or "blue" from "non-blue", as a colour.
+_SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
 _COLOR_WORD = {
-    lang: re.compile(rf"(?<![\w-])(?:{colors})(?![\w-])") for lang, colors in _COLORS.items()
+    lang: re.compile(rf"(?<![\w-]){_SHADE if lang == 'en' else ''}(?:{colors})(?![\w-])")
+    for lang, colors in _COLORS.items()
 }
 # Only treat a lone colour as a reference at a phrase boundary. A following
 # noun may describe another item ("den gröna lampan", "la roja camisa").
@@ -155,7 +158,7 @@ def _modifier(match, text, lang):
 _QUALIFIER = re.compile(
     r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|painted|decorated|"
     r"med|av|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
-    r"con|del?|que|hech[ao]s?|pintad[ao]|bordad[ao]|grabad[ao])\b",
+    r"con|del?|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
 
@@ -205,7 +208,7 @@ def _color(value, lang):
     m = _COLOR_WORD[lang].search(head)
     if not m:
         return ""
-    color = m[0].replace("grey", "gray")
+    color = m[0].rsplit("-", 1)[-1].replace("grey", "gray")
     if lang == "sv" and color not in {"lila", "rosa"}:
         color = color.removesuffix("a")
     return color
@@ -321,7 +324,7 @@ def _brand_pattern(view, groups):
         for span in spans
         if span.kind == "DETAIL"
         and (m := named_item(turn.text, span, lang))
-        and not re.fullmatch(_COLORS[lang], clean(m["mark"]))
+        and not _COLOR_WORD[lang].fullmatch(clean(m["mark"]))
     }
     return (
         re.compile(
@@ -412,7 +415,11 @@ def object_links(view, groups):
             if kind not in NOUNS and not (ellipsis or brand):
                 continue
             short = bool(brand or _REF[lang].fullmatch(value))
-            color = "" if brand else _color(value, lang)
+            # The mark and any following model tokens carry no colour
+            # information. Keep explicit colours *before* a proper name.
+            branded = named_item(text, s, lang)
+            head = clean(raw.partition(branded["mark"])[0]) if branded else value
+            color = "" if brand else _color(head, lang)
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)
@@ -487,7 +494,7 @@ def object_links(view, groups):
             ):
                 item = possible[0]
             elif not annotated:
-                if color and (ellipsis or brand or any(o.kind in types for o in objects)):
+                if color and (ellipsis or any(o.kind in types for o in objects)):
                     raise Reject("ambiguous")
                 if not ellipsis and not possible:
                     plain.add(kind)
@@ -505,7 +512,7 @@ def object_links(view, groups):
                     _article(value, lang),
                     quoted=quoted,
                 )
-                if branded := named_item(text, s, lang):
+                if branded:
                     item.mark = clean(branded["mark"])
                 objects.append(item)
             if owner and not item.owner:

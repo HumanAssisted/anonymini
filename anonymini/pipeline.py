@@ -73,7 +73,8 @@ STORY_REPLACED = re.compile(
 # Abstain instead of guessing how far to extend the detected description.
 PARTIAL_DESCRIPTION = re.compile(
     rf"\[{DETAIL_LABEL}\](?:\s+|,\s*)"
-    r"(?:(?:made\s+)?of|(?:gjor(?:da?|t)\s+)?av|hech[ao]s?\s+del?|(?P<origin>del?))"
+    r"(?:of|made\s+(?:of|from|with)|av|gjor(?:da?|t)\s+(?:av|med|i)|"
+    r"hech[ao]s?\s+(?:del?|con|a|en)|(?P<origin>del?))"
     r"\s+(?P<initial>[^\W\d_])",
     re.I,
 )
@@ -83,7 +84,8 @@ ATTACHED_DETAIL = re.compile(
     rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
     r"(?:(?:with|med|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
     r"(?:bearing|inlaid|engraved|embroidered|embroidered with|painted|decorated|"
-    r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]|bordad[ao]|grabad[ao]) +)[^\W\d_])",
+    r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?|"
+    r"que +(?:tienen?|llevan?)) +)[^\W\d_])",
     re.I,
 )
 
@@ -91,7 +93,8 @@ ATTACHED_DETAIL = re.compile(
 # A split inside a modifier can leave a decoration, mark or exact location
 # immediately after the replacement. A longer rule match takes precedence.
 _DANGLING = re.compile(
-    r"(?<!-)\b(?:with|bearing|on|in|along|under|from|of|med|på|vid|av|från|i|con|de|del|en|bajo)$",
+    r"(?<!-)\b(?:with|bearing|on|in|along|under|from|of|made|med|på|vid|av|från|i|"
+    r"gjor(?:da?|t)|con|de|del|en|bajo|hech[ao]s?)$",
     re.I,
 )
 

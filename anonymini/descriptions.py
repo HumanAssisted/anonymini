@@ -271,8 +271,8 @@ _SURFACE = re.compile(
 )
 _FEATURE = re.compile(
     r"\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
-    r"handtaget|locket|spännet|broder\w*|måla\w*|graver\w*|"
-    r"asa|cierre|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
+    r"handtaget|locket|spänne(?:t)?|fastsydd\w*|broder\w*|måla\w*|graver\w*|"
+    r"asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
 _END = re.compile(
@@ -281,6 +281,7 @@ _END = re.compile(
     r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"
     r"beside|near|during|at|next to|bredvid|under|i receptionen|al lado|junto a|en recepción|en la mudanza|"
     r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
+    r"split open|burst open|tore|cracked open|gick sönder|sprack|se rompió|se perdió|se abrió|"
     r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"
     r"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
     r"was|were|is|are|has|had|went|came|broke|needs?|belongs?|costs?|for|"

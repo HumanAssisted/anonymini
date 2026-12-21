@@ -168,11 +168,12 @@ def returned_counts(doc, intervals, texts, kinds):
 
 
 def signed_label(prefix, label):
-    """Retain a sign attached to an amount, excluding a hyphen between two labels."""
+    """Exclude range and compound-word punctuation from financial signs."""
     if (
         label.startswith(("[MONEY_", "[PERCENT_"))
         and prefix.endswith(("+", "-"))
         and not prefix.endswith("]-")
+        and not (len(prefix) > 1 and (prefix[-2].isalnum() or prefix[-2] == "_"))
     ):
         return prefix[-1] + label
     return label

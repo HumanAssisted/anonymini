@@ -165,7 +165,7 @@ def export():
     regex["MINOR_SHORT"] = rf"(?i),\s*{rules.LOW_NUM}\s+(?:år|años|years old)\s*[,.;!]"
     regex["ORNAMENT"] = rf"\b(?:{descriptions._MATERIAL}) +(?:{descriptions._ANIMAL})$"
     regex["CURRENCY"] = _pattern(re.compile(amounts.CURRENCY, re.I))
-    localized["COLOR"] = {lang: regex.pattern for lang, regex in references._COLOR_WORD.items()}
+    localized["COLOR"] = {lang: _pattern(regex) for lang, regex in references._COLOR_WORD.items()}
     localized["BRAND_TAIL"] = {
         lang: rf" +(?:(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)"
         for lang, colors in references._COLORS.items()

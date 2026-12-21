@@ -62,6 +62,10 @@ class ContrastTests(unittest.TestCase):
 
         self.assertEqual(signed_labels("-[MONEY_THOUSANDS]"), ["-[MONEY_THOUSANDS]"])
         self.assertEqual(signed_labels("-[PERSON_1]"), ["[PERSON_1]"])
+        for prefix in ("a sub-", "a pre-", "a cost+", "été-", "code_+"):
+            for label in ("[MONEY_HUNDREDS]", "[PERCENT_TENS_1]"):
+                with self.subTest(prefix=prefix, label=label):
+                    self.assertEqual(signed_labels(prefix + label), [label])
 
     def test_ranges_and_signed_percentage_links(self):
         from evaluation.field import effective_edits
@@ -69,6 +73,9 @@ class ContrastTests(unittest.TestCase):
 
         first, second = "[PERCENT_TENS_1]", "[PERCENT_TENS_2]"
         self.assertEqual(signed_labels(f"{first}-{second}"), [first, second])
+        self.assertEqual(signed_labels(f"{first}−{second}"), [first, second])
+        self.assertEqual(signed_labels(f"{first} -{second}"), [first, "-" + second])
+        self.assertEqual(signed_labels(f"{first}+{second}"), [first, "+" + second])
         for sign in ("+", "-"):
             with self.subTest(sign=sign):
                 label = sign + first

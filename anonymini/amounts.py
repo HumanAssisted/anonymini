@@ -104,10 +104,11 @@ MONEY_WORDS = (
 )
 WRITTEN = rf"(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS}"
 # Keep unit and scale in the same span. The sign may precede or follow a currency.
-# After a suffix symbol (10%-20%), the hyphen is a range separator.
-# A leading sign, a sign inside a currency prefix, and U+2212 stay explicit.
+# After a suffix symbol preserve the original separator (10%-20% or
+# 10%−20%) verbatim. Never turn subtraction into a hyphenated range.
+# A leading sign or a sign inside a currency prefix stays explicit.
 NUMERIC_MONEY = (
-    r"(?<!\w)(?:(?<![%$€£¥₹])-|[+−])?"
+    r"(?<!\w)(?:(?<![%$€£¥₹])[−-]|\+)?"
     rf"(?:{CURRENCY} *[+−-]?{NUMBER_WITH_SCALE}(?: +{CURRENCY}(?! *\d))?(?!\w|[.,]\d)|"
     rf"{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))"
 )
