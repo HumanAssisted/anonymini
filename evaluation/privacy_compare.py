@@ -1,0 +1,321 @@
+"""Compare complete CPU development runs. Export aggregate counts and digests only.
+
+Use --parent once per unadapted run (including rules), then --fit RUN REPORT
+for each continuation. Each REPORT is produced alongside the adapter. Inputs
+are local experiment records. Checks catch stale or mixed experiments but
+cannot authenticate the operator or prove a self-reported run took place.
+"""
+
+import argparse
+import hashlib
+import re
+from collections import Counter
+from pathlib import Path
+
+from anonymini.schema import LANGUAGES, strict_json
+from research import privacy, reasons
+from research.corpus import SEED, digest
+from research.infer import CONTINUATIONS, MODELS
+
+from . import challengers, frontier, ownership
+from .decoding import CONTEXT_CONFIG
+from .diagnostics import vacant, write_new
+from .validation import check_validation
+
+GROUPS = ("all", *LANGUAGES)
+CONTRAST = (
+    "pairs both_exact both_returned both_focus_right exact rows returned refused "
+    "probed exposed incomplete non_mention_overwritten "
+    "controls controls_returned untouched_controls overedited change change_right "
+    "keep keep_right changed_keep marks returned_marks covered_marks links links_right"
+)
+RAW = " raw_scored raw_refused raw_exact both_raw_exact raw_tp raw_fn raw_fp"
+DIALOGUE = (
+    "cases exact returned refused exposed incomplete non_mention_overwritten "
+    "ambiguous ambiguous_kept link_cases link_cases_right"
+)
+OWNERSHIP = (
+    DIALOGUE + " pairs both_exact resolvable_pairs both_follow_right follow_cases follow_link_right"
+)
+RETIRED = (
+    "cases joint eligible eligible_joint required refused_correctly sensitive_returned "
+    "exposed missed violation unsafe_return invalid links linked clean unchanged"
+)
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("unmatched or inconsistent development evidence")
+
+
+def pin(value):
+    require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value))
+    return value
+
+
+def select(row, fields):
+    counts = {k: row.get(k, 0) for k in fields.split()}
+    require(all(type(n) is int and 0 <= n <= 240 * 4096 for n in counts.values()))
+    return counts
+
+
+def same_totals(total, parts):
+    summed = Counter()
+    for part in parts:
+        summed.update(part)
+    require(Counter(total) == summed)
+
+
+def contrasts(raw, rules, n):
+    p = select(raw, CONTRAST + ("" if rules else RAW))
+    require(
+        p["pairs"] == n
+        and p["rows"] == 2 * n == p["returned"] + p["refused"] == p["keep"] + p["change"]
+        and p["both_focus_right"] <= p["both_exact"] <= p["both_returned"] <= n
+        and max(0, p["exact"] - n) <= p["both_exact"] <= p["exact"] // 2
+        and max(0, p["returned"] - n) <= p["both_returned"] <= p["returned"] // 2
+        and p["keep_right"] + p["change_right"] <= p["exact"] <= p["returned"]
+        and p["keep_right"] + p["changed_keep"] <= p["keep"]
+        and p["change_right"] <= p["change"]
+        and p["controls_returned"]
+        == p["untouched_controls"] + p["overedited"]
+        <= p["controls"]
+        <= 2 * n
+        and p["exposed"] <= p["probed"] <= p["returned"]
+        and max(p["incomplete"], p["non_mention_overwritten"]) <= p["returned"]
+        and p["covered_marks"] <= p["returned_marks"] <= p["marks"]
+        and p["links_right"] <= p["links"] <= p["marks"]
+    )
+    if not rules:
+        require(
+            p["raw_scored"] + p["raw_refused"] == 2 * n
+            and p["raw_tp"] + p["raw_fn"] == p["marks"]
+            and max(0, p["raw_exact"] - n) <= p["both_raw_exact"] <= p["raw_exact"] // 2
+            and p["raw_exact"] <= p["raw_scored"]
+        )
+    return p
+
+
+def results(r, rules):
+    scores = {}
+    old = r["retired"]
+    require(old["scope"] == "development-after-disclosure" and old["suite"] == frontier.DATA_SHA)
+    for lang in GROUPS:
+        n = 3 if lang == "all" else 1
+        p = contrasts(r["pairs"][lang], rules, 40 * n)
+        require(
+            (p["marks"], p["links"], p["keep"], p["controls"]) == (104 * n, 4 * n, 32 * n, 14 * n)
+        )
+        d = select(r["dialogue_validation"][lang]["rules" if rules else "greedy"], DIALOGUE)
+        o = select(r["ownership"][lang]["rules" if rules else "learned"], OWNERSHIP)
+        for item, cases, links, unclear in ((d, 8, 5, 2), (o, 24, 20, 4)):
+            require(
+                item["exact"] <= item["returned"]
+                and item["returned"] + item["refused"] == item["cases"] == cases * n
+                and item["link_cases_right"] <= item["link_cases"] == links * n
+                and item["ambiguous_kept"] <= item["ambiguous"] == unclear * n
+                and max(item["exposed"], item["incomplete"], item["non_mention_overwritten"])
+                <= item["returned"]
+            )
+        require(
+            o["pairs"] == 12 * n
+            and o["both_exact"] <= o["exact"] // 2
+            and o["both_follow_right"] <= o["resolvable_pairs"] == 10 * n
+            and 2 * o["both_follow_right"] <= o["follow_link_right"] <= o["follow_cases"] == 20 * n
+        )
+        t = select(old["counts"][lang], RETIRED)
+        require(
+            t["cases"] == 80 * n
+            and t["eligible"] == 74 * n
+            and t["required"] == 6 * n
+            and t["joint"] == t["eligible_joint"] + t["refused_correctly"]
+            and t["eligible_joint"] + t["missed"] <= t["eligible"]
+            and t["refused_correctly"] <= t["required"]
+            and t["exposed"] <= t["sensitive_returned"] <= t["eligible"]
+            and t["linked"] <= t["links"] <= t["eligible"]
+            and t["unchanged"] <= t["clean"] <= t["eligible"]
+            and max(t["unsafe_return"], t["exposed"]) + t["invalid"]
+            <= t["violation"]
+            <= t["exposed"] + t["unsafe_return"] + t["invalid"]
+            and t["violation"] + t["joint"] <= t["cases"]
+            and t["unsafe_return"] + t["refused_correctly"] <= t["required"]
+        )
+        scores[lang] = {"contrasts": p, "dialogues": d, "ownership": o, "retired": t}
+    for name, total in scores["all"].items():
+        same_totals(total, (scores[lang][name] for lang in LANGUAGES))
+    topics = {k: contrasts(r["pairs"][k], rules, 12) for k in privacy.TOPICS}
+    same_totals(scores["all"]["contrasts"], topics.values())
+    scores["topics"] = {
+        k: select(
+            row, "both_exact exact exposed incomplete refused changed_keep non_mention_overwritten"
+        )
+        for k, row in topics.items()
+    }
+    return scores
+
+
+def expected_base(size):
+    from anonymini import model
+    from research import gemma4, mbert, qwen, scale
+
+    if size == "1b":
+        return scale.ONE_B, scale.REVISION
+    module = {"mbert": mbert, "270m": model, "e2b": gemma4, "qwen2b": qwen}[size]
+    return module.BASE, module.REVISION
+
+
+def verified_fit(r, parent, fit, designs, check):
+    from research import adaptation
+
+    size = r["size"]
+    choice = r["selection"]
+    arm = choice["arm"]
+    require(arm in reasons.ARMS and size in CONTINUATIONS)
+    require(
+        choice["parent"] == parent["adapter_sha256"]
+        and choice["plan_sha256"] == fit["binding"] == digest(fit["plan"])
+        and r["adapter_sha256"] == fit["adapter_sha256"]
+        and r["validation"] == fit["validation"]
+        and r["dialogue_validation"] == fit["dialogue_validation"]
+    )
+    # Rebuild the training order with the versioned data, once per arm.
+    selection = parent["selection"]
+    if arm not in designs:
+        designs[arm] = adaptation.inputs(arm, selection, check)[3]
+    args = argparse.Namespace(size=size, arm=arm, expected_sha256=choice["parent"])
+    plan = adaptation.recipe(args, selection, designs[arm])
+    # Fit and comparison may happen on different machines. The fit and
+    # reloaded score must agree. Do not export environment data.
+    for k in ("limits", "python", "hardware", "runtime"):
+        require(fit["plan"][k] == r[k])
+        plan[k] = r[k]
+    require(digest(plan) == fit["binding"])
+    require(
+        choice
+        == challengers.continuation_binding(
+            {"experiment": {"adaptation": plan, "binding": fit["binding"]}}, fit["binding"], size
+        )
+    )
+
+
+def selection_id(choice):
+    require(
+        choice["supplement"] is True
+        and choice["epochs"] == 4
+        and choice["seed"] == SEED
+        and type(choice["epoch"]) is int
+        and 1 <= choice["epoch"] <= 4
+    )
+    return {
+        k: pin(choice[k]) for k in ("validation_sha256", "train_sha256", "validation_review_sha256")
+    }
+
+
+def compare(parents, fits, check):
+    from research.resources import THREADS
+
+    runs = {}
+    designs = {}
+    ids = None
+    digest_by_kind = {}
+    reference = {}
+    for r, fit in [(p, None) for p in parents] + list(fits):
+        check()
+        size = r["size"]
+        rules = size == "rules"
+        require(size in (*MODELS, "rules") and r["scope"] == "development" and r["suite"] == "all")
+        require(
+            r["edition"] == privacy.lineage()
+            and r["decoder"] == (None if rules else CONTEXT_CONFIG)
+        )
+        require(
+            r["limits"]["device"] == "cpu" and r["limits"]["threads"] == dict.fromkeys(THREADS, "1")
+        )
+        if rules not in digest_by_kind:
+            digest_by_kind[rules] = challengers.code(rules)
+        require(r["implementation"] == digest_by_kind[rules])
+        record = {
+            "evidence_sha256": digest(r),
+            "implementation": r["implementation"],
+            **results(r, rules),
+        }
+        key = size
+        if rules:
+            require(fit is None and r["adapter_sha256"] is None)
+        else:
+            name, base = expected_base(size)
+            require(r["base"] == name and r["base_revision"] == base)
+            choice = r["selection"]
+            source = selection_id(choice)
+            if ids is None:
+                challengers.validation(choice, check)
+                ids = source
+            require(source == ids)
+            check_validation(r["validation"])
+            record.update(
+                validation=r["validation"],
+                adapter_sha256=pin(r["adapter_sha256"]),
+                base=name,
+                base_revision=base,
+                parent_epoch=choice["epoch"],
+            )
+            if fit is None:
+                require(set(choice) == set(source) | {"epoch", "epochs", "seed", "supplement"})
+                reference[size] = r
+            else:
+                require(size in reference)
+                verified_fit(r, reference[size], fit, designs, check)
+                key += "/" + choice["arm"]
+                record.update(plan_sha256=pin(choice["plan_sha256"]), parent=pin(choice["parent"]))
+        require(key not in runs)
+        runs[key] = record
+    require("rules" in runs and ids is not None)
+    for rules, initial in digest_by_kind.items():
+        require(initial == challengers.code(rules))
+    return {
+        "scope": "development-only",
+        "seed": SEED,
+        "comparison_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "contrasts": privacy.lineage(),
+        "ownership_sha256": ownership.PIN,
+        "retired_sha256": frontier.DATA_SHA,
+        "inputs": ids,
+        "schedules": designs,
+        "runs": runs,
+    }
+
+
+def main():
+    from research.pack import offline
+    from research.resources import check_pressure, single_job
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--parent", action="append", type=Path, required=True)
+    parser.add_argument(
+        "--fit", action="append", nargs=2, metavar=("RUN", "REPORT"), type=Path, default=[]
+    )
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    vacant(args.output)
+    if len(args.parent) > 1 + len(MODELS) or len(args.fit) > len(CONTINUATIONS) * len(reasons.ARMS):
+        parser.error("too many comparisons")
+    with single_job():
+        offline()
+        check_pressure()
+
+        def read(path):
+            with path.open("rb") as handle:
+                raw = handle.read(2**21 + 1)
+            require(len(raw) <= 2**21)
+            return strict_json(raw)
+
+        report = compare(
+            [read(p) for p in args.parent],
+            [(read(p), read(q)) for p, q in args.fit],
+            check_pressure,
+        )
+        write_new(args.output, report)
+
+
+if __name__ == "__main__":
+    main()
