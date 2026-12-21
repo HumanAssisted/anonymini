@@ -46,16 +46,22 @@ def write_new(path, data):
 
 
 @contextmanager
-def development_model(args):
-    """For the diagnostic CLIs only. Bind the selection and limits to each record."""
+def development_model(args, *, training=False):
+    """Load a pinned experiment for diagnostics or a guarded development continuation."""
     from research.pack import clean_progress, clean_recipe, offline
 
     def check():
+        if training:
+            from research.scale import budget as fit_budget
+
+            return fit_budget(args.output.parent, args.size)["peak_mib"]
         return budget(args.output.parent, args.size)
 
     with single_job():
-        check()
+        # Import heavy extras only after the host and offline preflight.
+        check_pressure()
         offline()
+        check()
         from anonymini.model import checksum
         from evaluation.report import pin_replay
         from research.expanded import load_experiment
@@ -95,7 +101,10 @@ def development_model(args):
             ):
                 raise ValueError("bad training digest")
             yield model, selection, check
-            check()
+            # For training the last check runs under checkpoint protection,
+            # before publishing the completed result.
+            if not training:
+                check()
         finally:
             if args.size == "e2b":
                 model.close()

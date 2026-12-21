@@ -6,6 +6,7 @@ import unittest
 from argparse import Namespace
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 from anonymini.schema import LANGUAGES
 from research.blend import ARMS, schedule, stratum, validate_splits
@@ -58,6 +59,96 @@ class Matching(unittest.TestCase):
                 batch_size=3,
             )
 
+    def test_control_cannot_fall_back_to_person_or_shorter_entity(self):
+        import random
+
+        from research.blend import control_pairs
+
+        base = example("en", 1)
+        extra = example("en", 7)
+        for wrong in (
+            dict(base, spans=[{"kind": "PERSON", "start": 0, "end": 4}]),
+            dict(base, labels=[0]),
+        ):
+            with self.assertRaisesRegex(ValueError, "no exact"):
+                control_pairs([wrong], [extra], random.Random(1))
+
+    def test_contiguous_dev_probe_and_sequence_checks(self):
+        from anonymini.schema import Span
+        from research.blend import validate_development
+
+        extra = [{"text": "A violet horn beside a wooden box."}]
+        for validation, dialogs, objects in (
+            ([{"text": "violet horn beside a"}], [], []),
+            ([], ["horn beside a wooden box"], []),
+            ([], [], [({"turns": ["a violet horn beside"], "initial_probes": []}, [[]])]),
+            (
+                [],
+                [],
+                [({"turns": ["x violet horn"], "initial_probes": []}, [[Span(2, 13, "DETAIL")]])],
+            ),
+            ([], [], [({"turns": ["x"], "initial_probes": ["VIOLET horn"]}, [[]])]),
+        ):
+            with self.assertRaisesRegex(ValueError, "reused"):
+                validate_development(extra, validation, dialogs, objects)
+
+    def test_publish_does_not_replace_existing_empty_directory(self):
+        from research.adaptation import publish
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            ready, target = root / "ready", root / "output"
+            ready.mkdir()
+            target.mkdir()
+            with self.assertRaises(FileExistsError):
+                publish(ready, target)
+            self.assertEqual(list(target.iterdir()), [])
+            for key in ["adapter.safetensors", "adapter.json", "report.json"]:
+                (ready / key).write_text("ok")
+            publish(ready, root / "ok")
+            self.assertEqual((root / "ok" / "adapter.json").read_text(), "ok")
+            with patch("research.adaptation.os.link", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    publish(ready, root / "bad")
+            self.assertFalse((root / "bad").exists())
+
+    def test_no_write_inside_parent_and_no_repeated_flag(self):
+        from anonymini.schema import Reject
+        from research.adaptation import destinations, main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent = root / "parent"
+            parent.mkdir()
+            ns = Namespace(
+                adapter=parent,
+                output=root / "new",
+                arm="matched",
+                size="270m",
+                expected_sha256="0" * 64,
+                score_only=False,
+                resume_from=None,
+                resume_sha256=None,
+                on_pressure=None,
+            )
+            destinations(ns)
+            for key in ("output", "on_pressure"):
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    destinations(Namespace(**{**vars(ns), key: parent / "result"}))
+            for key, value in (
+                ("--output", "x"),
+                ("--on-pressure", "x"),
+                ("--arm", "matched"),
+                ("--resume-from", "x"),
+                ("--resume-sha256", "x"),
+            ):
+                with (
+                    self.subTest(key=key),
+                    patch("sys.argv", ["run", key, value, key, value]),
+                    self.assertRaisesRegex(Reject, "arguments"),
+                ):
+                    main()
+
     def test_no_validation_families_or_fragments(self):
         a = example("en", 5)
         b = example("es", 7)
@@ -103,6 +194,53 @@ class Adaptation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 weighted_loss(logits, labels, weights, 0.45)
 
+    def test_global_row_mass_is_not_cancelled_in_short_batches(self):
+        import torch
+
+        from research.adaptation import weighted_loss
+
+        logits = torch.tensor([[[2.0, 0.0], [1.0, 1.0]], [[0.2, 1.0], [1.0, 7.0]]])
+        a = weighted_loss(logits[:1], [[1, 0]], [0.5], 0.45, by_row=True)
+        b = weighted_loss(logits[1:, :1], [[0]], [1.5], 0.45, by_row=True)
+        both = weighted_loss(logits, [[1, 0], [0]], [0.5, 1.5], 0.45, by_row=True)
+        torch.testing.assert_close((a + b) / 2, both)
+        torch.testing.assert_close(
+            2 * a, weighted_loss(logits[:1], [[1, 0]], [1.0], 0.45, by_row=True)
+        )
+
+    def test_real_ledgers_and_matched_control_mass(self):
+        from anonymini.model import encode_labels
+        from research.adaptation import inputs
+        from research.blend import schedule
+        from research.corpus import annotations
+        from research.edge import reviewed_rows
+        from research.review import TRAIN_REVIEW
+        from research.train import prepare
+
+        train, train_id = prepare("train", TRAIN_REVIEW, True, supplement=True)
+        val, val_id = prepare("validation")
+        plan = {"supplement": True, "train_sha256": train_id, "validation_sha256": val_id}
+        with patch("research.train.prepare", side_effect=[(train, train_id), (val, val_id)]):
+            batches, weights, valid, design = inputs("matched", plan, lambda: None)
+        self.assertEqual(
+            (len(train), len(valid), len(batches), len(weights)), (12906, 207, 216, 1728)
+        )
+        extra = reviewed_rows()
+        for row in extra:
+            row["labels"] = encode_labels(row["text"], annotations(row))
+        keys = {}
+        for arm in ARMS:
+            _, _, meta = schedule(train, extra, arm)
+            self.assertEqual(meta["match_sha256"], design["match_sha256"])
+            self.assertEqual(meta["detail_control_matches"], 96)
+            self.assertEqual(meta["swap_entity_words"], design["swap_entity_words"])
+            self.assertEqual((meta["replay_weight_sum"], meta["swap_weight_sum"]), (1536, 192))
+            group = arm.endswith("balanced")
+            self.assertEqual(
+                keys.setdefault(group, meta["replay_weights_sha256"]), meta["replay_weights_sha256"]
+            )
+        self.assertNotEqual(keys[True], keys[False])
+
     def test_mid_batch_boundary_and_validation_stop_resume_exactly(self):
         import torch
         from torch import nn
@@ -134,11 +272,18 @@ class Adaptation(unittest.TestCase):
         batches = [[example("en", i)] for i in range(10)]
         weights = {b[0]["id"]: 1.0 for b in batches}
 
-        def run(check, plan=plan):
+        def run(check, plan=plan, finalize=None):
             torch.manual_seed(42)
             model = Tagger()
             result = continuation(
-                model, batches, weights, plan, check, args, lambda: {"eval": not model.training}
+                model,
+                batches,
+                weights,
+                plan,
+                check,
+                args,
+                lambda: {"eval": not model.training},
+                finalize,
             )
             self.assertTrue(result["eval"])
             return result, model.state_dict()
@@ -174,3 +319,21 @@ class Adaptation(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 for key in state:
                     self.assertTrue(torch.equal(state[key], resumed[key]))
+
+        # A pressure change while staging a completed run is recoverable too.
+        with tempfile.TemporaryDirectory() as folder:
+            args.on_pressure = Path(folder) / "recovery.safetensors"
+            args.resume_from = args.resume_sha256 = None
+
+            def interrupted(_):
+                raise MemoryPressure("staging")
+
+            with self.assertRaises(MemoryPressure):
+                run(ok, finalize=interrupted)
+            args.resume_from = args.on_pressure
+            args.resume_sha256 = checksum(args.resume_from)
+            args.on_pressure = None
+            actual, resumed = run(ok)
+            self.assertEqual(actual, expected)
+            for key in state:
+                self.assertTrue(torch.equal(state[key], resumed[key]))

@@ -2,24 +2,28 @@
 
 import argparse
 import json
+import os
 import random
 import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from anonymini.__main__ import _Once
 from evaluation.diagnostics import development_model, vacant, write_new
 
 from . import blend, edge
 from .corpus import SEED, annotations, digest
 from .infer import model_arguments, validate_arguments
-from .resources import MemoryPressure
-from .review import TRAIN_REVIEW, VALIDATION_REVIEW
+from .resources import MemoryPressure, runtime_limits
+from .review import _RECHECKS, TRAIN_REVIEW, VALIDATION_REVIEW
 
 
 def inputs(arm, selection, check):
     from anonymini.model import decode_labels, encode_labels
+    from evaluation.objects import cases as objects
 
+    from .dialogues import reviewed as dialogues
     from .train import BATCH, prepare
 
     if not selection["supplement"]:
@@ -34,6 +38,8 @@ def inputs(arm, selection, check):
     if len(extra) != 192 or len(base) != 12906 or len(val) != 207:
         raise ValueError("incomplete development inputs")
     blend.validate_splits(base, extra, val)
+    turns = (t["text"] for rows in dialogues().values() for row in rows for t in row["turns"])
+    blend.validate_development(extra, val, turns, objects())
     for row in extra:
         spans = annotations(row)
         labels = encode_labels(row["text"], spans)
@@ -55,6 +61,7 @@ def recipe(args, selection, design):
     files = [
         TRAIN_REVIEW,
         VALIDATION_REVIEW,
+        _RECHECKS,
         edge.LEDGER,
         edge.DATA,
         *(
@@ -76,7 +83,8 @@ def recipe(args, selection, design):
         ),
     ]
     return {
-        "scope": "development-continuation-v1",
+        "scope": "development-continuation-v2",
+        "limits": runtime_limits(),
         "size": args.size,
         "parent_sha256": args.expected_sha256,
         "selection": selection,
@@ -94,7 +102,7 @@ def recipe(args, selection, design):
     }
 
 
-def weighted_loss(logits, labels, weights, ordinary):
+def weighted_loss(logits, labels, weights, ordinary, *, by_row=False):
     """Weight only supervised words. Padding has zero numerator and denominator."""
     import torch
     from torch import nn
@@ -109,12 +117,17 @@ def weighted_loss(logits, labels, weights, ordinary):
     row = logits.new_tensor(weights).unsqueeze(1)
     if not torch.isfinite(row).all() or (row <= 0).any() or not 0 < ordinary <= 1:
         raise ValueError("invalid loss weight")
-    scale = row * torch.where(target == 0, ordinary, 1.0) * (target != -100)
+    scale = torch.where(target == 0, ordinary, 1.0) * (target != -100)
     losses = nn.functional.cross_entropy(logits.transpose(1, 2), target, reduction="none")
-    return (losses * scale).sum() / scale.sum()
+    if by_row:
+        # Balance one normalized supervised row at a time. Keep the divisor
+        # independent of the chosen families and of the current minibatch.
+        mean = (losses * scale).sum(1) / scale.sum(1)
+        return (mean * row[:, 0]).mean()
+    return (losses * scale * row).sum() / (scale * row).sum()
 
 
-def continuation(model, batches, weights, plan, check, args, evaluate):
+def continuation(model, batches, weights, plan, check, args, evaluate, finalize=None):
     """Checkpoint only trainable tensors and optimizer state on an actual pressure stop."""
     import torch
 
@@ -164,6 +177,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate):
                 [r["labels"] for r in batch],
                 [weights[r["id"]] for r in batch],
                 plan["ordinary_weight"],
+                by_row=True,
             )
             if not torch.isfinite(loss):
                 raise ValueError("nonfinite loss")
@@ -182,7 +196,10 @@ def continuation(model, batches, weights, plan, check, args, evaluate):
         model.eval()
         metrics = evaluate()
         check()
-        return {"mean_batch_loss": round(progress.loss_sum / len(batches), 7), **metrics}
+        result = {"mean_batch_loss": round(progress.loss_sum / len(batches), 7), **metrics}
+        if finalize is not None:
+            finalize(result)
+        return result
     except MemoryPressure:
         if args.on_pressure and progress.next_batch:
             pin = recovery.write(args.on_pressure, binding, progress, params, opt, schedule)
@@ -190,73 +207,162 @@ def continuation(model, batches, weights, plan, check, args, evaluate):
         raise
 
 
-def run(args):
+def score(model, val, check):
+    """Each paragraph gets the same context and padding as a standalone request."""
+    import torch
+
+    from evaluation import attribution
+
+    from .train import validate
+
+    class Serial:
+        def eval(self):
+            model.eval()
+
+        def __call__(self, texts):
+            rows = []
+            for text in texts:
+                check()
+                predictions = model([text])
+                if (
+                    predictions.ndim != 3
+                    or predictions.shape[0] != 1
+                    or not torch.isfinite(predictions).all()
+                ):
+                    raise ValueError("invalid validation scores")
+                rows.append(predictions[0])
+            return torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)
+
+    return {
+        "validation": validate(Serial(), sorted(val, key=lambda r: r["id"]), check=check),
+        "development": attribution.compare(model, check),
+    }
+
+
+def destinations(args):
     validate_arguments(args)
-    vacant(args.output)
-    if args.on_pressure is not None:
-        vacant(args.on_pressure)
-        if args.output.resolve() == args.on_pressure.resolve():
-            raise ValueError("use distinct checkpoint and output paths")
     if bool(args.resume_from) != bool(args.resume_sha256):
         raise ValueError("resume requires both a snapshot and its digest")
-    with development_model(args) as (model, selection, check):
-        from anonymini.model import checksum
-        from evaluation import attribution
+    if args.score_only and (
+        args.on_pressure is not None or args.resume_from is not None or args.arm
+    ):
+        raise ValueError("evaluation takes only a pinned adapter and fresh report path")
+    if not args.score_only and args.arm not in blend.ARMS:
+        raise ValueError("select an adaptation arm")
+    targets = [args.output]
+    if args.on_pressure:
+        targets.append(args.on_pressure)
+    resolved = [p.resolve() for p in targets]
+    if len(set(resolved)) != len(resolved) or any(
+        p.is_relative_to(args.adapter.resolve()) for p in resolved
+    ):
+        raise ValueError("output and recovery must be distinct and outside the parent adapter")
+    for p in targets:
+        vacant(p)
 
-        from .train import validate
+
+def publish(ready, destination):
+    """Exclusively create the result directory. The manifest commits the result."""
+    destination.mkdir(mode=0o700)
+    # Until the manifest is present the adapter is unreadable. Files are
+    # linked only from this run's private staging directory on this volume.
+    linked = []
+    try:
+        for name in ("adapter.safetensors", "report.json", "adapter.json"):
+            os.link(ready / name, destination / name)
+            linked.append(name)
+    except OSError:
+        for name in linked:
+            if (destination / name).samefile(ready / name):
+                (destination / name).unlink()
+        if not any(destination.iterdir()):
+            destination.rmdir()
+        raise
+
+
+def score_only(args):
+    """Recheck a development adapter without trusting any self-reported training results."""
+    from evaluation import attribution
+
+    from .infer import model_session
+    from .resources import check_pressure
+
+    check_pressure()
+    with model_session(args) as (model, check):
+        from .train import prepare
+
+        val, validation_id = prepare("validation")
+        before = attribution.implementation()
+        result = score(model, val, check)
+        check()
+        if before != attribution.implementation():
+            raise ValueError("diagnostic code changed")
+    write_new(
+        args.output,
+        {
+            "scope": "independent-adapter-evaluation",
+            "size": args.size,
+            "adapter_sha256": args.expected_sha256,
+            "validation_sha256": validation_id,
+            "implementation": before,
+            **result,
+        },
+    )
+
+
+def run(args):
+    destinations(args)
+    if args.score_only:
+        return score_only(args)
+    with development_model(args, training=True) as (model, selection, check):
+        from anonymini.model import checksum
 
         batches, weights, val, design = inputs(args.arm, selection, check)
         plan = recipe(args, selection, design)
         plan_id = digest(plan)
         print(json.dumps({"plan_sha256": plan_id, "schedule": design}), flush=True)
-
-        def evaluate():
-            return {
-                "validation": validate(model, val, check=check),
-                "development": attribution.compare(model, check),
-            }
-
         started = time.monotonic()
-        metrics = continuation(model, batches, weights, plan, check, args, evaluate)
-        elapsed = time.monotonic() - started
-        if digest(recipe(args, selection, design)) != plan_id:
-            raise ValueError("continuation inputs changed")
-        with TemporaryDirectory(dir=args.output.parent) as temp:
-            ready = Path(temp) / "result"
-            model.save(ready, {"adaptation": plan, "binding": plan_id})
-            sha = checksum(ready / "adapter.safetensors")
-            report = {
-                "plan": plan,
-                "binding": plan_id,
-                "adapter_sha256": sha,
-                **metrics,
-                "peak_mib": check(),
-                "last_segment_seconds": round(elapsed, 2),
-                "resumed": args.resume_from is not None,
-            }
-            write_new(ready / "report.json", report)
-            vacant(args.output)
-            ready.rename(args.output)
-            print(
-                json.dumps(
-                    {
-                        "adapter_sha256": sha,
-                        "peak_mib": report["peak_mib"],
-                        "validation": metrics["validation"],
-                    }
-                ),
-                flush=True,
-            )
+
+        def finalize(metrics):
+            if digest(recipe(args, selection, design)) != plan_id:
+                raise ValueError("continuation inputs changed")
+            with TemporaryDirectory(dir=args.output.parent) as temp:
+                ready = Path(temp) / "result"
+                model.save(ready, {"adaptation": plan, "binding": plan_id})
+                sha = checksum(ready / "adapter.safetensors")
+                report = {
+                    "plan": plan,
+                    "binding": plan_id,
+                    "adapter_sha256": sha,
+                    **metrics,
+                    "peak_mib": check(),
+                    "last_segment_seconds": round(time.monotonic() - started, 2),
+                    "resumed": args.resume_from is not None,
+                }
+                write_new(ready / "report.json", report)
+                check()
+                publish(ready, args.output)
+                print(
+                    json.dumps(
+                        {key: report[key] for key in ("adapter_sha256", "peak_mib", "validation")}
+                    ),
+                    flush=True,
+                )
+
+        continuation(
+            model, batches, weights, plan, check, args, lambda: score(model, val, check), finalize
+        )
 
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     model_arguments(parser)
-    parser.add_argument("--arm", choices=blend.ARMS, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--on-pressure", type=Path)
-    parser.add_argument("--resume-from", type=Path)
-    parser.add_argument("--resume-sha256")
+    parser.add_argument("--score-only", action="store_true")
+    parser.add_argument("--arm", action=_Once, choices=blend.ARMS)
+    parser.add_argument("--output", action=_Once, type=Path, required=True)
+    parser.add_argument("--on-pressure", action=_Once, type=Path)
+    parser.add_argument("--resume-from", action=_Once, type=Path)
+    parser.add_argument("--resume-sha256", action=_Once)
     run(parser.parse_args())
 
 

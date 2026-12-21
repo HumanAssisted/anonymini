@@ -1,6 +1,7 @@
 """Matched training schedules for development only. No evaluated outcomes are read."""
 
 import random
+import re
 from collections import Counter, defaultdict
 from math import sqrt
 
@@ -14,7 +15,12 @@ ARMS = ("matched", "balanced", "diverse", "diverse_balanced")
 
 def stratum(row):
     # Word-level loss positions, including punctuation, before padding.
-    return row["language"], len(row["labels"]), bool(row["spans"])
+    return (
+        row["language"],
+        len(row["labels"]),
+        tuple(span["kind"] for span in row["spans"]),
+        sum(label != 0 for label in row["labels"]),
+    )
 
 
 def control_pairs(base, extra, randomizer):
@@ -28,13 +34,8 @@ def control_pairs(base, extra, randomizer):
     for item in extra:
         matches = available[stratum(item)]
         if not matches:
-            raise ValueError("no language, word count and polarity match")
-        # If possible, replace another object description, not a person.
-        roles = [s["kind"] for s in item["spans"]]
-        index = next(
-            (i for i, r in enumerate(matches) if [s["kind"] for s in r["spans"]] == roles), -1
-        )
-        controls.append(matches.pop(index))
+            raise ValueError("no exact language, length, span kind and entity word match")
+        controls.append(matches.pop())
     reserved = {r["id"] for r in controls}
     remaining = [r for r in pool if r["id"] not in reserved]
     return controls, remaining
@@ -64,6 +65,43 @@ def validate_splits(base, extra, validation):
         known_values.update(values)
 
 
+def validate_development(extra, validation, dialogues, objects):
+    """Reject reused development wording before constructing any adaptation schedule.
+
+    Controls and positive examples share vocabulary by design. Compare short
+    normalized phrases, including marked probe fragments inside longer turns.
+    """
+
+    def words(text):
+        return tuple(re.findall(r"[^\W_]+", clean(text)))
+
+    def grams(texts, n):
+        for text in texts:
+            tokens = words(text)
+            for i in range(len(tokens) + 1 - n):
+                yield tokens[i : i + n]
+
+    passages = [r["text"] for r in extra]
+    combined = "\n".join(" " + " ".join(words(t)) + " " for t in passages)
+
+    def contains(fragment):
+        return " " + " ".join(words(fragment)) + " " in combined
+
+    four = set(grams(passages, 4))
+    if four.intersection(grams((r["text"] for r in validation), 4)):
+        raise ValueError("reused validation wording")
+    if set(grams(passages, 5)).intersection(grams(dialogues, 5)):
+        raise ValueError("reused dialogue wording")
+    for row, anchors in objects:
+        if four.intersection(grams(row["turns"], 4)):
+            raise ValueError("reused object wording")
+        for text, group in zip(row["turns"], anchors, strict=True):
+            if any(contains(s.source(text)) for s in group):
+                raise ValueError("reused object anchor")
+        if any(contains(s) for s in row["initial_probes"]):
+            raise ValueError("reused object probe")
+
+
 def schedule(base, extra, arm, *, per_language=PER_LANGUAGE, seed=SEED, batch_size=8):
     """All arms use the same number and order of annotated words in each batch."""
     if arm not in ARMS or not base or not extra or per_language < 1 or batch_size < 1:
@@ -76,19 +114,29 @@ def schedule(base, extra, arm, *, per_language=PER_LANGUAGE, seed=SEED, batch_si
         if len(candidates) < per_language:
             raise ValueError("insufficient replay")
         replay.extend(candidates[:per_language])
-    selected = replay + (extra if arm.startswith("diverse") else controls)
+    swap = extra if arm.startswith("diverse") else controls
+    selected = replay + swap
     if len(selected) % batch_size or len({r["id"] for r in selected}) != len(selected):
         raise ValueError("incomplete adaptation batches")
     # Jitter and sorting depend only on lengths and positions, never content.
     selected.sort(key=lambda row: len(row["labels"]) + randomizer.random() * 6)
     batches = [selected[i : i + batch_size] for i in range(0, len(selected), batch_size)]
     randomizer.shuffle(batches)
-    population = base + extra if arm.startswith("diverse") else base
-    weights = row_weights(population, selected, balanced=arm.endswith("balanced"))
+    # One factor swaps the 192 examples, the other reweights the common
+    # replay pool. Both swaps have exactly the same weight in every arm.
+    weights = row_weights(base, replay, balanced=arm.endswith("balanced"))
+    weights.update({r["id"]: 1.0 for r in swap})
     metadata = {
         "arm": arm,
         "replay": len(replay),
         "new": len(extra) if arm.startswith("diverse") else 0,
+        "detail_control_matches": sum(stratum(r)[2] == ("DETAIL",) for r in controls),
+        "swap_entity_words": sum(stratum(r)[3] for r in swap),
+        "swap_words": sum(len(r["labels"]) for r in swap),
+        "swap_weight_sum": sum(weights[r["id"]] for r in swap),
+        "replay_weight_sum": round(sum(weights[r["id"]] for r in replay), 9),
+        "replay_weights_sha256": digest([[r["id"], weights[r["id"]]] for r in replay]),
+        "reduction": "word mean inside each row, fixed row count per step",
         "batches": len(batches),
         "batch_size": batch_size,
         "words": sum(len(r["labels"]) for r in selected),
