@@ -389,6 +389,20 @@ class PrivacyTests(unittest.TestCase):
             with self.subTest(case=turns), self.assertRaisesRegex(Reject, "^instruction$"):
                 render(*turns, language=language, detector=NoInference())
 
+    def test_street_numbers_do_not_exempt_other_age_signals(self):
+        for text in (
+            "Vivo en Calle de la Rosa, 14 años.",
+            "Vivo en Calle de la Rosa, 14. Tengo 15 años.",
+            "Mi hija vive en la Calle Mayor, 14 años.",
+            "Rosa, 14.",
+            "Vivo en Calle Mayor, 14, y no firmo.",
+            "Vivo en Calle Mayor, 14. Rosa, 15, también vive aquí.",
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(Reject, "ineligible"):
+                render(text, language="es", detector=NoInference())
+        with self.assertRaisesRegex(Reject, "ineligible"):
+            render("Vivo en Calle Mayor, 14.", "Rosa, 15.", language="es", detector=NoInference())
+
     def test_reported_recognition_can_survive_only_a_complete_edit(self):
         for lang, lead, detail in (
             (

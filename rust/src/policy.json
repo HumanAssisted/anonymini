@@ -2508,6 +2508,7 @@
     "SELF_DESCRIPTION": "(?i)\\b(?:identify as|identifierar mig som|me identifico como) +$",
     "STORY_CUE": "(?i)\\b(?:known (?:for|as)|know me for|(?:identif(?:y|ies|ied)|recogni[sz]e[sd]?) (?:me|us) (?:by|from)|famous (?:for|as)|(?:känd|berömd)a? (?:för|som)|(?:(?:känner|kände|känt) igen|identifiera(?:r|de|t)?) (?:mig|oss) på|känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|(?:me|nos|la|lo|le|las|los|les) (?:(?:re)?conoc(?:en?|i[oó]|ieron)|identific(?:an?|[oó]|aron)) por)\\b",
     "STORY_REPLACED": "(?i) +(?:(?:(?:(?:a word I chose|my (?:passphrase|code word|pickup code))\\. +it was|(?:mitt kodord|min (?:kod|hämtningskod))\\. +det var|(?:mi palabra clave|mi código de recogida)\\. +era) +)?\\[ID_[1-9]\\d*\\]|(?:(?:the|den|det|el|la|my|our|min|mitt|vår|vårt|mi|nuestr[oa]) +)?(?:\\[(?:ACTIVITY|APARTMENT|AQUARIUM|ARTWORK|BACKPACK|BAG|BENCH|BICYCLE|BOAT|BOX|BUILDING|CABIN|CABINET|CAR|CARRYING_CASE|CHAIR|CHEST|CLOCK|COAT|COMPUTER|CRAFT_ACTIVITY|DAMAGE|DELIVERY|DESK|DETAIL|DEVICE|DOCUMENT|GARDENING|GLOBE|GROUP|HOUSE|INSTRUMENT_CASE|KETTLE|KITCHEN_EQUIPMENT|LAMP|LUGGAGE_ITEM|MATERIAL|MOBILITY_AID|MODEL|MUSICAL_INSTRUMENT|MUSIC_ACTIVITY|ORGANIZING|ORIGIN|ORNAMENT|OWNER|PHONE|PIANO|PLANT|PREMISES|PRODUCT_NAME|RENTAL|ROOM|SCULPTURE|SEASON|SELF_DESCRIPTION|SHOP|SUITCASE|TABLE|TEXTILE|TICKET|TOOLBOX|TRAILER|VEHICLE|VIOLIN|WINDOW|WORKSHOP|WORKSHOP_EQUIPMENT)_[1-9]\\d*\\] +(?:(?:(?:that|which) +)?I +(?:built|assembled|made) +for|som +jag +(?:byggde|monterade|gjorde) +(?:för|till)|que +(?:monté|construí|hice) +para) +\\[EVENT_[1-9]\\d*\\]|\\[(?:(?:ACTIVITY|APARTMENT|AQUARIUM|ARTWORK|BACKPACK|BAG|BENCH|BICYCLE|BOAT|BOX|BUILDING|CABIN|CABINET|CAR|CARRYING_CASE|CHAIR|CHEST|CLOCK|COAT|COMPUTER|CRAFT_ACTIVITY|DAMAGE|DELIVERY|DESK|DETAIL|DEVICE|DOCUMENT|GARDENING|GLOBE|GROUP|HOUSE|INSTRUMENT_CASE|KETTLE|KITCHEN_EQUIPMENT|LAMP|LUGGAGE_ITEM|MATERIAL|MOBILITY_AID|MODEL|MUSICAL_INSTRUMENT|MUSIC_ACTIVITY|ORGANIZING|ORIGIN|ORNAMENT|OWNER|PHONE|PIANO|PLANT|PREMISES|PRODUCT_NAME|RENTAL|ROOM|SCULPTURE|SEASON|SELF_DESCRIPTION|SHOP|SUITCASE|TABLE|TEXTILE|TICKET|TOOLBOX|TRAILER|VEHICLE|VIOLIN|WINDOW|WORKSHOP|WORKSHOP_EQUIPMENT)_[1-9]\\d*|(?:EVENT|JOB)_[1-9]\\d*)\\](?: (?:in|i|en) (?:a city|an urban district|en stad|en stadsdel|una ciudad|un barrio urbano|\\[(?:PLACE|CITY|DISTRICT)_[1-9]\\d*\\]))?))\\s*(?=[.!?]|$)",
+    "STREET_COMMA": "(?i)\\b(?P<street>(?:(?:vivo|vivimos|viven?|resido|reside|residen) +en|(?:mi |su )?dirección es) +(?:la +)?(?:calle|plaza|avenida|paseo) +(?:(?:del|de la|de los|de las|de) +)?(?-i:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2})) *,(?= *[0-9]{1,5}[a-z]?\\s*(?:[.!?](?:\\s|$)|$))",
     "SUFFIX": "(?: +de)? *(?P<unit>(?:por ciento|céntimos|per cent|céntimo|dollars|dólares|percent|procent|dollar|kronor|libras|pounds|bucks|cents|dólar|euros|krona|libra|pesos|pound|buck|cent|euro|peso|aud|cad|chf|dkk|eur|gbp|nok|sek|usd|öre|kr|\\$|%|£|¥|€|₹))$",
     "SURFACE": "(?i)\\b(?:(?:on|along) (?:its|the) (?:side|outside|front|back|cover|top)|på (?:sidan|utsidan|framsidan|baksidan|ovansidan)|en (?:un |el |la )?(?:lateral|frente|costado|exterior))\\b",
     "SV_AREA_NOUN": "(?i) +(?:centrum|gator|hamn|kommun|kyrka|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\\b",
@@ -2646,6 +2647,11 @@
       null
     ],
     [
+      12,
+      "(?i)\\b(?:[0-9]{1,5}[a-z]? +(?-i:(?:(?:St\\.|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+['’]?) +){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Boulevard|Drive|Court|Terrace|Place))|(?:calle|plaza|avenida|paseo) +(?:(?:del|de la|de los|de las|de) +)?(?-i:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2})(?: *, *| +)[0-9]{1,5}[a-z]?|(?-i:(?:(?:Sankta?|S:[Tt]|Norra|Södra|Västra|Östra|Gamla) +)?(?:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?:gatan|vägen|gränd(?:en)?|torget|stigen|allén|plan)|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+s +(?:gata|väg(?! +hem\\b)|gränd|allé))) +[0-9]{1,5}(?:[a-z]| +[a-hj-np-z]| +[io](?=[.,;!?]|$))?)\\b",
+      null
+    ],
+    [
       8,
       "(?i)\\bblack +friday\\b",
       null
@@ -2754,18 +2760,8 @@
       null
     ],
     [
-      12,
-      "(?i)(?-i:\\b\\d{1,5} +(?:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+ +){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Drive)\\b|\\b(?:[Cc]alle|[Pp]laza|[Aa]venida) +(?:(?:del|de la|de los|de las|de) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2} +\\d+[A-Za-z]?\\b|\\b[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?:gatan|vägen|gränd|torget) +\\d+[A-Z]?\\b)",
-      null
-    ],
-    [
       11,
       "(?i)(?<!\\w)(?:\\+?\\d{1,3}[ .-]?)?(?:\\(\\d{2,4}\\)[ .-]?|\\d{2,4}[ .-])?\\d{3}[ .-]\\d{4}\\b|(?<!\\w)\\+?\\d{8,15}\\b",
-      null
-    ],
-    [
-      12,
-      "(?i)\\b(?:on|along|near|onto|off) +(?P<value>(?-i:(?:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+ +){1,3}(?:Street|Road|Avenue|Lane|Boulevard|Drive|Quay)))\\b",
       null
     ],
     [
@@ -2811,6 +2807,26 @@
     [
       2,
       "(?i)(?-i:\\b[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2} (?:AB(?!-)|LLC|Ltd|Inc|Co|SL|GmbH|Studio|Corp|University|Hospital|Guild|Works|Union|Cooperative)\\b)",
+      null
+    ],
+    [
+      12,
+      "(?i)\\b(?:on|along|near|onto|off|in|at|from|to|outside) +(?P<value>(?-i:(?:(?:St\\.|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+['’]?) +){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Boulevard|Drive|Court|Terrace|Place)))\\b",
+      null
+    ],
+    [
+      12,
+      "(?i)\\b(?:på|vid|från|till|längs|nära) +(?P<value>(?-i:(?:(?:Sankta?|S:[Tt]|Norra|Södra|Västra|Östra|Gamla) +)?(?:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?:gatan|vägen|gränd(?:en)?|torget|stigen|allén|plan)|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+s +(?:gata|väg(?! +hem\\b)|gränd|allé))))\\b",
+      null
+    ],
+    [
+      12,
+      "(?i)\\b(?:en|por|a|desde|hacia|de) +(?:la +)?(?P<value>(?:calle|plaza|avenida|paseo) +(?:(?:del|de la|de los|de las|de) +)?(?-i:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2}))\\b",
+      null
+    ],
+    [
+      12,
+      "(?i)(?:^|[.!?] +)(?!on\\b|near\\b|in\\b|at\\b|from\\b|to\\b|off\\b|på\\b|vid\\b)(?P<value>(?-i:(?:(?:St\\.|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+['’]?) +){1,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Boulevard|Drive|Court|Terrace|Place))|(?:calle|plaza|avenida|paseo) +(?:(?:del|de la|de los|de las|de) +)?(?-i:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2})|(?-i:(?:(?:Sankta?|S:[Tt]|Norra|Södra|Västra|Östra|Gamla) +)?(?:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?:gatan|vägen|gränd(?:en)?|torget|stigen|allén|plan)|[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+s +(?:gata|väg(?! +hem\\b)|gränd|allé))))(?= +(?:is|was|will be|är|var|está|estaba|estará) +(?:closed|open|blocked|flooded|busy|near|in|öppen|stängd|avstängd|spärrad|cerrada|abierta|cortada|bloqueada|en)\\b)",
       null
     ],
     [

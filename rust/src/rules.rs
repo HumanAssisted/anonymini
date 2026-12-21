@@ -23,7 +23,14 @@ fn screen(p: &Policy, text: &str) -> Checked<()> {
     let separate = rx!(r"[^\w'’]+|_+");
     let spaced = separate.replace(&folded, " ")?;
     let r = &p.regex;
-    let prices = r["GROUPED_PRICE"].replace(&folded, " price ")?;
+    let address;
+    let age_source = if text.contains(',') {
+        address = clean(&r["STREET_COMMA"].replace(text, "$street ")?);
+        &address
+    } else {
+        &folded
+    };
+    let prices = r["GROUPED_PRICE"].replace(age_source, " price ")?;
     let possible_ages = r["CLEAR_TIME"].replace(&prices, " interval ")?;
     let age_text = r["WRITTEN_AGE"].replace(&possible_ages, " adult ")?;
     if r["POLICY"].has(&r["FARM_BUILDING"].replace(&spaced, " building ")?)?
@@ -314,7 +321,9 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 }
                 "AGE" => {
                     if found.iter().any(|s| {
-                        matches!(s.kind, "DURATION" | "MONEY") && s.start <= a && b <= s.end
+                        matches!(s.kind, "DURATION" | "MONEY" | "ADDRESS")
+                            && s.start <= a
+                            && b <= s.end
                     }) {
                         continue;
                     }

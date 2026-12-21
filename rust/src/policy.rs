@@ -292,7 +292,7 @@ impl Policy {
             OWNER PARTIAL PARTIAL_DESCRIPTION PERSON_VERB POLICY PRECEDING_OWNER PREFIX
             PRODUCT_HEAD PRODUCT_MODIFIER PROPER PROTECTED QUOTED RANGE RANGE_LINK RARE
             RELATIVE_LINK RELATIVE_VERB REPUTATION REQUEST_LITERAL RESIDUAL ROLE SELF_DESCRIPTION
-            STORY_CUE STORY_REPLACED SUFFIX SURFACE SV_AREA_NOUN SV_COMPOUND
+            STORY_CUE STORY_REPLACED STREET_COMMA SUFFIX SURFACE SV_AREA_NOUN SV_COMPOUND
             SV_DEFINITE SV_GENITIVE SV_PRE_MODIFIER SWEDISH_BUSINESS SWEDISH_POSSESSION
             SWEDISH_SUBJECT TRAIT_LEAD TRAIT_DESCRIPTOR TRAIT_END TRADE_AT_WORKPLACE TRAILING_SCALE UNIT_TAIL UNSAFE_STORY WRITTEN_AGE";
         const LOCALIZED: &str =
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 77);
+        assert_eq!(p.seeds.len(), 80);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "DATE" && rule.full("Black Friday").unwrap_or(false)
         }));

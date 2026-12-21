@@ -422,6 +422,28 @@ def _sentences(text):
     return re.sub(r"[^\w'’\n]+|_+", " ", boundary)
 
 
+# A street-name suffix or prefix is required. Never admit a number
+# following an arbitrary capitalized name as a building number.
+_EN_STREET = (
+    rf"(?-i:(?:(?:St\.|{CAP}['’]?) +){{1,3}}"
+    r"(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Boulevard|Drive|Court|Terrace|Place))"
+)
+_ES_STREET = rf"(?:calle|plaza|avenida|paseo) +(?:(?:del|de la|de los|de las|de) +)?(?-i:{NAME})"
+_SV_STREET = (
+    rf"(?-i:(?:(?:Sankta?|S:[Tt]|Norra|Södra|Västra|Östra|Gamla) +)?"
+    rf"(?:{CAP}(?:gatan|vägen|gränd(?:en)?|torget|stigen|allén|plan)|{CAP}s +(?:gata|väg(?! +hem\b)|gränd|allé)))"
+)
+# Preserve all words for the eligibility screen. Normalize only the comma
+# before an explicit Spanish house number at the end of a statement.
+# "Rosa, 14" or an age suffix remains a potential underage reference.
+STREET_COMMA = re.compile(
+    rf"\b(?P<street>(?:(?:vivo|vivimos|viven?|resido|reside|residen) +en|"
+    rf"(?:mi |su )?dirección es) +(?:la +)?{_ES_STREET}) *,"
+    r"(?= *[0-9]{1,5}[a-z]?\s*(?:[.!?](?:\s|$)|$))",
+    re.I,
+)
+
+
 def screen(text: str):
     # Rich-text attachments and lossy decoding can hide part of a name.
     # Enclosed letters and regional indicators can spell any Latin word
@@ -430,7 +452,8 @@ def screen(text: str):
         raise Reject("unsafe_unicode")
     folded = clean(text)
     spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
-    unpriced = GROUPED_PRICE.sub(" price ", folded)
+    age_source = clean(STREET_COMMA.sub(r"\g<street> ", text)) if "," in text else folded
+    unpriced = GROUPED_PRICE.sub(" price ", age_source)
     possible_ages = CLEAR_TIME.sub(" interval ", unpriced)
     age_text = WRITTEN_AGE.sub(" adult ", possible_ages)
     if (
@@ -897,6 +920,15 @@ PATTERNS = [
         "ID",
         r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     ),
+    # A separate Swedish "i" is normally the preposition before a place.
+    # Accept spaced I or O only at a clear end of the address.
+    # Street labels outrank overlapping DATE and AGE candidates. In
+    # particular Spanish punctuation can resemble an age apposition.
+    (
+        "ADDRESS",
+        rf"\b(?:[0-9]{{1,5}}[a-z]? +{_EN_STREET}|{_ES_STREET}(?: *, *| +)[0-9]{{1,5}}[a-z]?|"
+        rf"{_SV_STREET} +[0-9]{{1,5}}(?:[a-z]| +[a-hj-np-z]| +[io](?=[.,;!?]|$))?)\b",
+    ),
     ("DATE", r"\bblack +friday\b"),
     ("DATE", _CALENDAR),
     # A complete compound amount must win over a shorter age prefix.
@@ -954,19 +986,8 @@ PATTERNS = [
         r"\b(?:unit|suite|apartment|apt\.?|p\.?o\.? box|lägenhet(?:snummer)?|lgh|piso|apartamento|unidad) *#? *\d+[a-z]?\b",
     ),
     (
-        "ADDRESS",
-        rf"(?-i:\b\d{{1,5}} +(?:{CAP} +){{1,3}}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Quay|Way|Blvd|Drive)\b|\b(?:[Cc]alle|[Pp]laza|[Aa]venida) +(?:(?:del|de la|de los|de las|de) +)?{NAME} +\d+[A-Za-z]?\b|\b{CAP}(?:gatan|vägen|gränd|torget) +\d+[A-Z]?\b)",
-    ),
-    (
         "CONTACT",
         r"(?<!\w)(?:\+?\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])?\d{3}[ .-]\d{4}\b|(?<!\w)\+?\d{8,15}\b",
-    ),
-    # A named street with a location cue need not include a building number.
-    # The cue avoids reclassifying someone who introduces themself by surname.
-    (
-        "ADDRESS",
-        rf"\b(?:on|along|near|onto|off) +(?P<value>(?-i:(?:{CAP} +){{1,3}}"
-        rf"(?:Street|Road|Avenue|Lane|Boulevard|Drive|Quay)))\b",
     ),
     # Take noun complements in an explicit job description, stopping before
     # any following condition, location, denial or independent clause.
@@ -1004,6 +1025,25 @@ PATTERNS = [
     (
         "ORG",
         rf"(?-i:\b{NAME} (?:AB(?!-)|LLC|Ltd|Inc|Co|SL|GmbH|Studio|Corp|University|Hospital|Guild|Works|Union|Cooperative)\b)",
+    ),
+    # An explicit organization suffix outranks the street name in a
+    # company name. A numbered address has already been handled above.
+    # A street name without a number requires a location cue.
+    (
+        "ADDRESS",
+        rf"\b(?:on|along|near|onto|off|in|at|from|to|outside) +(?P<value>{_EN_STREET})\b",
+    ),
+    ("ADDRESS", rf"\b(?:på|vid|från|till|längs|nära) +(?P<value>{_SV_STREET})\b"),
+    ("ADDRESS", rf"\b(?:en|por|a|desde|hacia|de) +(?:la +)?(?P<value>{_ES_STREET})\b"),
+    # A street itself can be the subject. Anchor the left boundary and
+    # require a location predicate so a nearby capitalized name stays intact.
+    (
+        "ADDRESS",
+        rf"(?:^|[.!?] +)(?!on\b|near\b|in\b|at\b|from\b|to\b|off\b|på\b|vid\b)"
+        rf"(?P<value>{_EN_STREET}|{_ES_STREET}|{_SV_STREET})"
+        r"(?= +(?:is|was|will be|är|var|está|estaba|estará) +"
+        r"(?:closed|open|blocked|flooded|busy|near|in|öppen|stängd|avstängd|spärrad|"
+        r"cerrada|abierta|cortada|bloqueada|en)\b)",
     ),
     (
         "JOB",
@@ -1479,7 +1519,8 @@ def deterministic(text, language="en"):
                 if not declared_trait(text, a, b, language, found):
                     continue
             if kind == "AGE" and any(
-                s.kind in {"DURATION", "MONEY"} and s.start <= a and b <= s.end for s in found
+                s.kind in {"DURATION", "MONEY", "ADDRESS"} and s.start <= a and b <= s.end
+                for s in found
             ):
                 continue
             if kind == "AGE" and not 18 <= age_number(text[a:b]) <= 120:
