@@ -58,7 +58,22 @@ class Overlap(unittest.TestCase):
             "text": "Tjugo är min ålder.",
             "focus": {"start": 0, "end": 5},
         }
-        self.assertEqual(screen([row], [], ["alder"], [])["reviewed_ordinary_nouns"], 1)
+        for spelling in ("ålder", "a\u030alder"):
+            good = dict(row, text=f"Tjugo är min {spelling}.")
+            self.assertEqual(screen([good], [], ["alder"], [])["reviewed_ordinary_nouns"], 1)
+        for variant in (
+            "ålder\u0300",
+            "åld\u0338er",
+            "ålder\u0300s alder",
+            "ålder\u0338s ålder\u0300",
+        ):
+            bad = dict(row, text=f"Tjugo är min {variant}.")
+            with self.assertRaisesRegex(ValueError, "contrast clue"):
+                screen([bad], [], ["alder"], [])
+        for end in (0, 13):
+            wide = dict(row, text="a b c d e f g", focus={"start": 0, "end": end})
+            with self.assertRaisesRegex(ValueError, "contrast clue"):
+                screen([wide], [], [], [])
         for bad, clue in (
             (row, "min alder"),
             (row, "ålder"),
@@ -86,8 +101,7 @@ class Overlap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "role context"):
             screen([row, row], [], [], [])
         handle = dict(row, text="Otra cosa con asa.", focus={"start": 0, "end": 4})
-        self.assertEqual(overlap.role_clues([handle], ["Åsa"]), 1)
-        for clues in (["Åsa", "asa"], ["ása"], ["asa"], ["ÁSA"]):
+        for clues in (["Åsa"], ["Åsa", "asa"], ["ása"], ["asa"], ["ÁSA"]):
             with self.assertRaisesRegex(ValueError, "contrast clue"):
                 overlap.role_clues([handle], clues)
 

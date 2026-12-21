@@ -7,7 +7,7 @@ model output, target, reference, or probe enters the training batches.
 import hashlib
 import re
 import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 from anonymini.schema import clean, strict_json
@@ -72,33 +72,27 @@ def role_clues(rows, clues):
             singles[tokens[0]].add(clean(clue))
         elif tokens:
             phrases.add(tokens)
-    # Two common words in the reviewed context collide only after
-    # stripping accents across languages. Count those literal nouns.
-    # No exemption applies to a focus value, multiword clue or exact probe.
-    nouns = {("sv", "ålder"): "alder", ("es", "asa"): "åsa"}  # age, handle
+    # Compare the original token and its folded form at the same position.
+    # Keep non-precomposable marks attached. Splitting first can turn an
+    # unreviewed spelling into the one allowed Swedish noun.
     ordinary = 0
     folded = []
     for row in rows:
         text = row["text"]
         folded.append(plain(text))
-        # Fold before tokenization. A combining mark in the middle of a
-        # word can otherwise make the scanner compare two partial tokens.
-        hits = Counter(t for t in words(folded[-1]) if t in singles)
-        if not hits:
-            continue
         focus = row["focus"]
         value = words(plain(text[focus["start"] : focus["end"]]))
-        if any(t in singles for t in value):
+        if not 1 <= len(value) <= 4 or any(t in singles for t in value):
             raise ValueError("reused contrast clue")
-        allowed = Counter()
-        for token in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text)):
-            expected = nouns.get((row.get("language"), token))
-            key = plain(token)
-            if expected and singles.get(key) == {expected}:
-                allowed[key] += 1
-        if hits != allowed:
-            raise ValueError("reused contrast clue")
-        ordinary += sum(hits.values())
+        nfc = unicodedata.normalize("NFC", text)
+        raw = "".join(c if c.isalnum() or unicodedata.combining(c) else " " for c in nfc)
+        for token in raw.split():
+            matches = singles.get(clean(plain(token)))
+            if not matches:
+                continue
+            if row.get("language") != "sv" or token != "ålder" or matches != {"alder"}:
+                raise ValueError("reused contrast clue")
+            ordinary += 1
     for n in {len(p) for p in phrases}:
         if grams(folded, n) & phrases:
             raise ValueError("reused contrast clue")

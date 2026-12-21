@@ -305,6 +305,19 @@ class RoleTraining(unittest.TestCase):
             {k: v["folded_four_shared"] for k, v in full["overlap"]["earlier_reserved"].items()},
             {"objects": 3, "prior": 6, "prior_validation": 1},
         )
+        self.assertEqual(
+            {
+                k: (v["four_shared"], v["shared_phrases"], v["shared_words"])
+                for k, v in full["overlap"]["all_earlier_labels"].items()
+            },
+            {
+                "base": (13, 26, 254),
+                "validation": (2, 1, 57),
+                "objects": (3, 0, 76),
+                "prior": (6, 3, 71),
+                "prior_validation": (1, 0, 37),
+            },
+        )
         plan = {
             k: v for k, v in full.items() if k not in ("arm", "objective", "overlap", "edition")
         }

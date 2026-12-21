@@ -1,8 +1,10 @@
 """Check the new roles against earlier synthetic material. Emit counts and hashes only."""
 
+from collections import Counter
+
 from anonymini.schema import clean
 from research import privacy, roles
-from research.corpus import digest
+from research.corpus import annotations, digest
 
 from . import overlap
 
@@ -86,6 +88,8 @@ def audit(split, train, validation):
     # Input-only exclusion test. The new first-pass examples and their
     # answers are never sources of examples, labels or model inputs here.
     reserved = [t for case in fresh.cases() for t in case.turns]
+    if not reserved or not all(map(key, reserved)):
+        raise ValueError("missing reserved data")
     return {
         "public": evidence,
         "prior": len(earlier),
@@ -123,6 +127,8 @@ def earlier_reserved(sources, turns):
     report = {}
     for name, rows in sources.items():
         rows = list(rows)
+        if not rows:
+            raise ValueError("missing earlier rows")
         counts = overlap.screen(rows, turns, (), terms)
         folded = [privacy.plain(row["text"]) for row in rows]
         shared = overlap.grams(folded, 4) & fragments
@@ -135,6 +141,72 @@ def earlier_reserved(sources, turns):
             raise ValueError("unreviewed earlier wording")
         report[name] = dict(counts, folded_four_shared=len(shared), folded_four_sha256=bound)
     return report
+
+
+# Earlier sources can share names, prices and generic words with a later
+# challenge. Record every typed phrase and constituent word found there,
+# regardless of topic. These are counts of input text matches only.
+EARLIER_LABELS = {
+    "base": "aef1a5edb091c7ab3484a1c625278f0386a9129633a52e37dcf6a314c56aa593",
+    "validation": "f747e35790836b674c1550be0fb1a420b7252ef94d7ff4debb0658e9053847f1",
+    "objects": "6881d783a4c95eeda98dd072a3eac58fe2c2f07c23e3b53a10aa53340506bde7",
+    "prior": "1fcdfddebcbbccc3ba75727b64657f1063bf30afe9d4f990832ce1648dd9345f",
+    "prior_validation": "1e0a154e25e9d64663e6be82f87128d8307dd307d4ac69ab113170cc698d8001",
+}
+
+
+def footprint(rows, turns):
+    """Check all typed phrases, words and four-grams against input text."""
+    rows = list(rows)
+    excluded = {key(text) for text in turns}
+    if not rows or not excluded or not all(excluded):
+        raise ValueError("missing prior or reserved data")
+    available = {word for tokens in excluded for word in tokens}
+    content = set()
+    marked = set()
+    terms = set()
+    for row in rows:
+        text = row["text"]
+        tokens = key(text)
+        if not tokens or tokens in excluded:
+            raise ValueError("reused earlier paragraph")
+        content.add(tokens)
+        for span in annotations(row):
+            phrase = key(text[span.start : span.end])
+            if not phrase:
+                raise ValueError("empty earlier label")
+            marked.add((span.kind, phrase))
+            terms.update((span.kind, token) for token in phrase)
+
+    def windows(entries, n):
+        return {w[i : i + n] for w in entries for i in range(len(w) - n + 1)}
+
+    if windows(content, 5) & windows(excluded, 5):
+        raise ValueError("reused earlier wording")
+    fragments = sorted(windows(content, 4) & windows(excluded, 4))
+    matches = {n: windows(excluded, n) for n in {len(p) for _, p in marked}}
+    labels = sorted((k, p) for k, p in marked if p in matches[len(p)])
+    words = sorted((k, v) for k, v in terms if v in available)
+    return {
+        "paragraphs": len(rows),
+        "typed_phrases": len(marked),
+        "typed_words": len(terms),
+        "shared_phrases": len(labels),
+        "shared_words": len(words),
+        "shared_by_label": dict(sorted(Counter(k for k, _ in labels).items())),
+        "four_shared": len(fragments),
+        "overlap_sha256": digest([labels, words, fragments]),
+    }
+
+
+def prior_overlap(sources, turns):
+    turns = list(turns)
+    if set(sources) != set(EARLIER_LABELS):
+        raise ValueError("missing prior source")
+    result = {name: footprint(rows, turns) for name, rows in sources.items()}
+    if any(result[k]["overlap_sha256"] != pin for k, pin in EARLIER_LABELS.items()):
+        raise ValueError("unreviewed earlier labels")
+    return result
 
 
 def complete(split, base, validation, items, prior):
@@ -163,4 +235,7 @@ def complete(split, base, validation, items, prior):
         "source_sha256": {name: digest(rows) for name, rows in sources.items()},
         "earlier_public": overlap.evidence(sources),
         "earlier_reserved": earlier_reserved(sources, turns),
+        "all_earlier_labels": prior_overlap(
+            {"base": base, "validation": validation, **sources}, turns
+        ),
     }

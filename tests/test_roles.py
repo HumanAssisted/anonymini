@@ -62,6 +62,8 @@ class TestRoles(unittest.TestCase):
         }
         empty = digest([])
         with patch.object(role_overlap, "EARLIER_FOUR", {"prior": empty}):
+            with self.assertRaisesRegex(ValueError, "missing earlier rows"):
+                role_overlap.earlier_reserved({"prior": iter(())}, ["Covered."])
             for other, error in (
                 ("Álpha came late.", "keyword"),
                 ("Who bélongs to this group?", "wording"),
@@ -70,6 +72,32 @@ class TestRoles(unittest.TestCase):
                     role_overlap.earlier_reserved({"prior": iter([sample])}, iter([other]))
             checked = role_overlap.earlier_reserved({"prior": [sample]}, ["We left the hall."])
             self.assertEqual(checked["prior"]["distinct_keywords"], 1)
+
+    def test_all_marked_phrases_and_constituents_are_checked(self):
+        from unittest.mock import patch
+
+        desc = {"text": "A coral case.", "spans": [{"start": 2, "end": 12, "kind": "DETAIL"}]}
+        second = {"text": "About twenty.", "spans": [{"start": 6, "end": 12, "kind": "AGE"}]}
+        rows = [desc, second]
+        turns = ["Another coral-case here.", "Count TWÉNTY please."]
+        summary = role_overlap.footprint(iter(rows), iter(turns))
+        self.assertEqual(summary["shared_by_label"], {"AGE": 1, "DETAIL": 1})
+        self.assertEqual(summary["shared_words"], 3)
+        self.assertNotIn("coral", json.dumps(summary))
+        with patch.object(role_overlap, "EARLIER_LABELS", {"objects": summary["overlap_sha256"]}):
+            self.assertEqual(
+                role_overlap.prior_overlap({"objects": rows}, turns)["objects"], summary
+            )
+            with self.assertRaisesRegex(ValueError, "missing prior source"):
+                role_overlap.prior_overlap({"other": rows}, turns)
+            with self.assertRaisesRegex(ValueError, "unreviewed earlier labels"):
+                role_overlap.prior_overlap({"objects": rows}, ["Another coral box."])
+        for other in ([], [""], ["A córal CASE!"]):
+            with self.assertRaises(ValueError):
+                role_overlap.footprint(rows, other)
+        five = dict(desc, text="A coral case stood behind her.")
+        with self.assertRaisesRegex(ValueError, "reused earlier wording"):
+            role_overlap.footprint([five], ["One coral case stood behind her."])
 
     def test_complete_reuses_validation_even_for_iterators(self):
         from unittest.mock import patch
@@ -88,6 +116,7 @@ class TestRoles(unittest.TestCase):
             patch.object(privacy, "separate") as check,
             patch.object(overlap, "evidence", return_value={}),
             patch.object(role_overlap, "earlier_reserved", return_value={}),
+            patch.object(role_overlap, "prior_overlap", return_value={}) as all_sources,
             patch.object(fresh, "cases", return_value=[]),
         ):
             role_overlap.complete(
@@ -98,6 +127,16 @@ class TestRoles(unittest.TestCase):
                 {"train": [0] * 2880, "validation": [0] * 240},
             )
             self.assertEqual(check.call_count, 2)
+            self.assertEqual(
+                {k: len(v) for k, v in all_sources.call_args.args[0].items()},
+                {
+                    "base": 12906,
+                    "validation": 207,
+                    "objects": 192,
+                    "prior": 2880,
+                    "prior_validation": 240,
+                },
+            )
             for call in check.call_args_list:
                 self.assertEqual(call.kwargs["original_validation"], [0] * 207 + [2, 3])
 
@@ -111,6 +150,11 @@ class TestRoles(unittest.TestCase):
         info = role_overlap.audit({k: iter(v) for k, v in self.split.items()}, iter(a), iter(b))
         self.assertEqual(info["prior_splits_sha256"], role_overlap.PRIOR)
         self.assertGreater(info["reserved_turns"], 0)
+        from unittest.mock import patch
+
+        with patch("evaluation.fresh.cases", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "missing reserved data"):
+                role_overlap.audit(self.split, a, b)
         with self.assertRaisesRegex(ValueError, "invalid prior split"):
             role_overlap.audit(self.split, [b[0], *a[1:]], [a[0], *b[1:]])
         with self.assertRaisesRegex(ValueError, "invalid role split"):
