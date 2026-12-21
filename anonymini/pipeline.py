@@ -51,7 +51,7 @@ PROTECTED = re.compile(
     r"acord(?:ar\w*|a(?:mos|steis|ste|ban?|bas|ndo|d[oa]s?)|emos|éis|é|ó)|cons(?:ient|int)\w*|"
     r"aprob\w*|aprueb\w*|neg(?:ar|ué|ó|ado|ada|amos)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
     r"pag(?:ar\w*|[oaéó]|amos|aron|ué|ues?|ad[oa]s?)|deb(?:[oe]|en|emos|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
-    r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
+    r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|recha(?:z\w*|c[ée]\w*)|firm\w*|borrador)\b",
     re.I,
 )
 # A direct identifier can be longer than a matching telephone or card.

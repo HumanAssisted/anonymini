@@ -24,6 +24,12 @@ class AttributionTests(unittest.TestCase):
             self.assertEqual(values["aligned"] + values["unaligned"], values["link_pairs"])
             self.assertEqual(values["ambiguous_kept"], 48)
             self.assertEqual(values["claim_kept"], 72)
+            self.assertEqual(values["ambiguous_returned"], 48)
+            self.assertEqual(values["claim_returned"], 72)
+            self.assertEqual(values["link_pairs_returned"], 432)
+            self.assertEqual(values["controls_returned"], 24)
+            self.assertEqual(values["untouched"] + values["overedited"], 24)
+            self.assertGreater(values["within_distinct"], 0)
             self.assertEqual(totals["dialogues_train"][method]["cases"], 144)
             self.assertEqual(totals["dialogues_validation"][method]["cases"], 24)
             if method != "rules":
@@ -61,6 +67,14 @@ class AttributionTests(unittest.TestCase):
         stats = study.measure(probe, Replay(source, errors))
         self.assertEqual(stats["refusal_size"], 1)
         self.assertGreater(stats["unaligned"], 0)
+        self.assertEqual(stats["unaligned_refused"], stats["unaligned"])
+        for key in (
+            "link_cases_returned",
+            "link_pairs_returned",
+            "unaligned_returned",
+            "claim_returned",
+        ):
+            self.assertEqual(stats[key], 0)
         for metric in (
             "exact",
             "aligned",
@@ -112,3 +126,43 @@ class AttributionTests(unittest.TestCase):
             self.assertEqual(result["unaligned"], 0)
             self.assertEqual(result["wrong_relation"], 1)
             self.assertEqual(result["exact"], 0)
+
+    def test_non_object_types_continuations_and_partial_views(self):
+        for role in ("PERSON", "MONEY"):
+            first = Span(1, 5, role)
+            for detected, metric in (
+                (first, "complete"),
+                (Span(1, 4, role), "fragment"),
+                (Span(0, 6, role), "overextended"),
+                (Span(1, 4, "DETAIL"), "wrong_type"),
+            ):
+                self.assertEqual(
+                    boundaries([[first]], [[detected]]), {"anchors": 1, "raw_" + metric: 1}
+                )
+            self.assertEqual(
+                boundaries([[first], []], [[first], Reject("size")]),
+                {"anchors": 1, "raw_unscored": 1},
+            )
+        self.assertEqual(
+            boundaries([[Span(3, 6, "DETAIL")]], [[Span(0, 6, "DETAIL")]], ["my bag"]),
+            {"anchors": 1, "raw_possessive": 1},
+        )
+
+    def test_repeated_feature_probes_are_distinct_from_common_nouns(self):
+        from anonymini.audit import probe_hits
+        from evaluation.objects import FOLLOW_UP, cases
+
+        self.assertIsNone(study.clue("[BAG_1]", "bag", False))
+        self.assertEqual(study.clue("[BAG_1]", "the one with the sundial", False), "sundial")
+        for row, _ in cases():
+            if row["id"] in FOLLOW_UP:
+                self.assertTrue(probe_hits(row["turns"][1:], row["probes"]))
+            if row["id"] == "object-en-01":
+                self.assertTrue(probe_hits(["I left my [CHAIR_1] compass."], row["probes"]))
+        self.assertEqual(len(FOLLOW_UP), 12)
+
+    def test_same_turn_identity_is_measured_separately(self):
+        gold = [(0, 0, 2, "[BAG_1]"), (0, 5, 8, "[BAG_2]")]
+        pred = [gold[0], (0, 5, 8, "[BAG_1]")]
+        self.assertEqual(study.relations(gold, pred, True, same_turn=False)["link_pairs"], 0)
+        self.assertEqual(study.relations(gold, pred, True, same_turn=True)["wrong_relation"], 1)

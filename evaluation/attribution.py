@@ -3,6 +3,9 @@
 First-mention and full-span interventions supply coarse tags to the standard merger.
 They do not supply a rendered label, antecedent, ambiguity decision or reference map.
 The learned strategies share each turn's logits. No record text leaves the scorer.
+Cross-turn and within-turn relations have separate denominators. Literal exposure
+is a probe indicator. Follow-up clues can be distinctive features or names.
+Incomplete edit coverage includes missed generic references separately.
 """
 
 import argparse
@@ -40,18 +43,35 @@ class Probe:
     clues: list
 
 
+def clue(label, phrase, first):
+    """Track literal values and identifying features, not bare noun anaphora."""
+    if kind(label) not in NOUNS:
+        return phrase
+    for prefix in ("the one with the ", "den med ", "la de la "):
+        if phrase.casefold().startswith(prefix):
+            return phrase[len(prefix) :]
+    if first:
+        return phrase
+    words = phrase.split()
+    if len(words) == 2 and words[0].lower() in {"the", "la"} and words[1][0].isupper():
+        return words[1]
+    return None
+
+
 def examples():
     for split, rows in reviewed().items():
         for row in rows:
             target = [t["target"] for t in row["turns"]]
             mentions, preserve, clues = [], [], []
+            seen = set()
             for index, turn in enumerate(row["turns"]):
                 for item in turn["mentions"]:
                     a, b, refs = item["start"], item["end"], item["referents"]
                     if item["action"] == "replace":
                         mentions.append((index, a, b, refs[0]))
-                        phrase = turn["text"][a:b]
-                        if not probe_hits(target, [phrase]):
+                        phrase = clue(refs[0], turn["text"][a:b], refs[0] not in seen)
+                        seen.add(refs[0])
+                        if phrase and not probe_hits(target, [phrase]):
                             clues.append(phrase)
                     else:
                         keep = "ambiguous" if len(refs) > 1 else "preserved"
@@ -126,19 +146,38 @@ def measure(probe, detector):
             for span, label in group
             if label is not None
         ]
+    if not probe.mentions:
+        stats.update(
+            controls=1,
+            controls_returned=int(output is not None),
+            untouched=int(output == probe.target),
+            overedited=int(output is not None and output != probe.target),
+        )
     for i, a, b, purpose in probe.preserve:
         stats[purpose] += 1
         if output is not None:
+            stats[purpose + "_returned"] += 1
             changed = any(s.start < b and a < s.end for s, _ in edits[i])
             stats[purpose + ("_overwritten" if changed else "_kept")] += 1
-    links = link_scores(probe.mentions, predicted)
-    stats.update(links)
+    stats.update(relations(probe.mentions, predicted, output is not None, same_turn=False))
+    local = relations(probe.mentions, predicted, output is not None, same_turn=True)
+    stats.update({"within_" + key: count for key, count in local.items()})
+    return stats
+
+
+def relations(mentions, predicted, returned, *, same_turn):
+    links = link_scores(mentions, predicted, same_turn=same_turn)
+    stats = Counter(links)
     n = links["same"] + links["distinct"]
     aligned = links["same_aligned"] + links["distinct_aligned"]
     right = links["same_right"] + links["distinct_right"]
     if n:
         stats.update(
             link_cases=1,
+            link_cases_returned=int(returned),
+            link_pairs_returned=n * int(returned),
+            unaligned_returned=(n - aligned) * int(returned),
+            unaligned_refused=n * int(not returned),
             link_cases_aligned=int(aligned == n),
             link_cases_right=int(right == n),
             link_pairs=n,
@@ -159,9 +198,7 @@ def compare(model=None, check=lambda: None):
         if model is None:
             variants = {"rules": None, "first": first, "full": full}
         else:
-            from research.contextual import strategies
-
-            variants = strategies(source, model, check, ablate=True)
+            variants = objects.observed_strategies(source, model, check, ablate=True)
         scores = {}
         for name, groups in variants.items():
             detector = None
@@ -169,7 +206,9 @@ def compare(model=None, check=lambda: None):
                 detector = objects.Replay({"turns": [t.text for t in source.turns]}, groups)
             scores[name] = measure(probe, detector)
             if model is not None:
-                scores[name].update(objects.boundaries(first, groups))
+                scores[name].update(
+                    objects.boundaries(first, groups, [t.text for t in source.turns])
+                )
         baseline = scores["rules" if model is None else "greedy"]
         for name, stats in scores.items():
             for metric in ("exact", "exposed", "refused", "incomplete", "link_cases_right"):
@@ -239,7 +278,31 @@ def main():
     print(
         json.dumps(
             {
-                name: [s["exact"], s["link_cases_right"], s["exposed"]]
+                name: {
+                    key: s[key]
+                    for key in (
+                        "cases",
+                        "exact",
+                        "returned",
+                        "refused",
+                        "probed_returns",
+                        "exposed",
+                        "incomplete",
+                        "link_cases",
+                        "link_cases_returned",
+                        "link_cases_right",
+                        "link_pairs",
+                        "unaligned",
+                        "unaligned_refused",
+                        "unaligned_returned",
+                        "wrong_relation",
+                        "within_wrong_relation",
+                        "ambiguous_returned",
+                        "claim_returned",
+                        "claim_overwritten",
+                        "overedited",
+                    )
+                }
                 for name, s in report["results"]["all"].items()
             },
             sort_keys=True,

@@ -38,9 +38,21 @@ def render_with_replacements(row):
     return renderer.render_with_replacements(source, resolved)
 
 
-def ticket(row):
+def ticket(row, *, live=False):
+    """Reproduce the reviewed first pass for exports, or inspect today's suggestions.
+
+    Even an allowed improvement must reproduce the entire newly reviewed
+    proposal and the entire initial receipt. Never rewrite a ledger on read.
+    """
     seeds = [asdict(s) for s in deterministic(row["text"], row["language"])]
     target, replacements = render_with_replacements(row)
+    if row["id"] in _SEED_REVIEWS:
+        original, current = _SEED_REVIEWS[row["id"]]
+        first = [s for s in seeds if s["kind"] == "DATE"]
+        if digest([row, seeds, target]) != current or digest([row, first, target]) != original:
+            raise Reject("review_stale")
+        if not live:
+            seeds = first
     return {
         "id": row["id"],
         "binding": digest([row, seeds, target]),
@@ -58,7 +70,7 @@ def ticket(row):
 # clauses, Codex re-reviewed these Spanish suggestions against the same
 # paragraph, labels and target. Each originally proposed just the DATE and
 # now proposes both the object and the DATE. Keep the receipts unchanged.
-# Map exact receipts, never a template, a substring or an ID on its own.
+# Both digests cover a specific paragraph, every offset and the final text.
 _SEED_REVIEWS = {
     "6debde125d8cc63026948f6f": (
         "1cf07c2b772024d1931694e3c84e8a24347b2bdd720e3bd1b5bbf4761fca5f3b",
@@ -93,18 +105,7 @@ def decisions(path: Path | None):
             ):
                 raise Reject("review_schema")
             result[item["id"]] = item
-    if Path(path).resolve() == Path(__file__).with_name("supplement-review.jsonl").resolve():
-        for key, (previous, current) in _SEED_REVIEWS.items():
-            item = result.get(key)
-            if (
-                item is None
-                or item["binding"] != previous
-                or item["decision"] != "approve"
-                or item["reviewer"] != "codex"
-            ):
-                raise Reject("review_stale")
-            # The normal current-binding check remains mandatory downstream.
-            result[key] = dict(item, binding=current)
+
     return result
 
 

@@ -41,8 +41,8 @@ def kind(label):
     return match[1] if match and LABEL.fullmatch(label) else None
 
 
-def link_scores(mentions, predicted):
-    """Score within-category relations across turns using exact mention positions.
+def link_scores(mentions, predicted, *, same_turn=False):
+    """Score within-category relations across turns, or only within each turn.
 
     A missing label, a broad edit, a merge, a split or a refusal loses the
     opportunity. A repeated dollar band alone supplies no link. The dialogue
@@ -59,7 +59,7 @@ def link_scores(mentions, predicted):
     for x, y in itertools.combinations(range(len(mentions)), 2):
         left, right = mentions[x], mentions[y]
         category = kind(left[3])
-        if left[0] == right[0] or category is None or kind(right[3]) != category:
+        if (left[0] == right[0]) != same_turn or category is None or kind(right[3]) != category:
             continue
         relation = "same" if left[3] == right[3] else "distinct"
         scores[relation] += 1

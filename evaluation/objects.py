@@ -16,6 +16,7 @@ from research.resources import runtime_limits
 
 from .contextual import revision
 from .diagnostics import development_model, vacant, write_new
+from .field import REASONS
 from .hardware import hardware, python_version
 from .pairs import assess, kind
 from .score import request
@@ -23,6 +24,24 @@ from .score import request
 PATH = Path(__file__).with_suffix(".jsonl")
 PIN = "e15c6d4a0017fac6827a8c6d461daf3f76e884951a2eb71c55646ccb55da5a98"
 MARK = re.compile(r"\{([^{}|]+)\|([A-Z_]+_[1-9])(?:\|([^{}|]+))?\}")
+
+
+# Follow-up references can repeat the revealing feature without its
+# adjective, or use a different grammatical form. These are probes only.
+FOLLOW_UP = {
+    "object-en-03": "sundial",
+    "object-en-06": "rhino",
+    "object-en-12": "peacocks",
+    "object-en-15": "staircase",
+    "object-es-03": "sol",
+    "object-es-06": "rinoceronte",
+    "object-es-12": "pavos reales",
+    "object-es-15": "escalera",
+    "object-sv-03": "mässingssolen",
+    "object-sv-06": "noshörningen",
+    "object-sv-12": "påfåglar",
+    "object-sv-15": "trappan",
+}
 
 
 def decode(raw):
@@ -56,6 +75,16 @@ def decode(raw):
         turns.append(source + turn[cursor:])
         target.append(result + turn[cursor:])
         anchors.append(group)
+    # Keep the full disclosing phrase and its narrowing noun. A repeated
+    # generic word like "the chair" is assessed by coverage and links.
+    initial = list(probes)
+    if raw["language"] == "en":
+        probes.extend(x.split()[-1] for x in initial)
+    if feature := FOLLOW_UP.get(raw["id"]):
+        if not any(i > 0 and feature in turns[i][a:b] for i, a, b, _ in mentions):
+            raise ValueError("missing follow-up feature")
+        probes.append(feature)
+    probes = list(dict.fromkeys(probes))
     i, claim = raw["claim"]
     if (
         not (2 <= len(turns) <= 4 and 0 <= i < len(turns))
@@ -72,7 +101,9 @@ def decode(raw):
         j = raw["open_turn"]
         if not (0 <= j < len(turns) and len(labels) >= 2 and turns[j] == target[j]):
             raise ValueError("invalid ambiguity control")
-    row = dict(raw, turns=turns, target=target, mentions=mentions, probes=probes)
+    row = dict(
+        raw, turns=turns, target=target, mentions=mentions, probes=probes, initial_probes=initial
+    )
     request(row)
     return row, anchors
 
@@ -94,7 +125,7 @@ def cases():
         seen.add(row["id"])
         groups[row["language"], row["task"]] += 1
         yield row, anchors
-    if len(groups) != 9 or set(groups.values()) != {8}:
+    if len(groups) != 9 or set(groups.values()) != {8} or not FOLLOW_UP.keys() <= seen:
         raise ValueError("missing object probes")
 
 
@@ -111,28 +142,56 @@ class Replay:
         return list(spans)
 
 
-def boundaries(anchors, predictions):
+def boundaries(anchors, predictions, turns=None):
     """Attribute misses before the merger. One prediction may straddle two descriptions."""
     result = Counter()
-    for expected, predicted in zip(anchors, predictions, strict=True):
+    if any(isinstance(group, Reject) for group in predictions):
+        # A partial view cannot be scored as if full-context processing ran.
+        n = sum(map(len, anchors))
+        return Counter(anchors=n, raw_unscored=n)
+    for i, (expected, predicted) in enumerate(zip(anchors, predictions, strict=True)):
         for mark in expected:
             result["anchors"] += 1
-            if isinstance(predicted, Reject):
-                result["raw_unscored"] += 1
-                continue
             hits = [s for s in predicted if s.overlaps(mark)]
             if not hits:
                 key = "no_span"
             elif hits == [mark]:
                 key = "complete"
-            elif any(s.kind != "DETAIL" for s in hits):
+            elif any(s.kind != mark.kind for s in hits):
                 key = "wrong_type"
+            elif (
+                turns is not None
+                and mark.kind == "DETAIL"
+                and len(hits) == 1
+                and hits[0].start < mark.start
+                and hits[0].end == mark.end
+                and re.fullmatch(
+                    r"(?:my|your|our|his|her|their|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|mi|tu|su|nuestro|nuestra) +",
+                    turns[i][hits[0].start : mark.start],
+                    re.I,
+                )
+            ):
+                key = "possessive"
             elif any(s.start < mark.start or s.end > mark.end for s in hits):
                 key = "overextended"
             else:
                 key = "fragment"
             result["raw_" + key] += 1
     return result
+
+
+def observed_strategies(view, model, check, *, ablate=False):
+    from research.contextual import strategies
+
+    try:
+        return strategies(view, model, check, ablate=ablate)
+    except Reject as exc:
+        if str(exc) not in REASONS:
+            raise
+        names = ["greedy", "contextual"]
+        if ablate:
+            names += ["legal", "bounded", "extended", "bounded_context"]
+        return {n: [Reject(str(exc)) for _ in view.turns] for n in names}
 
 
 def compare(model=None, check=lambda: None):
@@ -142,16 +201,14 @@ def compare(model=None, check=lambda: None):
         if model is None:
             variants = {"rules": None, "oracle": anchors}
         else:
-            from research.contextual import strategies
-
-            variants = strategies(request(row), model, check)
+            variants = observed_strategies(request(row), model, check)
         for method, groups in variants.items():
             reasons = Counter()
             detector = None if groups is None else Replay(row, groups)
             counts = assess(row, detector, reasons=reasons)
             counts.update({"refusal_" + k: n for k, n in reasons.items()})
             if groups is not None and method != "oracle":
-                counts.update(boundaries(anchors, groups))
+                counts.update(boundaries(anchors, groups, row["turns"]))
             for name in ("all", row["language"], row["task"], row["language"] + "/" + row["task"]):
                 totals[method][name].update(counts)
     return totals

@@ -12,16 +12,17 @@ class ObjectTests(unittest.TestCase):
         records = list(suite.cases())
         self.assertEqual(len(records), 72)
         self.assertEqual(sum("open_turn" in row for row, _ in records), 6)
-        self.assertEqual(sum(len(row["probes"]) for row, _ in records), 60)
+        self.assertEqual(sum(len(row["initial_probes"]) for row, _ in records), 60)
         for row, groups in records:
-            self.assertEqual(len(row["probes"]), sum(map(len, groups)))
+            self.assertEqual(len(row["initial_probes"]), sum(map(len, groups)))
+            self.assertTrue(set(row["initial_probes"]) <= set(row["probes"]))
             self.assertTrue(all(not group for group in groups[1:]))
             if row["task"] == "control":
                 self.assertEqual(row["turns"], row["target"])
             else:
                 self.assertTrue(groups[0])
                 if "open_turn" not in row:
-                    self.assertGreater(len(row["mentions"]), len(row["probes"]))
+                    self.assertGreater(len(row["mentions"]), len(row["initial_probes"]))
 
     def test_bad_reference_or_claim(self):
         first = json.loads(suite.PATH.read_text().splitlines()[0])
@@ -81,7 +82,11 @@ class ObjectTests(unittest.TestCase):
                 "För stolen",
                 "föreslår accepterar lovar återkallar godkände bestrider betalade",
             ),
-            ("es", "Por la silla", "propongo acepto prometo retiré aprobé impugno pagué"),
+            (
+                "es",
+                "Por la silla",
+                "propongo acepto prometo retiré aprobé impugno pagué rechacé rechace rechacen rechacemos consentí consentimos",
+            ),
         ):
             for verb in verbs.split():
                 with self.subTest(language=language, verb=verb):
@@ -112,8 +117,13 @@ class ObjectTests(unittest.TestCase):
             if key not in review._SEED_REVIEWS:
                 continue
             original, updated = review._SEED_REVIEWS[key]
-            current = review.ticket(row)
-            self.assertEqual(receipts[key]["binding"], updated)
+            current = review.ticket(row, live=True)
+            initial = review.ticket(row)
+            self.assertEqual(receipts[key]["binding"], original)
+            self.assertEqual(initial["binding"], original)
+            self.assertEqual(initial["seed"], current["seed"][1:])
+            self.assertTrue(initial["disagreement"])
+            self.assertFalse(current["disagreement"])
             self.assertEqual(current["binding"], updated)
             self.assertEqual(current["seed"], row["spans"])
             self.assertEqual([s["kind"] for s in current["seed"]], ["DETAIL", "DATE"])
@@ -121,3 +131,59 @@ class ObjectTests(unittest.TestCase):
             self.assertNotEqual(digest([row, current["seed"], current["target"] + "!"]), updated)
             seen.add(key)
         self.assertEqual(seen, set(review._SEED_REVIEWS))
+
+    def test_receipts_are_portable_and_never_rebound(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import review, supplement
+
+        original = review.decisions(supplement.LEDGER)
+        with TemporaryDirectory() as temp:
+            copy = Path(temp) / "receipts.jsonl"
+            copy.write_bytes(supplement.LEDGER.read_bytes())
+            self.assertEqual(review.decisions(copy), original)
+        row = next(r for r, _ in supplement.proposals() if r["id"] in review._SEED_REVIEWS)
+        with (
+            patch.object(review, "deterministic", return_value=[]),
+            self.assertRaisesRegex(Reject, "review_stale"),
+        ):
+            review.ticket(row)
+
+    def test_no_case_turn_or_distinguishing_phrase_is_a_training_example(self):
+        import re
+
+        from anonymini.schema import clean
+        from research.corpus import paragraphs
+        from research.dialogues import conversations
+        from research.edge import DATA, pair
+        from research.supplement import proposals
+
+        def words(t):
+            return tuple(re.findall(r"[^\W_]+", clean(t)))
+
+        def grams(text):
+            ids = words(text)
+            return {ids[i : i + 8] for i in range(len(ids) - 7)}
+
+        passages = [r["text"] for split in ("train", "validation") for r in paragraphs(split)]
+        passages.extend(
+            t["text"]
+            for split in ("train", "validation")
+            for r in conversations(split)
+            for t in r["turns"]
+        )
+        passages.extend(r["text"] for r, _ in proposals())
+        passages.extend(
+            r["text"] for line in DATA.read_text().splitlines() for r, _ in pair(json.loads(line))
+        )
+        exact = {words(t) for t in passages}
+        phrases = set().union(*(grams(t) for t in passages))
+        for row, anchors in suite.cases():
+            for text, group in zip(row["turns"], anchors, strict=True):
+                self.assertNotIn(words(text), exact)
+                self.assertFalse(grams(text) & phrases)
+                for anchor in group:
+                    self.assertNotIn(words(anchor.source(text)), exact)
