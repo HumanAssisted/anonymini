@@ -146,7 +146,7 @@ _HEAD_END = re.compile(
     r"con|que|del?|hech[ao]|pintad[ao]|cosid[ao]|en|junto|encima|bajo)\b"
 )
 _ES_COMPOUND = re.compile(
-    r"^(?:(?:la|el|mi|tu|su|una?) +)?(caja de herramientas|estuche de (?:violín|guitarra|violonchelo)|silla de ruedas|banco de jardín)\b"
+    r"^(?:(?:la|el|mi|tu|su|nuestr[oa]|es[ae]|una?) +)?(caja de herramientas|estuche de (?:violín|guitarra|violonchelo)|silla de ruedas|banco de jardín)\b"
 )
 
 
@@ -250,7 +250,7 @@ LUGGAGE = {
         re.I,
     ),
     "sv": re.compile(
-        r"\b(?:(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?!(?:min|din|den|det|ett|en)\b)[^\W\d_]+ +){0,2})?"
+        r"\b(?:(?:den|det|min|mitt|din|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?!(?:min|mitt|din|ditt|dina|hans|hennes|vår|vårt|deras|den|det|ett|en|är|var|har|hade|blev|fick|såg|tog|sålde|lånade|köpte|fann|gäller|inte)\b)[^\W\d_]+ +){0,2})?"
         r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)) +med +",
         re.I,
     ),
@@ -278,7 +278,7 @@ _FEATURE = re.compile(
 # A Swedish relative clause can omit "som" before a subject. Preserve the
 # action and avoid confusing this pronoun with the Spanish preposition.
 SV_SUBJECT = re.compile(
-    r"de +(?:tog|gav|ville|såg|skulle|hade|har|lämnade|hittade|köpte|lånade|skickade|sålde|fick|glömde|tappade)\b",
+    r"de +(?:vill|kan|sa|säger|behöll|skickar|betalade|andra|lovade|vägrar|kommer|ska|tog|gav|ville|såg|skulle|hade|har|lämnade|hittade|köpte|lånade|skickade|sålde|fick|glömde|tappade)\b",
     re.I,
 )
 _END = re.compile(
@@ -310,11 +310,12 @@ _ES_CONDITION = r"(?:rot|perdid|dañad|abollad|rayad|doblad|torcid|agrietad|ara�
 _EN_DEFECT = r"dents?|scratch(?:es)?|stains?|cracks?|tears?|holes?|damage"
 _SV_DEFECT = r"buckl(?:a|or)|rep(?:a|or)|fläck(?:ar)?|sprick(?:a|or)|hål|skad(?:a|or)"
 _ES_DEFECT = r"abolladuras?|grietas?|arañazos?|manchas?|agujeros?|daños?"
-_DAMAGE = re.compile(
-    rf"\b(?:{_EN_CONDITION}|{_SV_CONDITION}|{_ES_CONDITION}|{_EN_DEFECT}|{_SV_DEFECT}|{_ES_DEFECT}|"
-    r"sakna\w*|falta[n]?|sin|utan|without)\b",
-    re.I,
-)
+# A torn handle is damage in English. A Swedish "torn" is a tower.
+_DAMAGE = {
+    "en": re.compile(rf"\b(?:{_EN_CONDITION}|{_EN_DEFECT}|without)\b", re.I),
+    "sv": re.compile(rf"\b(?:{_SV_CONDITION}|{_SV_DEFECT}|sakna\w*|utan)\b", re.I),
+    "es": re.compile(rf"\b(?:{_ES_CONDITION}|{_ES_DEFECT}|faltan?|sin)\b", re.I),
+}
 
 
 # A definite compound noun paired with a color or a craft technique can
@@ -322,7 +323,7 @@ _DAMAGE = re.compile(
 _DECORATED = {
     "sv": re.compile(
         r"\b(?:den|det|min|mitt|din|ditt|en|ett) +"
-        r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?:blå|röd|grön|gul|grå)(?:a|tt|t)?|"
+        r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?:blå(?:a|tt)?|röd[a]?|rött|grön[at]?|gul[at]?|grå(?:a|tt)?)|"
         r"hand(?:måla|brodera|snida|väv|tryck|sy)(?:d|de|da|dd|dda|tt|t|ta)) +"
         r"(?:(?:last|låd|transport|tävlings|tandem)?cykeln?|(?:trä|plåt|verktygs)?lådan?|"
         r"(?:res)?väskan?|(?:ek|trä)?bord(?:et)?|(?:ek|trä)?skåp(?:et)?|båt(?:en)?|stolen|lampan)\b"
@@ -372,7 +373,7 @@ def distinctive_objects(text, language):
         if (
             2 <= len(detail.split()) <= 14
             and (_SURFACE.search(detail) or (not opener["case"] and _FEATURE.search(detail)))
-            and not _DAMAGE.search(detail)
+            and not _DAMAGE[language].search(detail)
         ):
             yield opener.start(), opener.end() + len(detail)
     for match in DRIVEN[language].finditer(text):
@@ -386,6 +387,7 @@ def distinctive_objects(text, language):
 # the item even when there is no physical description. No brand list needed.
 _MARK = r"(?P<mark>[A-ZÀ-ÖØ-Þ][^\W_]{2,}(?:[-][^\W_]+)*)"
 _MOD = r"(?:(?:[A-ZÀ-ÖØ-Þ][^\W_]+|[A-Z]\d+)[ -]){0,2}"
+ES_COLOR = r"azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada"
 BRANDED = {
     "en": re.compile(
         r"\b(?i:my|your|his|her|our|their|the|this|that|a|an) +"
@@ -403,10 +405,10 @@ BRANDED = {
         + r"(?:resväska[n]?|ryggsäck(?:en)?|väska[n]?|cykel[n]?|bil(?:en)?|dator[n]?|(?:mobil|telefon)(?:en)?)\b"
     ),
     "es": re.compile(
-        r"\b(?i:mi|tu|su|la|el|esa|ese|una?) +"
+        r"\b(?i:mi|tu|su|nuestro|nuestra|la|el|esa|ese|una?) +"
         r"(?:maleta|bolso|mochila|equipaje|bicicleta|coche|reloj|móvil|teléfono|ordenador) +"
         + _MARK
-        + r"\b"
+        + rf"\b(?: +(?:{ES_COLOR})\b)?"
     ),
 }
 # Model names need not be in a brand list. Limit the implicit noun to an
@@ -434,7 +436,7 @@ def named_item(text, span, lang):
 
 # Only these ordinary damage phrases may be retained as a unit at the end
 # of a predicted description. A damaged item is often the basis of a dispute.
-DAMAGE_TAIL = re.compile(
+_DAMAGE_PHRASE = (
     rf" +(?:with (?:a |the )?(?:(?:{_EN_CONDITION}) "
     r"(?:handles?|wheels?|straps?|zippers?|zips?|clasps?|locks?|lids?|linings?|legs?|doors?|bridges?|hinges?|strings?|"
     r"frames?|seats?|shades?|glass|pedals?|chains?|drawers?|keys?|corners?|brakes?)|"
@@ -444,6 +446,15 @@ DAMAGE_TAIL = re.compile(
     rf"(?:{_SV_DEFECT}))|"
     r"con (?:el |la |los |las |una? )?(?:(?:asas?|ruedas?|cierres?|cremalleras?|correas?|tapas?|hebillas?|patas?|puertas?|"
     r"cuadros?|marcos?|asientos?|pantallas?|cristal(?:es)?|pedal(?:es)?|cadenas?|bisagras?|frenos?|cajón|llaves?) "
-    rf"(?:{_ES_CONDITION})|(?:{_ES_DEFECT})))$",
+    rf"(?:{_ES_CONDITION})|(?:{_ES_DEFECT})))"
+)
+DAMAGE_TAIL = re.compile(_DAMAGE_PHRASE + "$", re.I)
+# Keep claims about a defect when the noun phrase is the subject. A
+# decorative continuation after the defect still needs review.
+DAMAGE_CLAUSE = re.compile(
+    _DAMAGE_PHRASE
+    + r"(?=$| +(?:is|was|has|needs?|arrived|broke|fell|went|costs?|remains?|will|should|must|"
+    r"gick sönder|kom|är|var|har|behöver|försvann|kostar|ska|måste|"
+    r"necesita|llegó|está|es|tiene|se rompió|desapareció|cuesta|debe)\b)",
     re.I,
 )

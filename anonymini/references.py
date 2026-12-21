@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, NOUNS, SV_SUBJECT, detail_kind, named_item, vehicle_at
+from .descriptions import BRANDED, ES_COLOR, NOUNS, SV_SUBJECT, detail_kind, named_item, vehicle_at
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -25,15 +25,15 @@ _ALIASES = {
 _SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil|stol|klocka|kista|släp|rullstol|vattenkokare|verktygslåda|jacka|skrivbord|fordon|instrument|bänk"
 _COLORS = {
     "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold|navy|tan|cream",
-    "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|orangea|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
-    "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada",
+    "sv": "blå(?:a|tt)?|grön[at]?|röda?|rött|gul[at]?|orangea?|svarta?|vit[at]?|grå(?:a|tt)?|lila|brun[at]?|rosa",
+    "es": ES_COLOR,
 }
 # Only ordinary shade modifiers can cross a hyphen. Do not take the
 # last word in a model name, or "blue" from "non-blue", as a colour.
 _SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
 _SHADES = {
     "en": _SHADE,
-    "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|grön|gul|grå))?",
+    "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|rött|grön|gul|grå))?",
     "es": "",
 }
 _COLOR_WORD = {
@@ -41,26 +41,29 @@ _COLOR_WORD = {
     for lang, colors in _COLORS.items()
 }
 _BRAND_TAIL = {
-    lang: re.compile(rf" +(?:{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)")
+    lang: re.compile(
+        (r" +(?!I['’](?:m|ve|ll|d)\b)" if lang == "en" else r" +")
+        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[A-ZÀ-ÖØ-Þ][^\s.,?!;:]+)"
+    )
     for lang, colors in _COLORS.items()
 }
 # Only treat a lone colour as a reference at a phrase boundary. A following
 # noun may describe another item ("den gröna lampan", "la roja camisa").
 _ELLIPSIS = {
-    "en": re.compile(rf"\bthe +(?:{_COLORS['en']}) +one\b", re.I),
-    "sv": re.compile(rf"\b(?:den|det) +(?:{_COLORS['sv']})\b", re.I),
+    "en": re.compile(rf"\bthe +{_SHADES['en']}(?:{_COLORS['en']}) +one\b", re.I),
+    "sv": re.compile(rf"\b(?:den|det) +{_SHADES['sv']}(?:{_COLORS['sv']})\b", re.I),
     "es": re.compile(rf"\b(?:el|la) +(?:{_COLORS['es']})\b", re.I),
 }
 _REF = {
     "en": re.compile(
-        rf"\b(?:the|this|that|my|your|our|their|his|her|a|an|another|the other) +(?:(?:{_COLORS['en']}) +)?"
+        rf"\b(?:the|this|that|my|your|our|their|his|her|a|an|another|the other) +(?:{_SHADES['en']}(?:{_COLORS['en']}) +)?"
         rf"(?:{_ALIASES['en']})\b|{_ELLIPSIS['en'].pattern}",
         re.I,
     ),
     "sv": re.compile(
-        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
+        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?)?"
         rf"(?:{_ALIASES['sv']})\b|"
-        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett|ingen|inget|annan|annat|andra) +(?:(?:{_COLORS['sv']}) +)?"
+        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|vårt|deras|en|ett|ingen|inget|annan|annat|andra) +(?:{_SHADES['sv']}(?:{_COLORS['sv']}) +)?"
         rf"(?:{_SV_OWNED})\b|{_ELLIPSIS['sv'].pattern}",
         re.I,
     ),
@@ -118,10 +121,12 @@ _AFTER = {
 
 # Only skip known modifier constructions. A closing quote, unknown verb or
 # a distinguishing feature following a color is not evidence of a new noun.
-_SV_PRE_MODIFIER = re.compile(rf"\b(?:andra|annat|annan|{_COLORS['sv']}) +$", re.I)
+_SV_PRE_MODIFIER = re.compile(
+    rf"\b(?:andra|annat|annan|{_SHADES['sv']}(?:{_COLORS['sv']})) +$", re.I
+)
 _MODIFIER = {
     "sv": re.compile(
-        rf"^(?:(?:,| +(?:och|eller)) +(?:{_COLORS['sv']}))? +(?:färg(?:en)?|nyans(?:en)?|lampan|tröjan|skjortan|jackan|dörren|väggen|stolen|huset)\b",
+        rf"^(?:(?:,| +(?:och|eller)) +{_SHADES['sv']}(?:{_COLORS['sv']}))? +(?:färg(?:en)?|nyans(?:en)?|lampan|tröjan|skjortan|jackan|dörren|väggen|stolen|huset)\b",
         re.I,
     ),
     "es": re.compile(
@@ -144,12 +149,12 @@ def _article(value, lang):
         return "the"
     first = value.split(" ", 1)[0]
     if lang == "sv":
-        if first in {"mitt", "ditt", "ett", "det"}:
+        if first in {"mitt", "ditt", "vårt", "ett", "det"}:
             return "det"
-        if first in {"min", "din", "en", "den"}:
+        if first in {"min", "din", "vår", "en", "den"}:
             return "den"
-    elif first in {"el", "un", "ese", "la", "una", "esa"}:
-        return "el" if first in {"el", "un", "ese"} else "la"
+    elif first in {"el", "un", "ese", "nuestro", "la", "una", "esa", "nuestra"}:
+        return "el" if first in {"el", "un", "ese", "nuestro"} else "la"
     head = re.split(r"\b(?:med|con|que|de)\b", value, maxsplit=1)[0]
     other = _SECOND_GENDER[lang].search(head)
     return ("det" if other else "den") if lang == "sv" else ("el" if other else "la")
@@ -222,7 +227,15 @@ def _color(value, lang):
         return ""
     color = m["hue"].replace("grey", "gray")
     if lang == "sv" and color not in {"lila", "rosa"}:
-        color = color.removesuffix("a")
+        color = {
+            "blått": "blå",
+            "grönt": "grön",
+            "rött": "röd",
+            "gult": "gul",
+            "vitt": "vit",
+            "grått": "grå",
+            "brunt": "brun",
+        }.get(color, color.removesuffix("a"))
     return color
 
 
@@ -428,15 +441,21 @@ def object_links(view, groups):
             if kind not in NOUNS and not (ellipsis or brand):
                 continue
             short = bool(brand or _REF[lang].fullmatch(value))
-            # The mark and any following model tokens carry no colour
-            # information. Keep explicit colours *before* a proper name.
+            # Model names carry no colour information. In Spanish, only a
+            # lowercase colour directly after the mark can also be evidence.
             branded = named_item(text, s, lang)
-            head = clean(raw.partition(branded["mark"])[0]) if branded else value
+            head = value
+            if branded:
+                before, _, after = raw.partition(branded["mark"])
+                head = clean(before)
+                if lang == "es" and after.startswith(" ") and _COLOR_WORD[lang].match(after, 1):
+                    head += after
             color = "" if brand else _color(head, lang)
             if (
                 annotated
                 and BRANDED[lang].fullmatch(raw)
-                and _BRAND_TAIL[lang].match(text[s.end :])
+                and (tail := _BRAND_TAIL[lang].match(text, s.end))
+                and not any(t.start == tail.start("token") and t.end >= tail.end() for t in spans)
             ):
                 raise Reject("recognition")
             if (

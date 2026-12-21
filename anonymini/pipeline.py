@@ -9,6 +9,7 @@ from .amounts import corroborate_amounts, offers
 from .audit import residual, validate_envelope
 from .descriptions import (
     BY_NOUN,
+    DAMAGE_CLAUSE,
     DAMAGE_TAIL,
     DETAIL_LABEL,
     PRODUCT_HEAD,
@@ -44,9 +45,10 @@ PROTECTED = re.compile(
     r"accept\w*|withdr\w*|draft|review\w*|declin\w*|ow(?:e[ds]?|ing)|paid|pay|will|can|"
     r"promis(?:e[sd]?|ing)|lovar|lovat|lovades?|löften?|promet\w*|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
-    r"föresl(?:å|og|ag)\w*|erbjud\w*|erbjöd\w*|accepter\w*|avböj\w*|bestri[dt]\w*|återkall\w*|"
+    r"föresl(?:å|og|ag)\w*|erbjud\w*|erbjöd\w*|accepter\w*|avböj\w*|bestri[dt]\w*|bestred|återkall\w*|"
     r"utkast\w*|samtyck\w*|betal\w*|skyldig[a]?|underteckn\w*|signer\w*|lovade|"
-    r"propon\w*|propus\w*|propuest[ao]s?|ofrec\w*|ofert[ao]s?|acuerd\w*|acord\w*|consient\w*|"
+    r"propon\w*|propus\w*|propuest[ao]s?|ofre(?:c|zc)\w*|ofert[ao]s?|acuerd\w*|"
+    r"acord(?:ar\w*|a(?:mos|steis|ste|ban?|bas|ndo|d[oa]s?)|emos|éis|é|ó)|cons(?:ient|int)\w*|"
     r"aprob\w*|aprueb\w*|neg(?:ar|ué|ó|ado|ada|amos)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
     r"pag(?:ar\w*|[oaéó]|amos|aron|ué|ues?|ad[oa]s?)|deb(?:[oe]|en|emos|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|rechaz\w*|firm\w*|borrador)\b",
@@ -112,7 +114,7 @@ _DANGLING = re.compile(
 def unfinished_object(text):
     for match in ATTACHED_DETAIL.finditer(text):
         phrase = re.split(r"[.,!?;:]", text[match.start("tail") :], maxsplit=1)[0]
-        if not DAMAGE_TAIL.fullmatch(phrase):
+        if not DAMAGE_CLAUSE.match(phrase):
             return True
     return False
 

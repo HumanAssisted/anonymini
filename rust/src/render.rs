@@ -380,7 +380,7 @@ impl<'a> Renderer<'a> {
                 .split(['.', ',', '!', '?', ';', ':'])
                 .next()
                 .unwrap_or_default();
-            if !p.regex["DAMAGE_TAIL"].full(phrase)? {
+            if !p.regex["DAMAGE_CLAUSE"].begins(phrase)? {
                 return Err("recognition");
             }
         }

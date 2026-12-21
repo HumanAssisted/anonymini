@@ -3,7 +3,7 @@
 use crate::{
     Checked, View,
     descriptions::{detail_kind, named_item, vehicle},
-    policy::{Policy, rx, whole},
+    policy::{Policy, field, rx, whole},
     schema::{Span, checked, clean, key},
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,10 +22,10 @@ fn article(p: &Policy, value: &str, lang: &str) -> Checked<&'static str> {
     }
     let first = value.split_whitespace().next().unwrap_or_default();
     match (lang, first) {
-        ("sv", "mitt" | "ditt" | "ett" | "det") => return Ok("det"),
-        ("sv", "min" | "din" | "en" | "den") => return Ok("den"),
-        ("es", "el" | "un" | "ese") => return Ok("el"),
-        ("es", "la" | "una" | "esa") => return Ok("la"),
+        ("sv", "mitt" | "ditt" | "vårt" | "ett" | "det") => return Ok("det"),
+        ("sv", "min" | "din" | "vår" | "en" | "den") => return Ok("den"),
+        ("es", "el" | "un" | "ese" | "nuestro") => return Ok("el"),
+        ("es", "la" | "una" | "esa" | "nuestra") => return Ok("la"),
         _ => {}
     }
     let end = rx!(r"\b(?:med|con|que|de)\b")
@@ -97,8 +97,19 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<String> {
         .ok_or("model")?
         .as_str()
         .replace("grey", "gray");
-    if lang == "sv" && !matches!(color.as_str(), "lila" | "rosa") && color.ends_with('a') {
-        color.pop();
+    if lang == "sv" {
+        color = match color.as_str() {
+            "blått" => "blå",
+            "grönt" => "grön",
+            "rött" => "röd",
+            "gult" => "gul",
+            "vitt" => "vit",
+            "grått" => "grå",
+            "brunt" => "brun",
+            "lila" | "rosa" => &color,
+            _ => color.strip_suffix('a').unwrap_or(&color),
+        }
+        .to_owned();
     }
     Ok(color)
 }
@@ -370,22 +381,36 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 continue;
             }
             let short = brand.is_some() || common;
-            // Brand and model tokens cannot establish a colour reference.
-            // An explicit colour before the mark is still evidence.
+            // Exclude brand and model tokens. A lowercase Spanish colour
+            // can also occur immediately after a proper name.
             let branded = named_item(p, text, s, lang)?;
             let tint = if brand.is_some() {
                 String::new()
             } else if let Some(mark) = branded {
-                let (head, _) = raw.split_once(mark).ok_or("model")?;
-                color(p, &clean(head), lang)?
+                let (before, after) = raw.split_once(mark).ok_or("model")?;
+                let mut head = clean(before);
+                if lang == "es"
+                    && let Some(suffix) = after.strip_prefix(' ')
+                    && p.local("COLOR", lang)?.begins(suffix)?
+                {
+                    head.push_str(after);
+                }
+                color(p, &head, lang)?
             } else {
                 color(p, &value, lang)?
             };
             if annotated
                 && p.local("BRANDED", lang)?.full(raw)?
-                && p.local("BRAND_TAIL", lang)?.begins(&text[s.end..])?
+                && let Some(tail) = p.local("BRAND_TAIL", lang)?.captures(&text[s.end..])?
+                && whole(&tail)?.start() == 0
             {
-                return Err("recognition");
+                let token = field(&tail, "token")?;
+                if !spans
+                    .iter()
+                    .any(|t| t.start == s.end + token.start() && t.end >= s.end + token.end())
+                {
+                    return Err("recognition");
+                }
             }
             if lang == "sv"
                 && short
