@@ -1,0 +1,281 @@
+"""Compare the same stratified serial sample across six systems. Export counts only."""
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+from research.corpus import digest
+from research.scale import SEEDS
+
+from . import compare, stratified
+from .diagnostics import write_new
+from .experiment import provenance, read
+from .field import REASONS
+from .sources import CROSSWALK, documents
+
+SYSTEMS = ("rules", "270m-original", "1b-original", "270m-expanded", "1b-expanded", "e2b-expanded")
+PAIRS = (
+    *(("rules", key) for key in SYSTEMS[1:]),
+    ("270m-original", "270m-expanded"),
+    ("1b-original", "1b-expanded"),
+    ("270m-original", "1b-original"),
+    ("270m-expanded", "1b-expanded"),
+    ("270m-expanded", "e2b-expanded"),
+    ("1b-expanded", "e2b-expanded"),
+)
+METRICS = ("full", "full_no_probe", "incomplete", "with_probe", "negative_untouched")
+PAIRED = set(
+    "positive negative negative_returned_gains negative_returned_losses "
+    "negative_untouched_gains negative_untouched_losses both_negative_returned "
+    "new_incomplete resolved_incomplete abstain_to_incomplete incomplete_to_abstain "
+    "new_probe_return resolved_probe_return abstain_to_probe_return probe_return_to_abstain "
+    "full_gains full_losses full_no_probe_gains full_no_probe_losses returned_gains "
+    "returned_losses both_returned full_gains_on_both full_losses_on_both both_targets "
+    "left_covered right_covered left_full right_full left_probes right_probes".split()
+)
+
+
+def unpack(row, doc, passed):
+    if (
+        not isinstance(row, list)
+        or len(row) != len(stratified.ROW)
+        or any(type(n) is not int or n < 0 for n in row)
+    ):
+        raise ValueError("invalid sample row")
+    c = Counter(dict(zip(stratified.ROW, row, strict=True)))
+    c.update(
+        documents=1,
+        positive_returned=c["positive"] * c["returned"],
+        returned_targets=c["targets"] * c["returned"],
+        full_no_probe=int(c["full"] and not c["with_probe"]),
+    )
+    if (
+        c["positive"] != int(bool(doc.marks))
+        or c["targets"] != len(doc.marks)
+        or c["risk_label"] != int(doc.risk_label)
+        or c["screen_passed"] != int(passed)
+        or c["returned"] > c["screen_passed"]
+        or c["covered"] > c["returned_targets"]
+        or c["full"] != int(c["positive"] and c["covered"] == c["targets"])
+        or c["with_probe"] > c["positive_returned"]
+        or c["negative_untouched"] > c["returned"] - c["positive_returned"]
+    ):
+        raise ValueError("inconsistent sample row")
+    c["incomplete"] = c["positive_returned"] - c["full"]
+    return c
+
+
+def checked_rows(part, docs, screening):
+    rows = []
+    totals = defaultdict(Counter)
+    for doc, passed, row in zip(docs, screening, part["rows"], strict=True):
+        c = unpack(row, doc, passed)
+        rows.append(c)
+        for key in stratified.reporting_groups(doc, c):
+            totals[key].update(c)
+    if set(totals) != set(part["scores"]) or not part["by_kind"].keys() <= CROSSWALK.keys():
+        raise ValueError("unrecognized group")
+    for counts in part["by_kind"].values():
+        compare.checked_counts(counts, compare.KIND_FIELDS)
+    compare.checked_counts(part["refusals"], REASONS)
+    for key, counts in part["scores"].items():
+        values = compare.checked_counts(counts, compare.FIELDS | {"eligible_paragraphs"})
+        if any(values[k] != n for k, n in totals[key].items() if k != "incomplete"):
+            raise ValueError("inconsistent sample totals")
+    return rows
+
+
+def load_run(root, name, docs, screening, common):
+    mode = "paired" if name == "e2b-expanded" else "sample"
+    path = root / f"{name}-{mode}"
+    if path.is_symlink():
+        raise ValueError("invalid run directory")
+    header = read(path / "run.json")
+    env = header["provenance"]
+    compare.check_header(env)
+    model = env["model"]
+    size = name.split("-")[0]
+    signature = digest([common["implementation"], env, common["audit"], common["data"]])
+    expected = {
+        **common,
+        "provenance": env,
+        "model": size,
+        "adapter": model.get("adapter_sha256"),
+        "signature": signature,
+        "scope": mode,
+        "paired_digest": None,
+    }
+    if (
+        digest(header) != digest(expected)
+        or env["implementation"] != provenance()
+        or model["size"] != size
+        or ("supplement" in model) != name.endswith("-expanded")
+        or (size != "rules" and (model["seed"] != SEEDS[0] or model["limits"] != env["limits"]))
+    ):
+        raise ValueError("wrong sample or model")
+    rows = []
+    parts = []
+    for i in range(0, len(docs), stratified.BLOCK):
+        block = read(path / f"{i // stratified.BLOCK:04d}.json")
+        section = slice(i, i + stratified.BLOCK)
+        key = digest([header, i, stratified.order_digest(docs[section])])
+        result = block["result"]
+        if block["digest"] != digest([key, result]):
+            raise ValueError("damaged sample block")
+        rows.extend(checked_rows(result, docs[section], screening[section]))
+        parts.append(result)
+    summary = stratified.summarize(parts, mode, size == "rules")
+    report = {
+        "run": header,
+        "mode": mode,
+        "signature": signature,
+        "result": summary,
+        "digest": digest([mode, signature, summary]),
+    }
+    if digest(read(path / "complete.json")) != digest(report):
+        raise ValueError("inconsistent sample summary")
+    # Only whitelisted names and numeric fields from the local results are released.
+    return env, rows, {k: summary[k] for k in ("scores", "by_kind", "refusals")}
+
+
+def check_models(headers):
+    adapters = set()
+    fits = {}
+    for name, env in headers.items():
+        if any(env[k] != headers["rules"][k] for k in ("python", "pyarrow", "limits", "hardware")):
+            raise ValueError("mixed evaluation environments")
+        if name == "rules":
+            continue
+        model = env["model"]
+        if model["adapter_sha256"] in adapters:
+            raise ValueError("repeated adapter")
+        adapters.add(model["adapter_sha256"])
+        edition = name.split("-")[1]
+        training = (model["train_sha256"], model.get("supplement"))
+        if fits.setdefault(edition, training) != training:
+            raise ValueError("different training data")
+        if any(
+            model[k] != headers["270m-original"]["model"][k]
+            for k in (
+                "validation_sha256",
+                "review_sha256",
+                "validation_review_sha256",
+                "runtime",
+                "batch_size",
+                "threads",
+                "recipe",
+                "rank",
+                "fit_limits",
+            )
+        ):
+            raise ValueError("mixed fit settings")
+    if fits["original"][0] == fits["expanded"][0]:
+        raise ValueError("repeated training data")
+
+
+def compare_rows(docs, left, right):
+    """Keep translations, paired interventions and rows from one template together."""
+    groups = defaultdict(Counter)
+    langs = defaultdict(set)
+    changes = defaultdict(Counter)
+    for doc, before, after in zip(docs, left, right, strict=True):
+        delta = compare.compare_row(before, after)
+        for key in stratified.reporting_groups(doc, before):
+            changes[key].update({k: v for k, v in delta.items() if k in PAIRED})
+        index = doc.source, doc.group
+        langs[index].add(doc.language)
+        groups[index].update(positive=before["positive"], negative=1 - before["positive"])
+        groups[index].update({k: after[k] - before[k] for k in METRICS})
+
+    strata = defaultdict(list)
+    for index in sorted(groups):
+        v = groups[index]
+        strata[index[0], tuple(sorted(langs[index]))].append(
+            [v["positive"], v["negative"], *(v[k] for k in METRICS)]
+        )
+    rng = np.random.default_rng(compare.RNG)
+    observed = np.zeros(2 + len(METRICS), dtype=np.int64)
+    draws = np.zeros((compare.SAMPLES, len(observed)), dtype=np.int64)
+    for name in sorted(strata):
+        values = np.asarray(strata[name], dtype=np.int64)
+        observed += values.sum(axis=0)
+        for i in range(0, len(draws), 32):
+            block = draws[i : i + 32]
+            indices = rng.integers(0, len(values), size=(len(block), len(values)))
+            block += values[indices].sum(axis=1)
+
+    def points(x):
+        return round(100 * float(x), 4)
+
+    effects = {}
+    for i, key in enumerate(METRICS, 2):
+        divisor = 1 if key == "negative_untouched" else 0
+        interval = None
+        if draws[:, divisor].all():
+            bounds = np.quantile(draws[:, i] / draws[:, divisor], [0.025, 0.975])
+            interval = list(map(points, bounds))
+        effects[key] = {
+            "change_pp": points(observed[i] / observed[divisor]) if observed[divisor] else None,
+            "ci95_pp": interval,
+        }
+    return {"transitions": dict(changes), "effects": effects}
+
+
+def report(root, docs, audit):
+    compare.check_selection(audit)
+    design = []
+    docs = stratified.sample(docs, design)
+    if len(docs) != stratified.SHAPES["sample"][0]:
+        raise ValueError("unexpected sample size")
+    common = {
+        "audit": audit,
+        "implementation": stratified.implementation(),
+        "sample_design": design,
+        "data": stratified.order_digest(docs),
+        "count": len(docs),
+    }
+    screening = list(map(bool, stratified.inputs(docs)))
+    headers, rows, summaries = {}, {}, {}
+    for name in SYSTEMS:
+        env, rows[name], summaries[name] = load_run(root, name, docs, screening, common)
+        headers[name] = env
+        if name != "rules":
+            summaries[name]["adapter_sha256"] = env["model"]["adapter_sha256"]
+    check_models(headers)
+    return {
+        "population": "unweighted_sample",
+        "design": design,
+        "documents": len(docs),
+        "groups": sum(d["selected_groups"] for d in design),
+        "implementation": common["implementation"],
+        "sample_sha256": common["data"],
+        "bootstrap": {
+            "seed": compare.RNG,
+            "draws": compare.SAMPLES,
+            "unit": "source group",
+            "strata": "source and set of group languages",
+            "note": "Paired, conditional on one fitted seed. Unweighted. Percentile intervals, no multiplicity correction. Only negative_untouched uses negative documents as the denominator.",
+        },
+        "systems": summaries,
+        "paired": {f"{b}_minus_{a}": compare_rows(docs, rows[a], rows[b]) for a, b in PAIRS},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--runs", type=Path, required=True)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    audit = {}
+    selected = list(documents(args.data, audit))
+    result = report(args.runs, selected, audit)
+    write_new(args.output, result)
+    print(json.dumps({k: v["scores"]["all"]["counts"] for k, v in result["systems"].items()}))
+
+
+if __name__ == "__main__":
+    main()

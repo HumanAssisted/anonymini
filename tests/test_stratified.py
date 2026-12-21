@@ -72,7 +72,9 @@ class SampleTests(unittest.TestCase):
         )
         self.assertEqual(groups["mozilla"]["stride"], 4)
         self.assertEqual(groups["maskera"]["stride"], 1)
-        self.assertEqual(set(chosen), set(sample(list(reversed(docs)))))
+        reversed_design = []
+        self.assertEqual(set(chosen), set(sample(list(reversed(docs)), reversed_design)))
+        self.assertEqual(strata, reversed_design)
         self.assertEqual(
             Counter(d.source for d in chosen), {"finance": 8, "maskera": 12, "mozilla": 5}
         )
@@ -93,6 +95,10 @@ class SampleTests(unittest.TestCase):
         paired = block_results(items, model, "paired", check)
         batched = block_results(items, model, "batch", check)
         self.assertEqual(serial["refusals"]["size"], 1)
+        self.assertEqual(serial["rows"], paired["rows"])
+        self.assertNotIn("rows", batched)
+        self.assertEqual(len(serial["rows"]), len(items))
+        self.assertTrue(all(type(x) is int for row in serial["rows"] for x in row))
         self.assertEqual(paired["parity"]["compared"], 3)
         self.assertEqual(paired["parity"]["changed_calls"], 0)
         self.assertEqual(paired["parity"]["changed_metrics"], 0)
@@ -183,13 +189,28 @@ class SampleTests(unittest.TestCase):
             "digest": digest(["paired", "fixed", result]),
         }
         verify_gate(reference, "fixed")
-        args = Namespace(size="270m", expected_sha256="f" * 64)
+        from research.resources import runtime_limits
+
+        args = Namespace(size="270m", expected_sha256="f" * 64, supplement=False)
         reference["run"] = {
             "model": args.size,
             "adapter": args.expected_sha256,
             "implementation": "A",
+            "provenance": {"model": {}, "limits": runtime_limits()},
         }
         preflight(reference, args, "A")
+        args.supplement = True
+        with self.assertRaisesRegex(ValueError, "different paired"):
+            preflight(reference, args, "A")
+        args.supplement = False
+        with patch.dict(reference["run"]["provenance"], limits={}), self.assertRaises(ValueError):
+            preflight(reference, args, "A")
+        for bad in ({}, {"scores": None}, result | {"parity": None}):
+            with (
+                patch.dict(reference, result=bad, digest=digest(["paired", "fixed", bad])),
+                self.assertRaises(ValueError),
+            ):
+                verify_gate(reference, "fixed")
         for key in reference["run"]:
             with patch.dict(reference["run"], {key: "different"}), self.assertRaises(ValueError):
                 preflight(reference, args, "A")
@@ -276,6 +297,7 @@ class SampleTests(unittest.TestCase):
             self.assertEqual(report["result"]["peak_mib"], 420)
             self.assertEqual(report["result"]["population"], "unweighted_sample")
             self.assertNotIn(docs[0].text, str(report))
+            self.assertNotIn("rows", report["result"])
             final.unlink()
             args.resume = True
             trial(*run)
@@ -283,6 +305,11 @@ class SampleTests(unittest.TestCase):
             final.unlink()
             block = args.output / "0000.json"
             data = json.loads(block.read_text())
+            data["result"]["rows"][0][0] = 1
+            block.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "corrupted block"):
+                trial(*run)
+            data["result"]["rows"][0][0] = 0
             data["result"]["peak_mib"] = 0
             block.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "corrupted block"):
@@ -291,3 +318,42 @@ class SampleTests(unittest.TestCase):
             block.symlink_to(args.output / "missing")
             with self.assertRaisesRegex(ValueError, "symlink"):
                 trial(*run)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "needs pyarrow for run metadata")
+    def test_only_matching_paired_reference_unlocks_batch(self):
+        from evaluation.stratified import SHAPES, implementation, preflight, trial
+
+        docs = [doc("Can we talk?", source="maskera", language="sv")]
+        version = implementation()
+        shape = (1, 0, 0, 1, 1)
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(SHAPES, paired=shape, batch=shape),
+            patch("evaluation.experiment.authored_keys", return_value=set()),
+            patch("evaluation.experiment.dialogue_keys", return_value=set()),
+            patch("evaluation.compare.check_header"),
+            redirect_stdout(io.StringIO()),
+        ):
+            args = Namespace(
+                mode="paired",
+                output=Path(temp) / "pair",
+                resume=False,
+                expected_sha256="a" * 64,
+                size="e2b",
+                supplement=True,
+            )
+            meta = {"size": args.size, "adapter_sha256": args.expected_sha256, "supplement": {}}
+            run = (args, NoSpans(), meta, check, version, docs, {})
+            trial(*run)
+            args.paired = args.output / "complete.json"
+            reference = json.loads(args.paired.read_text())
+            args.mode = "batch"
+            args.output = Path(temp) / "batch"
+            preflight(reference, args, version)
+            with self.assertRaisesRegex(ValueError, "different paired inputs"):
+                trial(*run[:-1], {"other": 1})
+            trial(*run)
+            done = json.loads((args.output / "complete.json").read_text())
+            self.assertEqual(done["run"]["paired_digest"], reference["digest"])
+            self.assertEqual(done["result"]["population"], "full_selection")
+            self.assertNotIn("rows", json.loads((args.output / "0000.json").read_text())["result"])

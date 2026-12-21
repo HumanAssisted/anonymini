@@ -1,0 +1,144 @@
+"""Synthetic replays for paired sampling, uncertainty and public output limits."""
+
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from evaluation.sources import Document, Mark
+from tests.test_stratified import HAS_MODEL, NoSpans, check, doc
+
+
+def item(group="g", language="en"):
+    return Document("maskera", language, "Does this work?", group, (Mark(5, 9, "UNTYPED"),))
+
+
+@unittest.skipUnless(HAS_MODEL, "requires model extras")
+class SampleComparisons(unittest.TestCase):
+    def test_clustered_changes_across_languages_and_undefined_controls(self):
+        from evaluation.sample_compare import compare_rows, unpack
+
+        docs = [item(g, lang) for g in ("one", "two") for lang in ("sv", "en")]
+        good = unpack([1, 1, 1, 0, 1, 1, 1, 0, 0], docs[0], True)
+        exposed = unpack([1, 1, 1, 0, 1, 0, 0, 1, 0], docs[0], True)
+        refused = unpack([1, 1, 1, 0, 0, 0, 0, 0, 0], docs[0], True)
+        before = [refused, good, refused, good]
+        after = [good, exposed, good, exposed]
+        result = compare_rows(docs, before, after)
+        self.assertEqual(result, compare_rows(docs, before, after))
+        changes = result["transitions"]["all"]
+        self.assertEqual(changes["full_gains"], 2)
+        self.assertEqual(changes["full_losses"], 2)
+        self.assertEqual(changes["new_probe_return"], 2)
+        self.assertEqual(result["transitions"]["sv"]["both_returned"], 0)
+        # If translations had been resampled separately, the interval would widen.
+        self.assertEqual(result["effects"]["full"]["ci95_pp"], [0, 0])
+        self.assertEqual(result["effects"]["incomplete"]["change_pp"], 50)
+        self.assertIsNone(result["effects"]["negative_untouched"]["ci95_pp"])
+        varied = compare_rows(docs, [refused] * 4, [good, good, exposed, exposed])
+        self.assertEqual(varied["transitions"]["all"]["abstain_to_probe_return"], 2)
+        self.assertEqual(varied["effects"]["full"]["ci95_pp"], [0, 100])
+
+    def test_outcomes_are_bound_to_docs_and_group_totals(self):
+        from evaluation.sample_compare import checked_rows, unpack
+        from evaluation.stratified import block_results
+
+        docs = [item()]
+        part = block_results(docs, None, "sample", check)
+        checked_rows(part, docs, [True])
+        with self.assertRaises(ValueError):
+            checked_rows(part, docs, [False])
+        for col in range(9):
+            row = part["rows"][0].copy()
+            row[col] = 2
+            with self.subTest(col=col), self.assertRaises(ValueError):
+                unpack(row, docs[0], True)
+        with patch.dict(part["by_kind"], private={"targets": 0}), self.assertRaises(ValueError):
+            checked_rows(part, docs, [True])
+        part["scores"]["all"]["full"] += 1
+        with self.assertRaisesRegex(ValueError, "sample totals"):
+            checked_rows(part, docs, [True])
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "needs pyarrow for run metadata")
+    def test_compare_all_systems_without_releasing_internals(self):
+        from evaluation import sample_compare, stratified
+        from research.resources import runtime_limits
+
+        docs = [item(), doc("Can we talk?", group="private_key", source="maskera")]
+        shape = (2, 1, 1, 2, 2)
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(stratified.SHAPES, paired=shape, sample=shape),
+            patch("evaluation.experiment.authored_keys", return_value=set()),
+            patch("evaluation.experiment.dialogue_keys", return_value=set()),
+            patch("evaluation.compare.check_header"),
+            patch("evaluation.compare.check_selection"),
+            redirect_stdout(io.StringIO()),
+        ):
+            version = stratified.implementation()
+            root = Path(temp)
+            for i, name in enumerate(sample_compare.SYSTEMS):
+                mode = "paired" if name == "e2b-expanded" else "sample"
+                args = Namespace(mode=mode, output=root / f"{name}-{mode}", resume=False)
+                meta = {"size": name.split("-")[0]}
+                if i:
+                    meta.update(
+                        dict.fromkeys(
+                            (
+                                "validation_sha256",
+                                "review_sha256",
+                                "validation_review_sha256",
+                                "runtime",
+                                "batch_size",
+                                "threads",
+                                "recipe",
+                                "rank",
+                                "fit_limits",
+                            ),
+                            1,
+                        )
+                    )
+                    meta.update(
+                        seed=1729,
+                        adapter_sha256=str(i) * 64,
+                        limits=runtime_limits(),
+                        train_sha256="a" * 64,
+                    )
+                    if name.endswith("-expanded"):
+                        meta.update(supplement={}, train_sha256="b" * 64)
+                stratified.trial(args, NoSpans() if i else None, meta, check, version, docs, {})
+            result = sample_compare.report(root, docs, {})
+            self.assertEqual(len(result["paired"]), len(sample_compare.PAIRS))
+            self.assertEqual(result["groups"], 2)
+            for bad in (docs[0].text, docs[1].text, "private_key", '"rows"', '"provenance"'):
+                self.assertNotIn(bad, json.dumps(result))
+            headers = {
+                name: json.loads((root / f"{name}-sample/run.json").read_text())["provenance"]
+                for name in sample_compare.SYSTEMS[:-1]
+            }
+            headers["1b-expanded"]["model"]["adapter_sha256"] = "1" * 64
+            with self.assertRaisesRegex(ValueError, "repeated adapter"):
+                sample_compare.check_models(headers)
+            head = args.output / "run.json"
+            original = head.read_text()
+            for k, v in (("scope", "batch"), ("sample_design", []), ("paired_digest", "x")):
+                head.write_text(json.dumps(json.loads(original) | {k: v}))
+                with self.assertRaisesRegex(ValueError, "wrong sample"):
+                    sample_compare.report(root, docs, {})
+            info = json.loads(original)
+            del info["provenance"]["model"]["supplement"]
+            head.write_text(json.dumps(info))
+            with self.assertRaisesRegex(ValueError, "wrong sample"):
+                sample_compare.report(root, docs, {})
+            head.write_text(original)
+            block = args.output / "0000.json"
+            data = json.loads(block.read_text())
+            data["result"]["rows"][0][0] = 0
+            block.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "damaged sample block"):
+                sample_compare.report(root, docs, {})

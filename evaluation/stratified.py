@@ -18,7 +18,8 @@ from .hardware import hardware, python_version
 from .sources import documents, fingerprint
 
 # One document may contain several paragraphs. A bounded block may be retried after
-# memory pressure. Only counters and the digest covering the whole block leave RAM.
+# memory pressure. Sample blocks retain integer counts in input order for paired
+# comparisons. No identifiers, per-item hashes or source strings are recorded.
 BLOCK = 64
 BATCH = 8
 SHAPES = {
@@ -27,6 +28,17 @@ SHAPES = {
     "batch": (24679, 23162, 149278, 13726, 26596),
 }
 FACTS = ("documents", "positive", "targets", "screen_passed", "eligible_paragraphs")
+ROW = (
+    "positive",
+    "targets",
+    "screen_passed",
+    "risk_label",
+    "returned",
+    "covered",
+    "full",
+    "with_probe",
+    "negative_untouched",
+)
 
 
 def sample(docs, design=None):
@@ -39,7 +51,7 @@ def sample(docs, design=None):
     for (source, key), langs in languages.items():
         strata[source, tuple(sorted(langs))].append(key)
     selected = set()
-    for (source, languages_present), keys in strata.items():
+    for (source, languages_present), keys in sorted(strata.items()):
         stride = 1 if source == "maskera" else 16 if "en" in languages_present else 4
         n = (len(keys) + stride - 1) // stride
         ranked = sorted(keys, key=lambda key, name=source: fingerprint(name + "\0" + key))
@@ -180,6 +192,15 @@ def measured(doc, trace):
     return (counts, kinds, reason), trace.finish() if trace else []
 
 
+def reporting_groups(doc, counts):
+    groups = ["all", doc.source, doc.language, doc.source + "/" + doc.language]
+    groups.append("screen_passed" if counts["screen_passed"] else "preflight_withheld")
+    groups.append("risk_label" if counts["risk_label"] else "no_risk_label")
+    if counts["screen_passed"] and not counts["risk_label"]:
+        groups.append("unflagged_after_screen")
+    return groups
+
+
 def block_results(part, model, mode, check):
     if mode not in SHAPES or mode != "sample" and model is None:
         raise ValueError("unknown diagnostic mode")
@@ -218,19 +239,18 @@ def block_results(part, model, mode, check):
     for doc, ((counts, kinds, reason), _) in zip(part, earlier, strict=True):
         for name, measures in kinds.items():
             by_kind[name].update(measures)
-        groups = ["all", doc.source, doc.language, doc.source + "/" + doc.language]
-        groups.append("screen_passed" if counts["screen_passed"] else "preflight_withheld")
-        groups.append("risk_label" if counts["risk_label"] else "no_risk_label")
-        if counts["screen_passed"] and not counts["risk_label"]:
-            groups.append("unflagged_after_screen")
-        for key in groups:
+        for key in reporting_groups(doc, counts):
             outcomes[key].update(counts)
         if reason:
             reasons[reason] += 1
             by_language[doc.language][reason] += 1
     if outcomes["all"]["eligible_paragraphs"] != sum(map(len, views)):
         raise ValueError("screening or paragraph order changed")
+    local = {}
+    if mode != "batch":
+        local["rows"] = [[counts[k] for k in ROW] for (counts, _, _), _ in earlier]
     return {
+        **local,
         "scores": dict(outcomes),
         "refusals": reasons,
         "by_language": dict(by_language),
@@ -278,8 +298,29 @@ def summarize(parts, mode, rules):
         reasons.update(part["refusals"])
         parity.update(part["parity"])
     overall = totals["all"]
-    if sum(v["targets"] for v in by_kind.values()) != overall["targets"]:
-        raise ValueError("missing entity categories")
+    for key in (
+        "targets",
+        "returned",
+        "covered",
+        "raw_targets",
+        "raw_covered",
+        "raw_typed",
+        "raw_typed_matches",
+    ):
+        total = "returned_targets" if key == "returned" else key
+        if sum(v[key] for v in by_kind.values()) != overall[total]:
+            raise ValueError("missing entity categories")
+    completed = (
+        overall["raw_complete"] + overall["detector_failed"] + overall["supplementary_failed"]
+    )
+    attempted = overall["detector_calls"] + overall["supplementary_calls"]
+    if rules:
+        if completed or attempted:
+            raise ValueError("unexpected detector activity")
+    elif completed != overall["screen_passed"] or not (
+        overall["raw_complete"] <= attempted <= overall["eligible_paragraphs"]
+    ):
+        raise ValueError("missing detector activity")
     if tuple(overall[k] for k in FACTS) != SHAPES[mode] or (
         overall["returned"] + sum(reasons.values()) != overall["documents"]
     ):
@@ -301,7 +342,7 @@ def summarize(parts, mode, rules):
         "by_kind": dict(by_kind),
         "comparison": "Compare only identical sample selections. The sample intentionally oversamples non-English groups. Compare full runs separately.",
         "population": "full_selection" if mode == "batch" else "unweighted_sample",
-        "timing_note": "Diagnostic only. Serial precedes batching. Resource checks run at different frequencies.",
+        "timing_note": "Diagnostic only. Includes resource checks at different frequencies. No speed comparison.",
         "peak_mib": max(p["peak_mib"] for p in parts),
         "parity": parity,
         "timing": timing,
@@ -321,8 +362,18 @@ def verify_gate(reference, signature):
         or reference.get("digest") != digest(["paired", signature, result])
     ):
         raise ValueError("different paired inputs")
-    counts = Counter(result["scores"]["all"]["counts"])
-    parity = result["parity"]
+    try:
+        values = result["scores"]["all"]["counts"]
+        parity = result["parity"]
+    except (KeyError, TypeError):
+        raise ValueError("missing paired counts") from None
+    if (
+        not isinstance(values, dict)
+        or not isinstance(parity, dict)
+        or any(type(x) is not int or x < 0 for x in values.values())
+    ):
+        raise ValueError("invalid paired counts")
+    counts = Counter(values)
     if (
         tuple(counts[k] for k in FACTS) != SHAPES["paired"]
         or type(parity.get("compared")) is not int
@@ -349,8 +400,12 @@ def preflight(reference, args, revision):
     """Reject a different candidate before loading corpora or model weights."""
     verify_gate(reference, reference.get("signature") if isinstance(reference, dict) else None)
     run = reference.get("run")
+    header = run.get("provenance") if isinstance(run, dict) else None
     if (
-        not isinstance(run, dict)
+        not isinstance(header, dict)
+        or header.get("limits") != runtime_limits()
+        or not isinstance(header.get("model"), dict)
+        or ("supplement" in header["model"]) != args.supplement
         or run.get("model") != args.size
         or run.get("adapter") != args.expected_sha256
         or run.get("implementation") != revision
@@ -425,7 +480,11 @@ def trial(args, model, meta, check, start_revision, docs, audit):
             raise ValueError("unexpected symlink")
         if args.resume and path.exists():
             block = read(path)
-            if block["digest"] != digest([key, block["result"]]):
+            if (
+                not isinstance(block, dict)
+                or not isinstance(block.get("result"), dict)
+                or block.get("digest") != digest([key, block["result"]])
+            ):
                 raise ValueError("corrupted block")
             result = block["result"]
         else:
