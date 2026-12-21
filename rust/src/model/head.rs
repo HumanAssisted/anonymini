@@ -3,7 +3,7 @@ use ndarray::{
     Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1, Axis, Slice, linalg::general_mat_vec_mul,
 };
 
-use super::{WIDTH, Word, weights::Weights};
+use super::{Word, weights::Weights};
 use crate::{Checked, schema::KINDS};
 
 const PROJECTED: usize = 160;
@@ -74,8 +74,9 @@ pub(super) struct Classifier {
 }
 
 fn normalized(x: ArrayView1<'_, f32>, mut dest: ArrayViewMut1<'_, f32>) {
-    let mean = x.sum() / WIDTH as f32;
-    let variance = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / WIDTH as f32;
+    let width = x.len();
+    let mean = x.sum() / width as f32;
+    let variance = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / width as f32;
     let inv = (variance + 1e-5).sqrt().recip();
     for (d, v) in dest.iter_mut().zip(x.iter()) {
         *d = (v - mean) * inv;
@@ -83,9 +84,9 @@ fn normalized(x: ArrayView1<'_, f32>, mut dest: ArrayViewMut1<'_, f32>) {
 }
 
 impl Classifier {
-    pub(super) fn load(adapter: &Weights<'_>) -> Checked<Self> {
+    pub(super) fn load(adapter: &Weights<'_>, width: usize) -> Checked<Self> {
         Ok(Self {
-            project: adapter.matrix("project.1.weight", PROJECTED, WIDTH * 2 + 5)?,
+            project: adapter.matrix("project.1.weight", PROJECTED, width * 2 + 5)?,
             bias: adapter.vector("project.1.bias", PROJECTED)?,
             forward: Gru::load(adapter, false)?,
             reverse: Gru::load(adapter, true)?,
@@ -101,18 +102,26 @@ impl Classifier {
         last: ArrayView2<'_, f32>,
         words: &[Word],
     ) -> Checked<Matrix> {
-        let mut input = Matrix::zeros((words.len(), WIDTH * 2 + 5));
+        let width = mid.ncols();
+        if width != last.ncols()
+            || 2 * width + 5 != self.project.ncols()
+            || mid.nrows() != last.nrows()
+            || words.iter().any(|word| word.column >= mid.nrows())
+        {
+            return Err("model");
+        }
+        let mut input = Matrix::zeros((words.len(), width * 2 + 5));
         for (mut row, word) in input.outer_iter_mut().zip(words) {
             normalized(
                 mid.row(word.column),
-                row.slice_axis_mut(Axis(0), Slice::from(..WIDTH)),
+                row.slice_axis_mut(Axis(0), Slice::from(..width)),
             );
             normalized(
                 last.row(word.column),
-                row.slice_axis_mut(Axis(0), Slice::from(WIDTH..2 * WIDTH)),
+                row.slice_axis_mut(Axis(0), Slice::from(width..2 * width)),
             );
             for (i, flag) in word.shape.iter().enumerate() {
-                row[2 * WIDTH + i] = u8::from(*flag) as f32;
+                row[2 * width + i] = u8::from(*flag) as f32;
             }
         }
         let mut projected = input.dot(&self.project.t());

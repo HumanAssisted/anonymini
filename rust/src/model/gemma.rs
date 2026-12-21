@@ -56,8 +56,14 @@ impl Norm {
         Ok(Self(base.vector(key, size)? + 1.0))
     }
 
+    // Gemma 4 stores the RMS gain directly. Gemma 3 adds one in load().
+    pub(super) fn direct(gain: Array1<f32>) -> Self {
+        Self(gain)
+    }
+
     pub(super) fn apply(&self, x: &mut Matrix) {
         let gain = self.0.as_slice().expect("contiguous norm");
+        debug_assert!(!gain.is_empty() && x.ncols().is_multiple_of(gain.len()));
         for row in x
             .as_slice_mut()
             .expect("contiguous activations")
@@ -79,28 +85,38 @@ pub(super) struct Rotary {
 
 impl Rotary {
     pub(super) fn new(theta: f32) -> Self {
-        let freq = Array1::from_shape_fn(HEAD / 2, |j| {
-            theta.powf(j as f32 / (HEAD / 2) as f32).recip()
+        Self::partial(theta, HEAD, HEAD / 2)
+    }
+
+    pub(super) fn partial(theta: f32, head: usize, angles: usize) -> Self {
+        let freq = Array1::from_shape_fn(head / 2, |j| {
+            if j < angles {
+                theta.powf(j as f32 / (head / 2) as f32).recip()
+            } else {
+                0.0
+            }
         });
-        let angle = Matrix::from_shape_fn((MAX_TOKENS, HEAD / 2), |(i, j)| i as f32 * freq[j]);
+        let angle = Matrix::from_shape_fn((MAX_TOKENS, head / 2), |(i, j)| i as f32 * freq[j]);
         Self {
             cos: angle.mapv(f32::cos),
             sin: angle.mapv(f32::sin),
         }
     }
 
-    fn apply(&self, mut x: ArrayViewMut2<'_, f32>) {
+    pub(super) fn apply(&self, mut x: ArrayViewMut2<'_, f32>) {
+        let half = self.cos.ncols();
+        debug_assert!(half > 0 && x.ncols().is_multiple_of(2 * half));
+        debug_assert!(x.nrows() <= self.cos.nrows());
         for (i, mut row) in x.outer_iter_mut().enumerate() {
             let sin = self.sin.row(i);
             let cos = self.cos.row(i);
             for head in row
                 .as_slice_mut()
                 .expect("contiguous head")
-                .as_chunks_mut::<HEAD>()
-                .0
+                .chunks_exact_mut(2 * half)
             {
-                let (left, right) = head.split_at_mut(HEAD / 2);
-                for j in 0..HEAD / 2 {
+                let (left, right) = head.split_at_mut(half);
+                for j in 0..half {
                     let (a, b) = (left[j], right[j]);
                     left[j] = a * cos[j] - b * sin[j];
                     right[j] = b * cos[j] + a * sin[j];
@@ -201,7 +217,7 @@ impl Block {
             for h in 0..HEADS {
                 let mut head = q.slice_axis_mut(Axis(1), Slice::from(h * HEAD..(h + 1) * HEAD));
                 let mut scores = head.dot(&k.t());
-                causal_softmax(&mut scores);
+                causal_softmax(&mut scores, 1.0 / 16.0);
                 general_mat_mul(1.0, &scores, &v, 0.0, &mut head);
             }
         }
@@ -235,7 +251,7 @@ impl Block {
     }
 }
 
-fn causal_softmax(scores: &mut Matrix) {
+pub(super) fn causal_softmax(scores: &mut Matrix, scale: f32) {
     for (i, mut row) in scores.outer_iter_mut().enumerate() {
         let (prefix, future) = row
             .as_slice_mut()
@@ -245,7 +261,7 @@ fn causal_softmax(scores: &mut Matrix) {
         let max = prefix.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let mut total = 0.0;
         for value in prefix.iter_mut() {
-            *value = ((*value - max) * (1.0 / 16.0)).exp();
+            *value = ((*value - max) * scale).exp();
             total += *value;
         }
         for value in prefix {
@@ -260,7 +276,7 @@ mod tests {
     #[test]
     fn attention_cannot_read_the_future() {
         let mut scores = ndarray::array![[1., 100., 200.], [7., 7., 100.], [0., 0., 0.]];
-        causal_softmax(&mut scores);
+        causal_softmax(&mut scores, 1.0 / 16.0);
         assert_eq!(scores.row(0).to_vec(), vec![1., 0., 0.]);
         assert_eq!(scores.row(1).to_vec(), vec![0.5, 0.5, 0.]);
         assert!((scores.row(2).sum() - 1.0).abs() < 1e-6);

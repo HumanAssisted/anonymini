@@ -15,14 +15,30 @@ fn run() -> Option<()> {
     let mut args = env::args_os().skip(1);
     let base = PathBuf::from(args.next()?);
     let adapter = PathBuf::from(args.next()?);
-    if cfg!(debug_assertions) || args.next().is_some() {
+    if cfg!(debug_assertions) {
         return None;
     }
-    let model = Anonymizer::load(base, adapter).ok()?;
+    // Separate, explicitly pinned variant. Never misidentify its results
+    // as a measurement of the default graph.
+    let mut extra = None;
+    if let Some(graph) = args.next() {
+        if graph != "e2b" {
+            return None;
+        }
+        extra = Some(args.next()?.into_string().ok()?);
+        if args.next().is_some() {
+            return None;
+        }
+    }
+    let model = match &extra {
+        None => Anonymizer::load(base, adapter),
+        Some(pin) => Anonymizer::load_for(anonymini::Architecture::Gemma4E2b, base, adapter, pin),
+    }
+    .ok()?;
     let mut output = io::stdout().lock();
     let mut input = io::stdin().lock();
     let backend = anonymini::BACKEND;
-    let header = serde_json::json!({
+    let mut header = serde_json::json!({
         "backend": backend,
         "debug_assertions": false,
         "load_ns": start.elapsed().as_nanos(),
@@ -30,6 +46,12 @@ fn run() -> Option<()> {
         "default_sha256": anonymini::ADAPTER_SHA256,
         "source_sha256": env!("ANONYMINI_SOURCE_SHA256"),
     });
+    if let Some(pin) = extra {
+        let fields = header.as_object_mut()?;
+        fields.remove("default_sha256");
+        fields.insert("architecture".into(), "e2b".into());
+        fields.insert("adapter_sha256".into(), pin.into());
+    }
     writeln!(output, "{header}").ok()?;
     output.flush().ok()?;
     loop {

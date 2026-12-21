@@ -9,12 +9,14 @@ import json
 import os
 import platform
 import resource
+import signal
 import subprocess
 import sys
 import time
 import tomllib
 import unicodedata
 from collections import defaultdict
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from anonymini.schema import MAX_BYTES, strict_json
@@ -23,6 +25,7 @@ from research.resources import monitoring, single_job
 from .hardware import hardware
 from .native import (
     ADAPTER,
+    E2B_ADAPTER,
     ROOT,
     THREADS,
     check_resources,
@@ -102,15 +105,51 @@ def invoke(command, raw, expected):
 def sample():
     # Measure just one subprocess in this interpreter, so RUSAGE_CHILDREN
     # tracks the actual CLI peak independently of any preceding CLI.
-    duration, result = invoke(sys.argv[2:], sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+    command = sys.argv[2:]
+    # research.infer takes the checkout lock itself. A cold Rust process
+    # needs this helper to take it instead. The 270M pair has a parent lock.
+    slot = single_job() if "--size" in command and command[0] != sys.executable else nullcontext()
+    with slot:
+        duration, result = invoke(command, sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
     print(json.dumps([duration, result, peak, usage.ru_utime + usage.ru_stime]))
 
 
-def isolated(command, raw, expected):
+def supervise(command, raw, volume, *, timeout=150.0):
+    """Keep both the measuring process and the nested CLI within the deadline."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as child:
+        try:
+            data = raw
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise ValueError("CLI measurement timeout")
+                try:
+                    stdout, stderr = child.communicate(input=data, timeout=min(1.0, left))
+                    break
+                except subprocess.TimeoutExpired:
+                    data = None
+                    check_resources(volume)
+        except BaseException:
+            # Only the private measurement process group started above.
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+            raise
+        return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+
+
+def isolated(command, raw, expected, *, volume=ROOT):
     # The extra interpreter and IPC are outside the child-process timer.
-    p = subprocess.run(
+    p = supervise(
         [
             sys.executable,
             "-c",
@@ -118,9 +157,8 @@ def isolated(command, raw, expected):
             expected,
             *command,
         ],
-        input=raw,
-        capture_output=True,
-        timeout=150,
+        raw,
+        volume,
     )
     if p.returncode or p.stderr:
         raise ValueError("unexpected CLI measurement failure")
@@ -141,15 +179,35 @@ def isolated(command, raw, expected):
 
 
 def startup_sources():
-    return {**fingerprint(), "evaluation/startup.py": digest(Path(__file__).read_bytes())}
+    files = [
+        "evaluation/startup.py",
+        "evaluation/report.py",
+        "research/infer.py",
+        "research/expanded.py",
+        "research/scale.py",
+        "research/train.py",
+    ]
+    return {**fingerprint(), **{name: digest((ROOT / name).read_bytes()) for name in files}}
 
 
-def measure(runner, adapter, output, passes):
-    args = ["--adapter", str(adapter), "--expected-sha256", ADAPTER]
-    commands = {
-        "python": [sys.executable, "-m", "anonymini", *args],
+def cli_pair(runner, adapter, architecture):
+    pin = {"270m": ADAPTER, "e2b": E2B_ADAPTER}[architecture]
+    args = ["--adapter", str(adapter), "--expected-sha256", pin]
+    if architecture != "270m":
+        args.extend(["--size", architecture])
+    return pin, {
+        "python": [
+            sys.executable,
+            "-m",
+            "anonymini" if architecture == "270m" else "research.infer",
+            *args,
+        ],
         "rust": [str(runner.resolve()), *args],
     }
+
+
+def measure(runner, adapter, output, passes, *, architecture="270m"):
+    pin, commands = cli_pair(runner, adapter, architecture)
     code = startup_sources()
     runner_sha = digest(runner.read_bytes())
     build = build_info(runner)
@@ -163,7 +221,10 @@ def measure(runner, adapter, output, passes):
         for i in range(-1, passes):
             for backend in order(i):
                 check_resources(output.parent)
-                elapsed, result, peak, cpu = isolated(commands[backend], raw, expected)
+                elapsed, result, peak, cpu = isolated(
+                    commands[backend], raw, expected, volume=output.parent
+                )
+                check_resources(output.parent)
                 if reference is None:
                     reference = result
                 elif reference != result:
@@ -205,7 +266,9 @@ def measure(runner, adapter, output, passes):
         "machine": platform.machine(),
         "runner_sha256": runner_sha,
         "code_sha256": digest(encoded(dict(sorted(code.items())))),
-        "adapter_sha256": ADAPTER,
+        "architecture": architecture,
+        "python_cli": commands["python"][2],
+        "adapter_sha256": pin,
         "threads": {k: os.environ[k] for k in THREADS},
         "nice": os.getpriority(os.PRIO_PROCESS, 0),
         "first": [order(i)[0] for i in range(passes)],
@@ -221,6 +284,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("runner", "base", "adapter", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--size", choices=("270m", "e2b"), default="270m")
     parser.add_argument("--passes", type=int, choices=range(2, 13, 2), default=4)
     args = parser.parse_args()
     if args.output.exists() or args.output.is_symlink():
@@ -231,12 +295,17 @@ def main():
         HF_HUB_OFFLINE="1",
         HF_HUB_DISABLE_TELEMETRY="1",
         TOKENIZERS_PARALLELISM="false",
-        ANONYMINI_BASE=str(args.base),
+        **{"ANONYMINI_BASE_E2B" if args.size == "e2b" else "ANONYMINI_BASE": str(args.base)},
     )
     os.environ.update(dict.fromkeys(THREADS, "1"))
     with single_job():
         output_directory(args.output)
-        measure(args.runner, args.adapter, args.output, args.passes)
+        if args.size == "270m":
+            measure(args.runner, args.adapter, args.output, args.passes)
+            return
+    # Preserve the parent's nice level and a single swap baseline across
+    # the series. Each E2B CLI takes its own lock and fails if the slot is busy.
+    measure(args.runner, args.adapter, args.output, args.passes, architecture=args.size)
 
 
 if __name__ == "__main__":

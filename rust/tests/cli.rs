@@ -6,6 +6,10 @@ use std::{
 };
 
 fn reject(data: &[u8], reason: &str) {
+    reject_with(&[], data, reason);
+}
+
+fn reject_with(args: &[&str], data: &[u8], reason: &str) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_anonymini"))
         .args([
             "--base",
@@ -13,6 +17,7 @@ fn reject(data: &[u8], reason: &str) {
             "--adapter",
             "missing-path-canary",
         ])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -47,6 +52,18 @@ fn reject_without_echoing_any_source_or_path() {
 fn no_rules_only_fallback_or_unrecognized_arguments() {
     for args in [
         vec!["--rules"],
+        vec!["--base", "x", "--adapter", "y", "--size", "e2b"],
+        vec!["--base", "x", "--adapter", "y", "--size", "1b"],
+        vec![
+            "--base",
+            "x",
+            "--adapter",
+            "y",
+            "--size",
+            "270m",
+            "--size",
+            "270m",
+        ],
         vec!["--base", "x", "--base", "y", "--adapter", "z"],
         vec!["--unknown", "secret"],
         vec!["--base", "", "--adapter", "x"],
@@ -240,4 +257,80 @@ fn text_cap_is_before_json_escaping() {
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stderr.is_empty());
     assert!(result.stdout == b"{\"status\":\"abstain\",\"reason\":\"incompatible_adapter\"}\n");
+}
+
+#[test]
+fn both_architectures_withhold_inputs_and_paths_on_failure() {
+    let pin = "0".repeat(64);
+    let large = ["--size", "e2b", "--expected-sha256", &pin];
+    let city = include_bytes!("../../examples/city.json");
+    reject_with(&["--size", "270m"], city, "incompatible_adapter");
+    reject_with(&large, city, "incompatible_adapter");
+    reject_with(&large, b"{input-canary", "schema");
+    reject_with(&large, &vec![b'x'; MAX_BYTES + 1], "size");
+    reject_with(
+        &["--size", "e2b", "--expected-sha256", ""],
+        b"",
+        "arguments",
+    );
+    let mut text = large.to_vec();
+    text.extend(["--text", "en"]);
+    reject_with(&text, b"Mira Lind is in Stockholm.", "incompatible_adapter");
+}
+
+#[test]
+fn e2b_uses_its_own_base_directory_variable() {
+    for (name, reason) in [
+        ("ANONYMINI_BASE", "arguments"),
+        ("ANONYMINI_BASE_E2B", "schema"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_anonymini"))
+            .args(["--size", "e2b", "--expected-sha256", &"0".repeat(64)])
+            .env_remove("ANONYMINI_BASE")
+            .env_remove("ANONYMINI_BASE_E2B")
+            .env(name, "unused-path")
+            .env("ANONYMINI_ADAPTER", "unused-adapter")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({"status":"abstain","reason":reason})
+        );
+    }
+}
+
+#[test]
+fn e2b_validates_before_the_first_weight_read() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_anonymini"))
+        .args([
+            "--base",
+            "missing",
+            "--adapter",
+            "missing",
+            "--size",
+            "e2b",
+            "--expected-sha256",
+            &"0".repeat(64),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(include_bytes!("../../examples/decline.json"))
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stderr.is_empty());
+    assert_eq!(
+        result.stdout,
+        b"{\"status\":\"abstain\",\"reason\":\"instruction\"}\n"
+    );
 }

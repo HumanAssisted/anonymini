@@ -1,6 +1,7 @@
-//! Fixed inference graph for the Gemma 3 270M word tagger. All intermediate
+//! Pinned Gemma 3 270M and Gemma 4 E2B word taggers. All intermediate
 //! activations, offsets and predictions are local to a single call.
 mod gemma;
+mod gemma4;
 mod head;
 mod weights;
 
@@ -24,12 +25,21 @@ const TAP: usize = 10;
 
 pub(crate) struct Tagger {
     tokenizer: Tokenizer,
+    classifier: Classifier,
+    encoder: Encoder,
+}
+
+enum Encoder {
+    Small(Box<Small>),
+    E2b(Box<gemma4::Model>),
+}
+
+struct Small {
     embedding: Vec<u8>,
     local: Rotary,
     global: Rotary,
     blocks: Vec<Block>,
     norm: Norm,
-    classifier: Classifier,
 }
 
 struct Input<'a> {
@@ -145,12 +155,77 @@ fn reserve_blas() -> Checked<std::sync::MutexGuard<'static, ()>> {
     })
 }
 
+impl Small {
+    fn forward(
+        &self,
+        ids: &[u32],
+        paragraphs: &[std::ops::Range<usize>],
+    ) -> Checked<(Array2<f32>, Array2<f32>)> {
+        let total = ids.len();
+        let mut state = Array2::<f32>::zeros((total, WIDTH));
+        let scale = (WIDTH as f32).sqrt();
+        for (mut row, &id) in state.outer_iter_mut().zip(ids) {
+            let offset = id as usize * WIDTH * 2;
+            for (v, pair) in row.iter_mut().zip(
+                self.embedding[offset..offset + 2 * WIDTH]
+                    .as_chunks::<2>()
+                    .0,
+            ) {
+                *v = weights::bf16(pair) * scale;
+            }
+        }
+        let mut work = gemma::Workspace::new(total);
+        let mut mid = None;
+        for (i, block) in self.blocks.iter().enumerate() {
+            let rotary = if i % 6 == 5 {
+                &self.global
+            } else {
+                &self.local
+            };
+            block.forward(&mut state, rotary, paragraphs, &mut work);
+            if i + 1 == TAP {
+                mid = Some(state.clone());
+            }
+        }
+        self.norm.apply(&mut state);
+        let mid = mid.ok_or("model")?;
+        Ok((mid, state))
+    }
+}
+
 impl Tagger {
+    pub(crate) fn for_architecture(
+        architecture: crate::Architecture,
+        base: &Path,
+        adapter: &Path,
+        pin: &str,
+    ) -> Checked<Self> {
+        match architecture {
+            crate::Architecture::Gemma3Small => Self::load(base, adapter, pin),
+            crate::Architecture::Gemma4E2b => {
+                let bytes = weights::bounded_adapter(adapter, pin, 4 * 1024 * 1024)?;
+                let params =
+                    Weights::new(&bytes, Dtype::F32, 24).map_err(|_| "incompatible_adapter")?;
+                let classifier =
+                    Classifier::load(&params, gemma4::WIDTH).map_err(|_| "incompatible_adapter")?;
+                let updates = gemma4::Updates::load(&params).map_err(|_| "incompatible_adapter")?;
+                drop(params);
+                drop(bytes);
+                let tokenizer = gemma4::tokenizer(base).map_err(|_| "base_checkpoint")?;
+                let model = gemma4::Model::load(base, updates).map_err(|_| "base_checkpoint")?;
+                Ok(Self {
+                    tokenizer,
+                    classifier,
+                    encoder: Encoder::E2b(Box::new(model)),
+                })
+            }
+        }
+    }
     pub(crate) fn load(base: &Path, adapter: &Path, pin: &str) -> Checked<Self> {
         let adapter_bytes = weights::adapter(adapter, pin)?;
         let params =
             Weights::new(&adapter_bytes, Dtype::F32, 24).map_err(|_| "incompatible_adapter")?;
-        let classifier = Classifier::load(&params).map_err(|_| "incompatible_adapter")?;
+        let classifier = Classifier::load(&params, WIDTH).map_err(|_| "incompatible_adapter")?;
         if !base.join("tokenizer.json").is_file() {
             return Err("base_checkpoint");
         }
@@ -177,12 +252,14 @@ impl Tagger {
         let tokenizer = weights::tokenizer(base).map_err(|_| "base_checkpoint")?;
         Ok(Self {
             tokenizer,
-            embedding,
-            local: Rotary::new(10_000.),
-            global: Rotary::new(1_000_000.),
-            blocks,
-            norm,
             classifier,
+            encoder: Encoder::Small(Box::new(Small {
+                embedding,
+                local: Rotary::new(10_000.),
+                global: Rotary::new(1_000_000.),
+                blocks,
+                norm,
+            })),
         })
     }
 
@@ -243,34 +320,14 @@ impl Tagger {
         if total == 0 || total > MAX_TOKENS {
             return Err("size");
         }
-        let mut state = Array2::<f32>::zeros((total, WIDTH));
-        let scale = (WIDTH as f32).sqrt();
-        let ids = batch.iter().flat_map(|input| input.ids.iter());
-        for (mut row, &id) in state.outer_iter_mut().zip(ids) {
-            let offset = id as usize * WIDTH * 2;
-            for (v, pair) in row.iter_mut().zip(
-                self.embedding[offset..offset + 2 * WIDTH]
-                    .as_chunks::<2>()
-                    .0,
-            ) {
-                *v = weights::bf16(pair) * scale;
-            }
-        }
-        let mut work = gemma::Workspace::new(total);
-        let mut mid = None;
-        for (i, block) in self.blocks.iter().enumerate() {
-            let rotary = if i % 6 == 5 {
-                &self.global
-            } else {
-                &self.local
-            };
-            block.forward(&mut state, rotary, &paragraphs, &mut work);
-            if i + 1 == TAP {
-                mid = Some(state.clone());
-            }
-        }
-        self.norm.apply(&mut state);
-        let mid = mid.ok_or("model")?;
+        let ids: Vec<_> = batch
+            .iter()
+            .flat_map(|input| input.ids.iter().copied())
+            .collect();
+        let (mid, state) = match &self.encoder {
+            Encoder::Small(graph) => graph.forward(&ids, &paragraphs)?,
+            Encoder::E2b(graph) => graph.forward(&ids, &paragraphs)?,
+        };
         // A classifier failure in a later turn cannot preempt a policy
         // refusal in an earlier turn. The merge consumes these in order.
         Ok(batch
@@ -417,6 +474,17 @@ mod tests {
     #[test]
     #[ignore = "requires local checkpoints and a synthetic PyTorch fixture"]
     fn compare_logits() {
+        compare_reference(crate::Architecture::Gemma3Small, crate::ADAPTER_SHA256, 207);
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Gemma 4 E2B base, adapter and synthetic PyTorch fixture"]
+    fn e2b_reference() {
+        let pin = std::env::var("ANONYMINI_E2B_PIN").expect("pin");
+        compare_reference(crate::Architecture::Gemma4E2b, &pin, 246);
+    }
+
+    fn compare_reference(graph: crate::Architecture, pin: &str, minimum: usize) {
         let _run = crate::MODEL_TEST
             .lock()
             .unwrap_or_else(|err| err.into_inner());
@@ -429,15 +497,28 @@ mod tests {
             spans: Vec<(usize, usize, String)>,
         }
         let read = |name| std::env::var_os(name).expect("missing fixture path");
-        let model = Tagger::load(
-            Path::new(&read("ANONYMINI_BASE")),
-            Path::new(&read("ANONYMINI_ADAPTER")),
-            crate::ADAPTER_SHA256,
-        )
-        .unwrap();
+        let root = read("ANONYMINI_BASE");
+        let adapter = read("ANONYMINI_ADAPTER");
+        let base = Path::new(&root);
+        let path = Path::new(&adapter);
+        let other = match graph {
+            crate::Architecture::Gemma4E2b => crate::Architecture::Gemma3Small,
+            crate::Architecture::Gemma3Small => crate::Architecture::Gemma4E2b,
+        };
+        assert!(matches!(
+            Tagger::for_architecture(other, Path::new("missing"), path, pin),
+            Err("incompatible_adapter")
+        ));
+        let model = Tagger::for_architecture(graph, base, path, pin).unwrap();
         let examples: Vec<Example> =
             serde_json::from_slice(&std::fs::read(read("ANONYMINI_TEST_LOGITS")).unwrap()).unwrap();
-        assert!(examples.len() >= 207);
+        assert!(examples.len() >= minimum);
+        if matches!(graph, crate::Architecture::Gemma4E2b) {
+            assert!(examples.iter().any(|e| e.ids.len() >= 250));
+            for marker in ["Åsa", "Devolví", "💡"] {
+                assert!(examples.iter().any(|e| e.text.contains(marker)));
+            }
+        }
         for limit in [1, crate::MAX_TURNS] {
             let mut worst: f32 = 0.;
             let mut total = 0;

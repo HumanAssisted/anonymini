@@ -29,6 +29,8 @@ fn sources() -> String {
         "src/main.rs",
         "src/merge.rs",
         "src/model/gemma.rs",
+        "src/model/gemma4.rs",
+        "src/model/gemma4/storage.rs",
         "src/model/head.rs",
         "src/model/mod.rs",
         "src/model/weights.rs",

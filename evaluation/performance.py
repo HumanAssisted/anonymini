@@ -12,6 +12,7 @@ from anonymini.schema import strict_json
 from .field import REASONS
 from .native import (
     ADAPTER,
+    E2B_ADAPTER,
     GROUPS,
     LIBRARIES,
     SUITES,
@@ -31,6 +32,7 @@ FIELDS = ("p50_ms", "p95_ms", "max_ms", "views_per_s")
 
 PROTOCOL = (
     "suite",
+    "architecture",
     "machine",
     "cpu_sha256",
     "system",
@@ -47,7 +49,7 @@ PROTOCOL = (
 )
 REPORT_FIELDS = set(PROTOCOL) | set(
     "backend runner_sha256 started_ns debug_assertions implementation boot_sha256 "
-    "first_call_ms first_pass ready_ms load_ms peak_mib rss_mib review pipe groups worker_cpu_s worker_wall_s "
+    "first_call_ms first_pass ready_ms load_ms peak_mib rss_mib review pipe groups worker_cpu_s worker_wall_s worker_active_s "
     "timing_by_outcome timing_by_turns outcomes rows".split()
 )
 
@@ -83,13 +85,21 @@ def clean(report, n):
     ):
         raise ValueError("invalid measurement shape")
     measurements = {k: positive(report[k]) for k in ("load_ms", "ready_ms", "peak_mib")}
-    for key in ("worker_cpu_s", "worker_wall_s"):
+    for key in ("worker_cpu_s", "worker_wall_s", "worker_active_s"):
         measurements[key] = positive(report[key])
     measurements["cpu_per_wall"] = round(
         measurements["worker_cpu_s"] / measurements["worker_wall_s"], 4
     )
+    if (
+        measurements["worker_active_s"] > measurements["worker_wall_s"]
+        or measurements["worker_active_s"] + 1e-6 < measurements["ready_ms"] / 1000
+    ):
+        raise ValueError("invalid worker interval for measured activity")
+    measurements["cpu_per_active"] = round(
+        measurements["worker_cpu_s"] / measurements["worker_active_s"], 4
+    )
     measurements["within_cpu_budget"] = single_core_usage(
-        measurements["worker_cpu_s"], measurements["worker_wall_s"]
+        measurements["worker_cpu_s"], measurements["worker_active_s"]
     )
     samples = [positive(v) for v in report["rss_mib"]]
     if len(samples) < 2 or measurements["ready_ms"] < measurements["load_ms"]:
@@ -225,7 +235,8 @@ def validate(report, *, native):
         or not 0 < report["started_ns"] < 2**63
         or type(report["nice"]) is not int
         or report["nice"] != (20 if system == "Darwin" else 19)
-        or report["adapter_sha256"] != ADAPTER
+        or (report["architecture"], report["adapter_sha256"])
+        not in (("270m", ADAPTER), ("e2b", E2B_ADAPTER))
         or report["thread_limits"] != dict.fromkeys(THREADS, "1")
         or not all(is_digest(report[k]) for k in ("cpu_sha256", "boot_sha256", "requests_sha256"))
     ):
@@ -304,6 +315,17 @@ def trial(reference, native, implementation):
     )
     return {
         **{k: native[k] for k in PROTOCOL if k != "python"},
+        "comparison_scope": "streamed Python vs resident Rust decoder on this host"
+        if native["architecture"] == "e2b"
+        else "matched resident decoders on this host",
+        "weight_access": (
+            {
+                "python": "streamed_prefix_and_embedding_rows",
+                "rust": "resident_decoder_streamed_embedding_rows",
+            }
+            if native["architecture"] == "e2b"
+            else {"python": "resident", "rust": "resident"}
+        ),
         "fixtures": size,
         "mismatched_fixtures": sum(transitions.values()),
         "transitions": dict(transitions),

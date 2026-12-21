@@ -37,6 +37,16 @@ pub use schema::{DraftTurn, MAX_BYTES, MAX_CHARS, MAX_TURNS, Outcome, Turn, View
 /// Default versioned adapter pin. Never derive the expected digest from the input files.
 pub const ADAPTER_SHA256: &str = "48e253ee81d775fddbceaac9dbe703de20c7c621ffc4cbc3c2d35fcfad073a3b";
 
+/// Select the deployment's pinned inference graph, independently of request data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Architecture {
+    /// The default Gemma 3 270M graph.
+    Gemma3Small,
+    /// The experimental Gemma 4 E2B-it text graph, with a caller-approved adapter digest.
+    Gemma4E2b,
+}
+
 type Checked<T> = Result<T, &'static str>;
 
 fn hex(bytes: &[u8]) -> String {
@@ -108,8 +118,25 @@ impl Anonymizer {
         adapter: impl AsRef<Path>,
         pin: &str,
     ) -> Result<Self, LoadError> {
+        Self::load_for(Architecture::Gemma3Small, base, adapter, pin)
+    }
+
+    /// Explicit graph selection for a trusted deployment. E2B keeps approximately
+    /// 3.5 GiB of text weights plus a verified, open handle to its token tables.
+    /// Supply a trusted adapter pin and protect both model directories.
+    /// E2B verifies the selected token rows on each call. Keep the open
+    /// checkpoint immutable. A read error or row mismatch disables this
+    /// instance. Verify the installation and load a fresh instance to recover.
+    pub fn load_for(
+        architecture: Architecture,
+        base: impl AsRef<Path>,
+        adapter: impl AsRef<Path>,
+        pin: &str,
+    ) -> Result<Self, LoadError> {
         let policy = policy::policy().map_err(LoadError)?;
-        let model = model::Tagger::load(base.as_ref(), adapter.as_ref(), pin).map_err(LoadError)?;
+        let model =
+            model::Tagger::for_architecture(architecture, base.as_ref(), adapter.as_ref(), pin)
+                .map_err(LoadError)?;
         Ok(Self {
             policy,
             model: Mutex::new(model),
@@ -161,8 +188,19 @@ impl Anonymizer {
         pin: &str,
         raw: &[u8],
     ) -> Outcome {
+        Self::review_once_for(Architecture::Gemma3Small, base, adapter, pin, raw)
+    }
+
+    /// Validate and screen a single JSON view before loading the chosen graph.
+    pub fn review_once_for(
+        architecture: Architecture,
+        base: impl AsRef<Path>,
+        adapter: impl AsRef<Path>,
+        pin: &str,
+        raw: &[u8],
+    ) -> Outcome {
         match schema::parse(raw) {
-            Ok(view) => Self::review_once_view_pinned(base, adapter, pin, &view),
+            Ok(view) => Self::review_once_view_for(architecture, base, adapter, pin, &view),
             Err(reason) => Outcome::Abstain { reason },
         }
     }
@@ -175,11 +213,27 @@ impl Anonymizer {
         pin: &str,
         view: &View,
     ) -> Outcome {
+        Self::review_once_view_for(Architecture::Gemma3Small, base, adapter, pin, view)
+    }
+
+    /// Single typed view with the same preflight, architecture and pin checks.
+    pub fn review_once_view_for(
+        architecture: Architecture,
+        base: impl AsRef<Path>,
+        adapter: impl AsRef<Path>,
+        pin: &str,
+        view: &View,
+    ) -> Outcome {
         outcome((|| {
             view.validate()?;
             let p = policy::policy()?;
             rules::screen_view(p, view)?;
-            let model = model::Tagger::load(base.as_ref(), adapter.as_ref(), pin)?;
+            let model = model::Tagger::for_architecture(
+                architecture,
+                base.as_ref(),
+                adapter.as_ref(),
+                pin,
+            )?;
             draft(p, view, &model)
         })())
     }
@@ -213,6 +267,36 @@ mod tests {
             ));
         }
         let bad = include_bytes!("../../examples/decline.json");
+        let graph = Architecture::Gemma4E2b;
+        for pin in [
+            "",
+            "invalid",
+            &"A".repeat(64),
+            &"0".repeat(63),
+            &"g".repeat(64),
+        ] {
+            assert!(matches!(
+                Anonymizer::load_for(graph, missing, missing, pin),
+                Err(LoadError("incompatible_adapter"))
+            ));
+        }
+        assert!(matches!(
+            Anonymizer::review_once_for(graph, missing, missing, "", b"{"),
+            Outcome::Abstain { reason: "schema" }
+        ));
+        let declined = schema::parse(bad).unwrap();
+        assert!(matches!(
+            Anonymizer::review_once_view_for(graph, missing, missing, "", &declined),
+            Outcome::Abstain {
+                reason: "instruction"
+            }
+        ));
+        assert!(matches!(
+            Anonymizer::review_once_for(graph, missing, missing, &"0".repeat(64), view),
+            Outcome::Abstain {
+                reason: "incompatible_adapter"
+            }
+        ));
         let outcome = Anonymizer::review_once(missing, missing, bad);
         assert_eq!(
             serde_json::to_string(&outcome).unwrap(),

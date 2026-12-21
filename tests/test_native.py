@@ -21,6 +21,7 @@ def reference_sample():
         "libraries": dict.fromkeys(LIBRARIES, "1.2.3"),
         "monitor_swap": True,
         "worker_wall_s": 1.0,
+        "worker_active_s": 1.0,
         "worker_cpu_s": 0.85,
         "boot_sha256": "4" * 64,
         "python": [3, 11, 12],
@@ -32,6 +33,7 @@ def reference_sample():
         "machine": "aarch64",
         "cpu_sha256": "b" * 64,
         "nice": 19,
+        "architecture": "270m",
         "adapter_sha256": ADAPTER,
         "suite": "examples",
         "warmup": 0,
@@ -192,7 +194,7 @@ class NativeTests(unittest.TestCase):
 
         calls = []
 
-        def measurement(command, raw, expected):
+        def measurement(command, raw, expected, *, volume):
             calls.append(("rust" if command[0].endswith("runner") else "python", expected))
             # One Rust measurement overruns the requested CPU budget.
             cpu = 0.1 if len(calls) == 5 else 0.002
@@ -232,7 +234,7 @@ class NativeTests(unittest.TestCase):
 
         from evaluation.startup import isolated
 
-        with patch("evaluation.startup.subprocess.run") as run:
+        with patch("evaluation.startup.supervise") as run:
             run.return_value.returncode = 0
             run.return_value.stderr = b""
             for payload in (None, 1, {}, [1, 2, 3], "abcd", [1, [], 1, 2, 3]):
@@ -256,6 +258,65 @@ class NativeTests(unittest.TestCase):
                 ):
                     isolated(["runner"], b"", "review")
 
+    def test_large_cli_uses_the_same_architecture_and_pin(self):
+        from pathlib import Path
+
+        from evaluation import startup
+
+        for arch, module, expected in (
+            ("270m", "anonymini", startup.ADAPTER),
+            ("e2b", "research.infer", startup.E2B_ADAPTER),
+        ):
+            pin, cmds = startup.cli_pair(Path("runner"), Path("adapter"), arch)
+            self.assertEqual(pin, expected)
+            self.assertEqual(cmds["python"][2], module)
+            self.assertEqual(cmds["python"][3:], cmds["rust"][1:])
+            for cmd in cmds.values():
+                self.assertEqual(cmd[cmd.index("--expected-sha256") + 1], expected)
+                if arch == "e2b":
+                    self.assertEqual(cmd[cmd.index("--size") + 1], arch)
+                else:
+                    self.assertNotIn("--size", cmd)
+        with self.assertRaises(KeyError):
+            startup.cli_pair(Path("runner"), Path("adapter"), "other")
+
+    def test_cold_timeout_ends_only_the_supervised_process_group(self):
+        import sys
+
+        from evaluation import startup
+
+        with self.assertRaisesRegex(ValueError, "CLI measurement timeout"):
+            startup.supervise(
+                [sys.executable, "-c", "import time; time.sleep(2)"],
+                b"",
+                startup.ROOT,
+                timeout=0.01,
+            )
+
+    def test_cold_rust_takes_lock_and_research_cli_owns_its_lock(self):
+        import io
+        import sys
+        from unittest.mock import patch
+
+        from evaluation import startup
+
+        for cmd, locks in (
+            (["runner", "--size", "e2b"], 1),
+            ([sys.executable, "-m", "research.infer", "--size", "e2b"], 0),
+            (["runner"], 0),
+        ):
+            with (
+                patch("sys.argv", ["sample", "review", *cmd]),
+                patch("sys.stdin") as std,
+                patch.object(startup, "single_job") as slot,
+                patch.object(startup, "invoke", return_value=(1000, ["review", None])) as invoke,
+                patch("builtins.print"),
+            ):
+                std.buffer = io.BytesIO(b"{}")
+                startup.sample()
+                self.assertEqual(slot.call_count, locks)
+                invoke.assert_called_once_with(cmd, b"{}", "review")
+
     def test_reference_protocol_and_worker_identity_are_checked_early(self):
         import tempfile
         from pathlib import Path
@@ -263,6 +324,7 @@ class NativeTests(unittest.TestCase):
 
         from evaluation.native import (
             ADAPTER,
+            E2B_ADAPTER,
             boot_digest,
             reference_run,
             rust_revision,
@@ -324,6 +386,33 @@ class NativeTests(unittest.TestCase):
             "source_sha256": rust_revision(),
         }
         self.assertEqual(worker_header(valid, True, 101), "portable")
+        e2b = dict(valid, architecture="e2b", adapter_sha256=E2B_ADAPTER)
+        del e2b["default_sha256"]
+        self.assertEqual(worker_header(e2b, True, 101, e2b=True), "portable")
+        self.assertEqual(
+            worker_header(
+                {
+                    "backend": "python",
+                    "load_ns": 10,
+                    "architecture": "e2b",
+                    "adapter_sha256": E2B_ADAPTER,
+                },
+                False,
+                11,
+                e2b=True,
+            ),
+            "python",
+        )
+        with self.assertRaisesRegex(ValueError, "worker startup"):
+            worker_header(e2b, True, 101)
+        for bad in (
+            valid,
+            dict(e2b, adapter_sha256=ADAPTER),
+            dict(e2b, architecture="270m"),
+            dict(e2b, default_sha256=ADAPTER),
+        ):
+            with self.assertRaisesRegex(ValueError, "worker startup"):
+                worker_header(bad, True, 101, e2b=True)
         with patch("evaluation.native.sys.platform", "linux"), self.assertRaises(ValueError):
             worker_header({**valid, "backend": "accelerate"}, True, 101)
         for bad in (
@@ -397,6 +486,31 @@ class NativeTests(unittest.TestCase):
             "runner_sha256": "f" * 64,
             "differences": [],
         }
+        from evaluation.native import ADAPTER, E2B_ADAPTER
+
+        python_e2b = dict(python, architecture="e2b", adapter_sha256=E2B_ADAPTER)
+        native_e2b = dict(native, architecture="e2b", adapter_sha256=E2B_ADAPTER)
+        large = trial(python_e2b, native_e2b, {})
+        self.assertEqual(large["adapter_sha256"], E2B_ADAPTER)
+        self.assertEqual(large["architecture"], "e2b")
+        self.assertNotEqual(large["weight_access"]["python"], large["weight_access"]["rust"])
+        self.assertIn("resident Rust", large["comparison_scope"])
+        padded = trial(python, dict(native, worker_active_s=0.5), {})
+        self.assertFalse(padded["rust"]["within_cpu_budget"])
+        self.assertIsNone(padded["median_ratio_python_over_rust"])
+        for bad in (0, 0.0001, 1.1):
+            with self.assertRaises(ValueError):
+                trial(python, dict(native, worker_active_s=bad), {})
+        for bad in (
+            {"adapter_sha256": "0" * 64},
+            {"architecture": "270m"},
+            {"architecture": "e2b", "adapter_sha256": ADAPTER},
+        ):
+            with self.assertRaisesRegex(ValueError, "unknown platform or inputs"):
+                trial({**python_e2b, **bad}, {**native_e2b, **bad}, {})
+        for lhs, rhs in ((python, native_e2b), (python_e2b, native)):
+            with self.assertRaisesRegex(ValueError, "different benchmark protocols"):
+                trial(lhs, rhs, {})
         result = trial(python, native, {})
         self.assertEqual(result["parity"], {"exact": 13})
         self.assertNotIn("d" * 64, str(result))
@@ -573,6 +687,226 @@ class NativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid worker response"):
                 normalized({}, reply)
 
+    def test_fixture_uses_training_tokenizer_and_rejects_misaligned_offsets(self):
+        from unittest.mock import Mock, patch
+
+        from evaluation import native
+
+        model = Mock()
+
+        def check(offsets, mask):
+            raw = {"input_ids": [2, 8], "offset_mapping": offsets, "attention_mask": mask}
+            model.tokenizer.return_value = {
+                k: [Mock(tolist=Mock(return_value=v))] for k, v in raw.items()
+            }
+            return native.token_columns(model, "Åsa", lambda text: [(0, len(text))])
+
+        self.assertEqual(check([(0, 0), (0, 3)], [1, 1]), ([2, 8], [1]))
+        model.tokenizer.assert_called_once_with(
+            ["Åsa"],
+            padding=True,
+            truncation=False,
+            return_offsets_mapping=True,
+            return_tensors="pt",
+        )
+        for offsets, mask in (
+            ([(0, 0), (0, 1)], [1, 1]),
+            ([(0, 0), (3, 4)], [1, 1]),
+            ([(0, 0), (0, 3)], [1, 0]),
+        ):
+            with self.assertRaisesRegex(Reject, "alignment"):
+                check(offsets, mask)
+        with patch.object(native, "MAX_TOKENS", 1), self.assertRaisesRegex(Reject, "size"):
+            check([(0, 0), (0, 3)], [1, 1])
+
+    def test_startup_timeout_and_swap_guard_during_partial_header(self):
+        import os
+        from unittest.mock import patch
+
+        from evaluation import native
+        from research.resources import MemoryPressure
+
+        read, write = os.pipe()
+        with (
+            os.fdopen(read, "rb") as pipe,
+            os.fdopen(write, "wb", buffering=0) as writer,
+            patch.object(native, "check_resources") as check,
+        ):
+            writer.write(b"{")
+            check.side_effect = MemoryPressure("stop")
+            with self.assertRaises(MemoryPressure):
+                native.worker_intro(pipe, ".", timeout=1)
+            check.assert_called_once_with(".")
+            check.side_effect = None
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                native.worker_intro(pipe, ".", timeout=0.02)
+            writer.write(b'{"backend":"python"}\n')
+            self.assertEqual(native.worker_intro(pipe, "."), {"backend": "python"})
+            for raw in (b"{}\n{}\n", b"a" * 1024):
+                writer.write(raw)
+                with self.assertRaisesRegex(ValueError, "invalid worker startup"):
+                    native.worker_intro(pipe, ".")
+
+    def test_supervisor_keeps_swap_baseline_and_does_not_duplicate_it_on_macos(self):
+        import os
+        from unittest.mock import patch
+
+        from evaluation import native
+        from research import resources
+
+        with (
+            patch.dict(os.environ, ANONYMINI_MONITOR_SWAP="1"),
+            patch.object(native.sys, "platform", "darwin"),
+            patch.object(resources, "_initial_swapouts", 42),
+            patch.object(resources.subprocess, "check_output", return_value=b"2"),
+            patch.object(resources, "_vm_stats", return_value=(42, 15 * 2**30)) as stats,
+            patch.object(resources.time, "sleep") as sleep,
+        ):
+            self.assertNotIn(native._SWAP_BASELINE, native.worker_environment(False))
+            env = native.worker_environment(True)
+            self.assertEqual(env["ANONYMINI_MONITOR_SWAP"], "1")
+            self.assertEqual(env[native._SWAP_BASELINE], "42")
+            with patch.dict(os.environ, env):
+                resources._initial_swapouts = None
+                native.supervised_startup()
+                self.assertEqual(resources._initial_swapouts, 42)
+                self.assertNotIn(native._SWAP_BASELINE, os.environ)
+            sleep.assert_not_called()
+            for invalid in ((43, 15 * 2**30), (42, 11 * 2**30)):
+                stats.return_value = invalid
+                with patch.dict(os.environ, env), self.assertRaises(resources.MemoryPressure):
+                    native.supervised_startup()
+
+    def test_request_deadline_covers_partial_frames_and_blocked_writes(self):
+        import os
+        from unittest.mock import patch
+
+        from evaluation import native
+        from research.resources import MemoryPressure
+
+        receive, send = os.pipe()
+        read, write = os.pipe()
+        os.set_blocking(send, False)
+        with (
+            os.fdopen(receive, "rb") as peer,
+            os.fdopen(send, "wb", buffering=0) as req,
+            os.fdopen(read, "rb") as res,
+            os.fdopen(write, "wb", buffering=0) as writer,
+            patch.object(native, "check_resources", side_effect=MemoryPressure("stop")),
+        ):
+            writer.write(b"42\t{}\n")
+            self.assertEqual(native.exchange(req, res, b"one\n", "."), b"42\t{}\n")
+            self.assertEqual(peer.readline(), b"one\n")
+            writer.write(b"unexpected\nsecond\n")
+            with self.assertRaisesRegex(ValueError, "invalid worker"):
+                native.exchange(req, res, b"two\n", ".")
+            writer.write(b"partial")
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                native.exchange(req, res, b"three\n", ".", timeout=0.03)
+            with self.assertRaises(MemoryPressure):
+                native.exchange(req, res, b"four\n", ".", timeout=2)
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                native.exchange(req, res, b"x" * (2**21), ".", timeout=0.03)
+
+    def test_e2b_worker_header_and_cleanup_on_success_and_failure(self):
+        import sys
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+
+        from evaluation import native
+
+        loader = Mock()
+        with patch.object(native, "e2b_model", loader), patch.object(native, "serve") as serve:
+            native.worker(None, e2b=True)
+            model, header = serve.call_args.args
+            self.assertIs(model, loader.return_value)
+            self.assertEqual(
+                native.worker_header(header, False, header["load_ns"], e2b=True), "python"
+            )
+            for bad in ({"architecture": "270m"}, {"adapter_sha256": "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "invalid worker"):
+                    native.worker_header({**header, **bad}, False, header["load_ns"], e2b=True)
+            serve.side_effect = OSError
+            with self.assertRaises(OSError):
+                native.worker(None, e2b=True)
+            self.assertEqual(loader.return_value.close.call_count, 2)
+            with (
+                patch.object(native, "save_logits", side_effect=Reject("alignment")),
+                self.assertRaises(Reject),
+            ):
+                native.logits(None, None, e2b=True)
+            self.assertEqual(loader.return_value.close.call_count, 3)
+        with (
+            patch.dict(native.os.environ),
+            patch.object(native, "worker") as run,
+            patch.object(native, "python_version"),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "native",
+                    "--size",
+                    "e2b",
+                    "--worker",
+                    "--base",
+                    "local_base",
+                    "--adapter",
+                    "adapter",
+                ],
+            ),
+        ):
+            native.os.environ.pop("ANONYMINI_BASE", None)
+            native.main()
+            self.assertEqual(native.os.environ["ANONYMINI_BASE_E2B"], "local_base")
+            self.assertNotIn("ANONYMINI_BASE", native.os.environ)
+            run.assert_called_once_with(Path("adapter"), e2b=True)
+
+    def test_e2b_commands_bind_the_same_adapter_and_fail_before_launch_on_stale_reference(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from evaluation import native
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(native, "hardware", return_value={"cpu_sha256": "b" * 64}),
+            patch.object(native, "check_resources"),
+            patch.object(native, "runtime_versions", return_value={}),
+            patch.object(native, "boot_digest", return_value="a" * 64),
+            patch.dict(native.os.environ, dict.fromkeys(native.THREADS, "1")),
+            patch.object(native.subprocess, "Popen", side_effect=OSError("stub")) as launch,
+        ):
+            root = Path(tmp)
+            args = SimpleNamespace(
+                size="e2b",
+                adapter=root / "adapter",
+                runner=None,
+                suite="examples",
+                data=None,
+                reference=None,
+                output=root / "report",
+                base=root / "base",
+            )
+            with self.assertRaisesRegex(OSError, "stub"):
+                native.measure(args)
+            self.assertEqual(launch.call_args.args[0][-2:], ["--size", "e2b"])
+            args.runner = root / "runner"
+            args.runner.write_bytes(b"stub")
+            with self.assertRaisesRegex(OSError, "stub"):
+                native.measure(args)
+            self.assertEqual(launch.call_args.args[0][-2:], ["e2b", native.E2B_ADAPTER])
+            args.reference = root / "old"
+            args.reference.write_bytes(encoded(reference_sample()))
+            with self.assertRaisesRegex(ValueError, "different benchmark protocol"):
+                native.measure(args)
+            self.assertEqual(launch.call_count, 2)
+            self.assertFalse(args.output.exists())
+            args.size = "invalid"
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                native.measure(args)
+
     def test_worker_pipe_uses_child_only_and_rejects_stderr(self):
         import subprocess
         import sys
@@ -589,7 +923,17 @@ class NativeTests(unittest.TestCase):
             "native.python_model = lambda adapter: None;"
             "native.worker(None)"
         )
-        for warning in ("", "import sys; print('private',file=sys.stderr);"):
+        for size, warning in (
+            ("270m", ""),
+            ("270m", "import sys; print('private',file=sys.stderr);"),
+            ("e2b", ""),
+        ):
+            if size == "e2b":
+                stub = (
+                    "from evaluation import native;"
+                    "native.e2b_model=lambda adapter:type('Stub',(),{'close':lambda x:None,'detect':lambda x,t:[]})();"
+                    "native.worker(None,e2b=True)"
+                )
             with (
                 self.subTest(warning=bool(warning)),
                 tempfile.TemporaryDirectory() as tmp,
@@ -602,13 +946,14 @@ class NativeTests(unittest.TestCase):
                 patch("builtins.print"),
                 patch(
                     "subprocess.Popen",
-                    side_effect=lambda _command, warning=warning, **kw: original(
+                    side_effect=lambda _command, warning=warning, stub=stub, **kw: original(
                         [sys.executable, "-B", "-S", "-c", warning + stub], cwd=native.ROOT, **kw
                     ),
                 ),
             ):
                 output = Path(tmp) / "output"
                 args = SimpleNamespace(
+                    size=size,
                     runner=None,
                     adapter=Path("fake"),
                     suite="examples",
@@ -623,6 +968,11 @@ class NativeTests(unittest.TestCase):
                 else:
                     native.measure(args)
                     data = strict_json(output.read_bytes())
+                    self.assertEqual(data["architecture"], size)
+                    self.assertEqual(
+                        data["adapter_sha256"],
+                        native.E2B_ADAPTER if size == "e2b" else native.ADAPTER,
+                    )
                     self.assertEqual(len(data["rows"]), 13)
                     self.assertGreater(data["worker_cpu_s"], 0)
                     self.assertGreater(data["worker_wall_s"], 0)

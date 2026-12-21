@@ -10,6 +10,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import selectors
 import shutil
 import statistics
 import subprocess
@@ -24,7 +25,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from anonymini.pipeline import draft
-from anonymini.schema import MAX_BYTES, Reject, parse, strict_json
+from anonymini.schema import MAX_BYTES, MAX_TOKENS, Reject, parse, strict_json
 
 from .hardware import hardware, python_version
 
@@ -64,6 +65,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Let oversized fixtures reach the same front-door refusal on both backends.
 FRAME_LIMIT = 2 * MAX_BYTES
 ADAPTER = "48e253ee81d775fddbceaac9dbe703de20c7c621ffc4cbc3c2d35fcfad073a3b"
+E2B_ADAPTER = "ced55fcabfb3c38d7166fd4a7f806fac19252caf53f68bf0a469f4ecd32d0957"
 LIBRARIES = ("torch", "transformers", "safetensors", "peft", "tokenizers")
 THREADS = (
     "RAYON_NUM_THREADS",
@@ -196,13 +198,60 @@ def python_model(adapter):
     return load(adapter, expected_sha256=ADAPTER)
 
 
-def logits(adapter, output):
+def e2b_model(adapter):
+    import torch
+
+    from anonymini.model import _load_checked
+    from research.gemma4 import E2B
+
+    torch.set_num_threads(1)
+    if torch.get_num_interop_threads() != 1:
+        torch.set_num_interop_threads(1)
+    return _load_checked(adapter, E2B_ADAPTER, E2B)[0]
+
+
+def logits(adapter, output, *, e2b=False):
     """Local, temporary fixtures of synthetic text, ids, boundaries and logits."""
+    model = e2b_model(adapter) if e2b else python_model(adapter)
+    try:
+        return save_logits(model, output, e2b=e2b)
+    finally:
+        if e2b:
+            model.close()
+
+
+def token_columns(model, text, words):
+    encoded_turn = model.tokenizer(
+        [text],
+        padding=True,
+        truncation=False,
+        return_offsets_mapping=True,
+        return_tensors="pt",
+    )
+    tokenized = {key: encoded_turn[key][0].tolist() for key in ("input_ids", "offset_mapping")}
+    offsets = tokenized["offset_mapping"]
+    if len(tokenized["input_ids"]) > MAX_TOKENS:
+        raise Reject("size")
+    if not 0 < len(offsets) == len(tokenized["input_ids"]) <= MAX_TOKENS or encoded_turn[
+        "attention_mask"
+    ][0].tolist() != [1] * len(offsets):
+        raise Reject("alignment")
+    columns = []
+    j = 0
+    for _, b in words(text):
+        while j < len(offsets) and offsets[j][1] < b:
+            j += 1
+        if j == len(offsets) or offsets[j][0] >= b:
+            raise Reject("alignment")
+        columns.append(j)
+    return tokenized["input_ids"], columns
+
+
+def save_logits(model, output, *, e2b):
     import torch
 
     from anonymini.model import decode_labels, words
 
-    model = python_model(adapter)
     texts = [row["text"] for row in validation()]
     texts.extend(t["text"] for _, value in examples() for t in value["turns"])
     texts.extend(
@@ -220,16 +269,14 @@ def logits(adapter, output):
     cases = []
     with torch.inference_mode():
         for idx, text in enumerate(texts):
-            if idx % 32 == 0:
+            if idx % (4 if e2b else 32) == 0:
                 check_resources(output.parent)
-            tokenized = model.tokenizer(text, return_offsets_mapping=True)
-            columns = []
-            j = 0
-            for _, b in words(text):
-                while tokenized["offset_mapping"][j][1] < b:
-                    j += 1
-                columns.append(j)
+            # Use the exact training wrapper for each graph, including BOS
+            # and the token limit. An isolated paragraph needs no extra padding.
+            ids, columns = token_columns(model, text, words)
             values = model([text])[0]
+            if not torch.isfinite(values).all():
+                raise Reject("model")
             spans = decode_labels(text, values.argmax(-1).tolist())
             byte_offsets = [0]
             for ch in text:
@@ -237,7 +284,7 @@ def logits(adapter, output):
             cases.append(
                 {
                     "text": text,
-                    "ids": tokenized["input_ids"],
+                    "ids": ids,
                     "columns": columns,
                     "spans": [[byte_offsets[s.start], byte_offsets[s.end], s.kind] for s in spans],
                     "logits": values.tolist(),
@@ -245,7 +292,17 @@ def logits(adapter, output):
             )
     with output.open("xb") as stream:
         stream.write(encoded(cases))
-    print(json.dumps({"logit_cases": len(cases), "words": sum(len(c["columns"]) for c in cases)}))
+    print(
+        json.dumps(
+            {
+                "logit_cases": len(cases),
+                "words": sum(len(c["columns"]) for c in cases),
+                "architecture": "e2b" if e2b else "270m",
+                "adapter_sha256": E2B_ADAPTER if e2b else ADAPTER,
+                "fixture_sha256": digest(output.read_bytes()),
+            }
+        )
+    )
 
 
 def review_wire(raw, model):
@@ -257,7 +314,7 @@ def review_wire(raw, model):
         return {"status": "abstain", "reason": str(exc)}
 
 
-def worker(adapter):
+def worker(adapter, *, e2b=False):
     """Same request boundary and timer placement as rust/examples/measure.rs."""
     import logging
 
@@ -267,9 +324,21 @@ def worker(adapter):
         logging.getLogger("torch.distributed.elastic.multiprocessing.redirects").addFilter(
             lambda r: r.getMessage() != "NOTE: Redirects are currently not supported in MacOs."
         )
+    if e2b:
+        supervised_startup()
     start = time.perf_counter_ns()
-    model = python_model(adapter)
+    model = e2b_model(adapter) if e2b else python_model(adapter)
     header = {"backend": "python", "load_ns": time.perf_counter_ns() - start}
+    if e2b:
+        header.update(architecture="e2b", adapter_sha256=E2B_ADAPTER)
+    try:
+        serve(model, header)
+    finally:
+        if e2b:
+            model.close()
+
+
+def serve(model, header):
     print(json.dumps(header), flush=True)
     while line := sys.stdin.buffer.readline(FRAME_LIMIT + 2):
         if not line.endswith(b"\n") or len(line) > FRAME_LIMIT + 1:
@@ -330,6 +399,7 @@ def fingerprint():
             "evaluation/sources.py",
             "evaluation/sources.json",
             "research/resources.py",
+            "research/gemma4.py",
             "rust/build.rs",
             "rust/Cargo.toml",
             "rust/Cargo.lock",
@@ -467,10 +537,14 @@ def reference_run(path, protocol):
     return reference
 
 
-def worker_header(intro, native, ready_ns):
+def worker_header(intro, native, ready_ns, *, e2b=False):
     keys = {"backend", "load_ns"}
+    if e2b:
+        keys.update({"architecture", "adapter_sha256"})
     if native:
-        keys.update({"debug_assertions", "version", "default_sha256", "source_sha256"})
+        keys.update({"debug_assertions", "version", "source_sha256"})
+        if not e2b:
+            keys.add("default_sha256")
         expected = tomllib.loads((ROOT / "rust/Cargo.toml").read_text())["package"]["version"]
     if (
         not isinstance(intro, dict)
@@ -483,10 +557,12 @@ def worker_header(intro, native, ready_ns):
             if native
             else ("python",)
         )
+        or e2b
+        and (intro["architecture"] != "e2b" or intro["adapter_sha256"] != E2B_ADAPTER)
         or native
         and (
             intro["debug_assertions"] is not False
-            or intro["default_sha256"] != ADAPTER
+            or (not e2b and intro["default_sha256"] != ADAPTER)
             or intro["version"] != expected
             or intro["source_sha256"] != rust_revision()
         )
@@ -495,11 +571,112 @@ def worker_header(intro, native, ready_ns):
     return intro["backend"]
 
 
+def worker_intro(stream, root, *, timeout=300):
+    """Check the host while a worker loads, including partial or missing headers."""
+    deadline = time.monotonic() + timeout
+    raw = bytearray()
+    with selectors.DefaultSelector() as poll:
+        poll.register(stream, selectors.EVENT_READ)
+        while len(raw) < 1024:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("worker startup timed out")
+            if not poll.select(min(remaining, 0.5)):
+                check_resources(root)
+                continue
+            part = os.read(stream.fileno(), 1024 - len(raw))
+            if not part:
+                break
+            raw.extend(part)
+            if b"\n" in part:
+                if raw.endswith(b"\n") and raw.count(b"\n") == 1:
+                    return strict_json(bytes(raw))
+                break
+            check_resources(root)
+    raise ValueError("invalid worker startup")
+
+
+_SWAP_BASELINE = "ANONYMINI_TIMING_SWAPOUTS"
+
+
+def worker_environment(supervised_e2b):
+    """Keep the supervisor's swap baseline and pressure policy in the Python loader."""
+    from research import resources
+
+    env = os.environ.copy()
+    env.pop(_SWAP_BASELINE, None)
+    if supervised_e2b and sys.platform == "darwin" and resources.monitoring():
+        initial = resources._initial_swapouts
+        if initial is not None:
+            env[_SWAP_BASELINE] = str(initial)
+    return env
+
+
+def supervised_startup():
+    """Inside the private measurement child only. Recheck before loading weights."""
+    from research import resources
+
+    baseline = os.environ.pop(_SWAP_BASELINE, None)
+    if baseline is not None and sys.platform == "darwin" and resources.monitoring():
+        if not baseline.isascii() or not baseline.isdecimal() or len(baseline) > 24:
+            raise ValueError("invalid monitoring baseline")
+        resources._initial_swapouts = int(baseline)
+        resources.check_pressure()
+
+
+def exchange(request, response, frame, root, *, timeout=300):
+    """Nonblocking child I/O with a single deadline for both writes and reads."""
+    deadline = time.monotonic() + timeout
+    next_poll = time.monotonic() + 0.5
+    data = memoryview(frame)
+    limit = 2**20
+    raw = bytearray()
+    with selectors.DefaultSelector() as poll:
+        poll.register(request, selectors.EVENT_WRITE)
+        while len(raw) < limit:
+            now = time.monotonic()
+            if now >= deadline:
+                raise ValueError("worker request timed out")
+            if now >= next_poll:
+                check_resources(root)
+                next_poll = time.monotonic() + 0.5
+                continue
+            if not poll.select(min(deadline, next_poll) - now):
+                continue
+            if data:
+                try:
+                    count = os.write(request.fileno(), data)
+                except BlockingIOError:
+                    continue
+                if not count:
+                    break
+                data = data[count:]
+                if not data:
+                    poll.unregister(request)
+                    poll.register(response, selectors.EVENT_READ)
+                continue
+            part = os.read(response.fileno(), min(65536, limit - len(raw)))
+            if not part:
+                break
+            raw.extend(part)
+            if b"\n" in part:
+                if raw.endswith(b"\n") and raw.count(b"\n") == 1 and time.monotonic() <= deadline:
+                    return bytes(raw)
+                break
+    raise ValueError("invalid worker response")
+
+
 def measure(args):
     # Keep one child resident at a time. Do not import torch in the parent
     # and do not let the two backends compete for memory bandwidth.
+    architecture = getattr(args, "size", "270m")
+    if architecture not in ("270m", "e2b"):
+        raise ValueError("unsupported benchmark architecture")
+    e2b = architecture == "e2b"
     if args.runner:
         command = [str(args.runner.resolve()), str(args.base), str(args.adapter)]
+        if e2b:
+            command.extend(["e2b", E2B_ADAPTER])
     else:
         command = [
             sys.executable,
@@ -509,6 +686,8 @@ def measure(args):
             "--adapter",
             str(args.adapter),
         ]
+        if e2b:
+            command.extend(["--size", "e2b"])
     timed = []
     wall = []
     by_group = {}
@@ -537,11 +716,12 @@ def measure(args):
         "libraries": runtime_versions(),
         "monitor_swap": monitoring(),
         "unicode": unicodedata.unidata_version,
+        "architecture": architecture,
         "warmup": len(bench) if args.suite == "latency" else 0,
         "repeats": args.repeats if args.suite == "latency" else 1,
         "nice": os.getpriority(os.PRIO_PROCESS, 0),
         "suite": args.suite,
-        "adapter_sha256": ADAPTER,
+        "adapter_sha256": E2B_ADAPTER if e2b else ADAPTER,
         "implementation": before,
         "cpu_sha256": hardware()["cpu_sha256"],
         "boot_sha256": boot_digest(),
@@ -566,28 +746,36 @@ def measure(args):
     # by wall-time corrections between adjacent measurements.
     process_start = time.monotonic_ns()
     cold = time.perf_counter_ns()
+    environment = worker_environment(e2b and not args.runner)
+    if not args.runner and getattr(args, "base", None):
+        environment["ANONYMINI_BASE_E2B" if e2b else "ANONYMINI_BASE"] = str(args.base)
     child = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=os.environ.copy(),
+        env=environment,
     )
     diagnostic = threading.Event()
     reader = threading.Thread(target=drain, args=(child.stderr, diagnostic), daemon=True)
     reader.start()
     try:
-        intro = strict_json(child.stdout.readline(1024))
+        intro = worker_intro(child.stdout, args.output.parent)
         ready_ns = time.perf_counter_ns() - cold
-        backend = worker_header(intro, bool(args.runner), ready_ns)
+        check_resources(args.output.parent)
+        backend = worker_header(intro, bool(args.runner), ready_ns, e2b=e2b)
         rss_samples.append(rss_mib(child.pid))
+        os.set_blocking(child.stdin.fileno(), False)
+        active_ns = ready_ns
+        last_check = time.monotonic()
         for n, batch in passes:
             for index, (group, value) in enumerate(batch):
                 raw = encoded(value)
                 if len(raw) > FRAME_LIMIT:
                     raise ValueError("oversized benchmark frame")
-                if index % 64 == 0:
+                if time.monotonic() - last_check >= 0.5:
                     check_resources(args.output.parent)
+                    last_check = time.monotonic()
                 key = [group, digest(raw)]
                 if (
                     reference
@@ -599,10 +787,9 @@ def measure(args):
                 ):
                     raise ValueError("fixture order changed")
                 start = time.perf_counter_ns()
-                child.stdin.write(raw + b"\n")
-                child.stdin.flush()
-                response = child.stdout.readline(2**20)
+                response = exchange(child.stdin, child.stdout, raw + b"\n", args.output.parent)
                 duration = time.perf_counter_ns() - start
+                active_ns += duration
                 if not response.endswith(b"\n") or b"\t" not in response:
                     raise ValueError("benchmark worker failed")
                 elapsed, payload = response.split(b"\t", 1)
@@ -642,8 +829,11 @@ def measure(args):
                         flush=True,
                     )
             rss_samples.append(rss_mib(child.pid))
+        check_resources(args.output.parent)
+        end_start = time.perf_counter_ns()
         child.stdin.close()
         usage = wait_usage(child)
+        active_ns += time.perf_counter_ns() - end_start
         elapsed_ns = time.monotonic_ns() - process_start
         reader.join(timeout=5)
         if child.returncode or reader.is_alive() or diagnostic.is_set() or child.stdout.read(1):
@@ -665,6 +855,7 @@ def measure(args):
         "started_ns": process_start,
         "worker_cpu_s": usage.ru_utime + usage.ru_stime,
         "worker_wall_s": elapsed_ns / 1e9,
+        "worker_active_s": active_ns / 1e9,
         "debug_assertions": intro.get("debug_assertions"),
         **protocol,
         "first_call_ms": first_call / 1e6,
@@ -714,6 +905,7 @@ def measure(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
+    parser.add_argument("--size", choices=("270m", "e2b"), default="270m")
     parser.add_argument("--base", type=Path)
     parser.add_argument(
         "--suite",
@@ -738,11 +930,12 @@ def main():
     os.environ.update(
         TOKENIZERS_PARALLELISM="false", HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1"
     )
+    e2b = args.size == "e2b"
     if args.base:
-        os.environ["ANONYMINI_BASE"] = str(args.base)
+        os.environ["ANONYMINI_BASE_E2B" if e2b else "ANONYMINI_BASE"] = str(args.base)
     python_version()
     if args.worker:
-        worker(args.adapter)
+        worker(args.adapter, e2b=e2b)
         return
     if not args.output or args.output.exists() or args.output.is_symlink():
         parser.error("supply a fresh output path under an ignored artifacts directory")
@@ -762,7 +955,7 @@ def main():
         output_directory(args.output)
         check_resources(args.output.parent)
         if args.suite == "logits":
-            logits(args.adapter, args.output)
+            logits(args.adapter, args.output, e2b=e2b)
         else:
             measure(args)
 

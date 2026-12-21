@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-use anonymini::{ADAPTER_SHA256, Anonymizer, MAX_BYTES, MAX_TURNS, Outcome, Turn, View};
+use anonymini::{
+    ADAPTER_SHA256, Anonymizer, Architecture, MAX_BYTES, MAX_TURNS, Outcome, Turn, View,
+};
 use std::{
     env,
     io::{self, Read, Write},
@@ -43,6 +45,7 @@ fn run() -> Outcome {
     let (mut base, mut adapter) = (None, None);
     let mut expected = None;
     let mut language = None;
+    let mut architecture = None;
     let usage = Outcome::Abstain {
         reason: "arguments",
     };
@@ -54,6 +57,12 @@ fn run() -> Outcome {
             base = Some(PathBuf::from(path));
         } else if arg == "--adapter" && adapter.is_none() {
             adapter = Some(PathBuf::from(path));
+        } else if arg == "--size" && architecture.is_none() {
+            architecture = Some(match path.to_str() {
+                Some("270m") => Architecture::Gemma3Small,
+                Some("e2b") => Architecture::Gemma4E2b,
+                _ => return usage,
+            });
         } else if arg == "--text" && language.is_none() {
             let Ok(lang) = path.into_string() else {
                 return usage;
@@ -68,8 +77,14 @@ fn run() -> Outcome {
             return usage;
         }
     }
+    let graph = architecture.unwrap_or(Architecture::Gemma3Small);
+    let base_variable = match graph {
+        Architecture::Gemma3Small => "ANONYMINI_BASE",
+        Architecture::Gemma4E2b => "ANONYMINI_BASE_E2B",
+        _ => return usage,
+    };
     let base = base.or_else(|| {
-        env::var_os("ANONYMINI_BASE")
+        env::var_os(base_variable)
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
     });
@@ -81,6 +96,9 @@ fn run() -> Outcome {
     let (Some(base), Some(adapter)) = (base, adapter) else {
         return usage;
     };
+    if graph == Architecture::Gemma4E2b && expected.is_none() {
+        return usage;
+    }
     let mut raw = Vec::with_capacity(MAX_BYTES + 1);
     if io::stdin()
         .lock()
@@ -95,10 +113,10 @@ fn run() -> Outcome {
     let pin = expected.as_deref().unwrap_or(ADAPTER_SHA256);
     match language {
         Some(lang) => match text_request(&lang, &raw) {
-            Ok(view) => Anonymizer::review_once_view_pinned(base, adapter, pin, &view),
+            Ok(view) => Anonymizer::review_once_view_for(graph, base, adapter, pin, &view),
             Err(reason) => Outcome::Abstain { reason },
         },
-        None => Anonymizer::review_once_pinned(base, adapter, pin, &raw),
+        None => Anonymizer::review_once_for(graph, base, adapter, pin, &raw),
     }
 }
 
@@ -128,7 +146,7 @@ fn main() -> ExitCode {
     if env::args_os().len() == 2 && env::args_os().nth(1).is_some_and(|a| a == "--help") {
         return match writeln!(
             io::stdout().lock(),
-            "anonymini [--base DIR] [--adapter DIR] [--expected-sha256 PIN] [--text en|sv|es]\nUse --build-info alone to inspect this CPU build without loading any weights.\nSupply model directories via arguments or ANONYMINI_BASE and ANONYMINI_ADAPTER.\nBefore startup set VECLIB_MAXIMUM_THREADS=1 on macOS or OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 on Linux.\nReads one JSON view on stdin. With --text, each nonblank line is one paragraph from the same speaker.\nExit 0 returns a sensitive review draft. Exit 2 withholds the whole view."
+            "anonymini [--base DIR] [--adapter DIR] [--size 270m|e2b] [--expected-sha256 PIN] [--text en|sv|es]\nThe default is 270m. Experimental e2b requires --expected-sha256 and a complete local base.\nUse --build-info alone to inspect this CPU build without loading any weights.\nUse --base or ANONYMINI_BASE (270m) or ANONYMINI_BASE_E2B (e2b). Use --adapter or ANONYMINI_ADAPTER.\nBefore startup set VECLIB_MAXIMUM_THREADS=1 on macOS or OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 on Linux.\nReads one JSON view on stdin. With --text, each nonblank line is one paragraph from the same speaker.\nExit 0 returns a sensitive review draft. Exit 2 withholds the whole view."
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(2),

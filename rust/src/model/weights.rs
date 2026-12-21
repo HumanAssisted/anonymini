@@ -1,6 +1,10 @@
 //! Local, content-addressed loading. Never interpret an adjacent model config,
 //! adapter manifest, model graph, plugin, or script.
-use std::{fs::OpenOptions, io::Read, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    path::Path,
+};
 
 use ndarray::{Array1, Array2};
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
@@ -14,7 +18,7 @@ const BASE_HASH: &str = "abb58eb73aece5163624090d5383c59cbcdb9e9539ec84cb864f743
 const TOKEN_HASH: &str = "7d4046bf0505a327dd5a0abbb427ecd4fc82f99c2ceaa170bc61ecde12809b0c";
 const ERROR: &str = "checkpoint";
 
-fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
+pub(super) fn bounded_file(path: &Path, max_bytes: usize) -> Checked<(File, usize)> {
     // Reject non-files before opening (including a named pipe) and check the
     // actual handle too. Deployment directories must be administrator-owned.
     if !path.is_file() {
@@ -34,6 +38,11 @@ fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
     if !meta.is_file() || bytes == 0 || bytes > max_bytes {
         return Err(ERROR);
     }
+    Ok((file, bytes))
+}
+
+fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
+    let (file, bytes) = bounded_file(path, max_bytes)?;
     let mut data = Vec::new();
     data.try_reserve_exact(bytes.checked_add(1).ok_or(ERROR)?)
         .map_err(|_| ERROR)?;
@@ -47,7 +56,11 @@ fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<Vec<u8>> {
 }
 
 pub(super) fn tokenizer(base: &Path) -> Checked<Tokenizer> {
-    let data = verified(&base.join("tokenizer.json"), 33_384_570, TOKEN_HASH)?;
+    pinned_tokenizer(base, 33_384_570, TOKEN_HASH)
+}
+
+pub(super) fn pinned_tokenizer(base: &Path, limit: usize, pin: &str) -> Checked<Tokenizer> {
+    let data = verified(&base.join("tokenizer.json"), limit, pin)?;
     let mut tokenizer = Tokenizer::from_bytes(data).map_err(|_| ERROR)?;
     // BPE otherwise retains pieces of earlier requests. Clone just once on
     // startup because Tokenizer exposes no mutable model accessor.
@@ -64,6 +77,10 @@ pub(super) fn tokenizer(base: &Path) -> Checked<Tokenizer> {
 }
 
 pub(super) fn adapter(root: &Path, pin: &str) -> Checked<Vec<u8>> {
+    bounded_adapter(root, pin, 2 * 1024 * 1024)
+}
+
+pub(super) fn bounded_adapter(root: &Path, pin: &str, limit: usize) -> Checked<Vec<u8>> {
     if pin.len() != 64
         || !pin
             .as_bytes()
@@ -72,10 +89,9 @@ pub(super) fn adapter(root: &Path, pin: &str) -> Checked<Vec<u8>> {
     {
         return Err("incompatible_adapter");
     }
-    // The fixed F32 data is smaller than 2 MiB. Approved serializations can
-    // differ in header size. Verify the entire file, then every tensor.
-    verified(&root.join("adapter.safetensors"), 2 * 1024 * 1024, pin)
-        .map_err(|_| "incompatible_adapter")
+    // Approved serializations can differ in header size. Verify the
+    // entire file before interpreting any adapter metadata.
+    verified(&root.join("adapter.safetensors"), limit, pin).map_err(|_| "incompatible_adapter")
 }
 
 pub(super) fn base(root: &Path) -> Checked<Vec<u8>> {
@@ -218,6 +234,6 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
         let params = Weights::new(&checked, Dtype::F32, 24).unwrap();
-        assert!(super::super::Classifier::load(&params).is_ok());
+        assert!(super::super::Classifier::load(&params, super::super::WIDTH).is_ok());
     }
 }

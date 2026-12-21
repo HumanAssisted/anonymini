@@ -48,6 +48,7 @@ dependencies = [
  "libc",
  "libm",
  "ndarray",
+ "rustix",
  "safetensors",
  "serde",
  "serde_json",

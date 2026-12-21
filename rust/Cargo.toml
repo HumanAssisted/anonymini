@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
-description = "Bounded local review drafts with a fixed Gemma 3 tagger"
+description = "Bounded local review drafts with pinned Gemma word taggers"
 repository = "https://github.com/HumanAssisted/anonymini"
 publish = false
 
@@ -31,6 +31,7 @@ unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 anonymini-accelerate = { path = "accelerate", optional = true }
