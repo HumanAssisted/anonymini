@@ -1511,9 +1511,9 @@
       "sv": "^Lova +(?:mig +)?att +(?:du|ni|vi) +[a-zåäö]"
     },
     "LANGUAGE_USE": {
-      "en": "(?i)\\b(?:(?:receipt|invoice|letter|message|reply|document|form|copy|manual|contract|agreement|instructions|notice|text|email|translation|written|printed) +in|translate(?:d)?(?: +(?:it|this|that))? +into|(?:study|studying|learn|learning|read)) +(?P<value>Swedish|Danish|Norwegian|Finnish|English|German|French|Spanish|Portuguese|Arabic|Persian|Kurdish|Somali|Turkish|Tamil|Vietnamese|Yoruba|Bengali|Basque|Quechua)(?=[.!?,;:]|$| +(?:please|for work|at school|instead|today|tomorrow|is (?:due|ready)|to|by|for)\\b)",
-      "es": "(?i)\\b(?:(?:recibo|factura|carta|mensaje|respuesta|documento|contrato|copia|texto|acuerdo|traducción|correo|escrito|escrita) +en|(?:traducir|traducido|traduje|traduzca|traduce) +al|estudio|aprendo|leo) +(?P<value>sueco|noruego|danés|finés|inglés|alemán|francés|español|portugués|árabe|persa|kurdo|somalí|turco|tamil|vietnamita|yoruba|bengalí|vasco|quechua)(?=[.!?,;:]|$| +(?:por favor|por la noche|en clase|hoy|mañana)\\b)",
-      "sv": "(?i)\\b(?:(?:kvitto|kvittot|faktura|fakturan|brev|brevet|svar|svaret|avtal|avtalet|meddelande|meddelandet|översättning|text|texten) +på|översätt(?:a)?(?: +det)? +till|läser|studerar|lär mig) +(?P<value>svenska|norska|danska|finska|engelska|tyska|franska|spanska|portugisiska|arabiska|persiska|kurdiska|samiska|somaliska|turkiska|tamil|vietnamesiska|yoruba|bengali|baskiska|quechua)(?=[.!?,;:]|$| +(?:tack|på jobbet|i skolan|i stället|idag)\\b)"
+      "en": "(?i)\\b(?:(?:receipt|invoice|letter|message|reply|document|form|copy|manual|contract|agreement|instructions|notice|text|email|translation|written|printed) +in|translate(?:d)?(?: +(?:it|this|that))? +into|(?:study|studying|learn|learning|read|speaks?|spoke|speak fluent|fluent in)) +(?P<value>Swedish|Danish|Norwegian|Finnish|English|German|French|Spanish|Portuguese|Arabic|Persian|Kurdish|Somali|Turkish|Tamil|Vietnamese|Yoruba|Bengali|Basque|Quechua)(?=[.!?,;:]|$| +(?:please|for work|at school|instead|today|tomorrow|is (?:due|ready)|to|by|for)\\b)",
+      "es": "(?i)\\b(?:(?:recibo|factura|carta|mensaje|respuesta|documento|contrato|copia|texto|acuerdo|traducción|correo|escrito|escrita) +en|(?:traducir|traducido|traduje|traduzca|traduce) +al|estudio|aprendo|leo|habl(?:o|as?|amos|an)) +(?P<value>sueco|noruego|danés|finés|inglés|alemán|francés|español|portugués|árabe|persa|kurdo|somalí|turco|tamil|vietnamita|yoruba|bengalí|vasco|quechua)(?=[.!?,;:]|$| +(?:por favor|por la noche|en clase|hoy|mañana)\\b)",
+      "sv": "(?i)\\b(?:(?:kvitto|kvittot|faktura|fakturan|brev|brevet|svar|svaret|avtal|avtalet|meddelande|meddelandet|översättning|text|texten) +på|översätt(?:a)?(?: +det)? +till|läser|studerar|lär mig|talar|talade|pratar|pratade) +(?P<value>svenska|norska|danska|finska|engelska|tyska|franska|spanska|portugisiska|arabiska|persiska|kurdiska|samiska|somaliska|turkiska|tamil|vietnamesiska|yoruba|bengali|baskiska|quechua)(?=[.!?,;:]|$| +(?:tack|på jobbet|i skolan|i stället|idag)\\b)"
     },
     "LUGGAGE": {
       "en": "(?i)(?<!-)\\b(?:(?:my|your|his|her|our|their|the|this|that|a|an) +(?:(?:(?:(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)[ -])?(?:blue|red|green|yellow|black|white|purple|gr[ae]y|orange|brown|pink|navy|silver|gold|tan|cream|emerald|violet|teal|maroon|turquoise)|dark|light|pale|bright|large|small|old|new|striped|leather|canvas|wheeled|rolling|checked|heavy|lightweight|embroidered|patterned|painted|hard[- ]shell|black-and-white|fabric|velvet|silk|satin|denim|linen|nylon|cotton|vinyl|plastic|metal|alumin[ui]+m|(?:brass|porcelain|ceramic|bronze|glass|wooden|wood|ivory|pewter|copper|gold|silver|mässing|porslin|brons|glas|trä|tenn|koppar|guld|latón|porcelana|bronce|cristal|madera|estaño|cobre|oro|plata))|(?-i:[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ][^\\W_]+(?:-[^\\W_]+)*)) +){0,3})?(?:suitcase|backpack|bag|luggage|carry-on|carrying case|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with|(?P<design>(?:embossed|stitched|carved|etched|stamped|engraved|adorned|trimmed|decorated) +with|covered +in|shaped +like)) +",
@@ -1551,6 +1551,14 @@
       "en": "(?i)\\b(?:the|our|a|an) +(?P<value>(?:(?!(?:only|sole|first|last|and|but|of|to|in|is|from|not|who|has|had|was|are|with|will|can|our|the|a|an)\\b)[a-z]{3,}(?:-[a-z]{2,})? +){1,2}(?:maker|builder|conservator|restorer|carver|engraver|tuner|smith|weaver|designer|craftsman|sculptor|repairer|artificer|fabricator|jewell?er|appraiser|historian|fitter|wright|taxidermist))\\b(?= +(?:who|from|next to|next door|upstairs|downstairs|at work|said|says|quoted|watched|saw|told|proposed|asked|wanted|refus\\w*|witness\\w*|agreed|heard|sent|wrote|accused|confirmed)\\b)",
       "es": "(?i)\\b(?:como|soy|el|la|un|una) +(?P<value>(?:restauradora?|afinadora?|fabricante|tallista|artesan[oa]|conservadora?|reparadora?|orfebre|tejedora?|grabadora?|perit[oa]|diseñadora?|constructora?|ilustradora?|mecánic[oa])(?: +(?:del|de(?: +(?:la|los|las))?) +(?!(?:nuevo|día|noche|ayer|hoy|antes|acuerdo|vez|hecho|tod[oa]s?|nuestr[oa]s?|vuestr[oa]s?|est?(?:e|a|os|as)|un[oa]s|otr[oa]s?|alg[uú]n[oa]s?|vari[oa]s|much[oa]s|poc[oa]s|cada|vecin[oa]s?|clientes?|dueñ[oa]s?|propietari[oa]s?|arrendatari[oa]s?|nadie|usted(?:es)?|ell[ao]s?|nosotr[oa]s|vosotr[oa]s|alguien|momento|inmediato|verdad|siempre|gratis|repente|pronto|aquel\\w*|aquí|allí|firma|borrador|nada|ning[uú]n[oa]?|las|los|mis|tus|sus|una?)\\b)(?-i:[a-záéíóúñü]{3,})){1,2}(?: +(?-i:[a-záéíóúñü]{3,}ic[ao]s))?)\\b",
       "sv": "(?i)\\b(?:arbetar som|arbetade som|jobbar som|jobbade som|arbete som|anställd som|till yrket|pensionerade?|utbildad|som(?= +[a-zåäö]+ +(?:arbetar|jobbar|är|har|kan|får|måste|behöver) (?:jag|han|hon|vi)\\b)) +(?P<value>[a-zåäö]{4,}(?:aren?|erskan?|ör(?:en)?|ist(?:en)?|smed(?:en)?|olog(?:en)?|ikern?|atorn?|arkitekt(?:en)?)(?: +av +(?!(?:ingen|inget|inga|ingenting|varken|förslag\\w*|misstag|skäl|anledning|privata|ekonomiska|personliga|familjeskäl|hälsoskäl|kommunen|föreningen|arbetsgivaren|företaget|bolaget|staten|regionen|skolan|egen|eget|egna|hela|alla|mina|dina|våra|deras|hans|hennes|min|din|vår|mitt|ditt|vårt|sin|sitt|sina|dem|oss|dig|mig|honom|henne|någon|något|några|andra|varandra|ett|den|det|denna|detta|dessa|er|ert|era)\\b)(?:(?-i:[a-zåäö]{3,}(?:iska|ade|iga)) +)?(?-i:[a-zåäö]{3,})| +för +(?-i:[a-zåäö]*(?:hissar|maskiner|motorer|orglar|pianon|instrument|klockor|spårvagnar|fordon)))?)\\b"
+    },
+    "TRAIT_LINK": {
+      "en": "(?i) +(?:years? +old +)?(?:and|but) +",
+      "sv": "(?i) +(?:år +(?:gammal +)?)?(?:och|men) +(?:en +)?"
+    },
+    "TRAIT_SUBJECT": {
+      "en": "(?i)\\b(?:as a|(?:she|he)(?: is|['’]s)|(?:they|we|you) are|(?:my|our|your|his|her|their) (?:daughter|son|mother|father|sister|brother|partner|wife|husband|neighbou?r) is) +$",
+      "sv": "(?i)\\b(?:(?:jag|du|han|hon|hen|vi|ni|de)|(?:min|din|vår|hans|hennes|deras) (?:dotter|son|mor|far|mamma|pappa|syster|bror|partner|man|fru|granne)|jag är (?:\\w+ +){1,4}(?:och|men)) är +(?:en +)?$"
     }
   },
   "months": [
@@ -2510,6 +2518,9 @@
     "SWEDISH_SUBJECT": "Butiken|Företaget|Verkstaden|Kunden|Säljaren|Köparen|Banken|Hyresgästen|Leverantören|Mäklaren|Arbetsgivaren",
     "TRADE_AT_WORKPLACE": "(?i)\\b(?:al|el|la|un|una) +(?P<trade>(?:alfarer|bataner|campaner|canter|carpinter|cerrajer|costurer|herrer|joyer|panader|relojer|sombrerer|toneler|torner|vidrier|zapater)[oa]|(?:afinador|bordador|diseñador|encuadernador|grabador|restaurador|tallador|tejedor)a?|ceramista|ebanista|lutier|maquinista|orfebre|organista|tallista) +de +(?P<company>(?-i:(?:Cooperativa|Fundación|Editorial|Asociación|Sociedad|Academia|Taller|Transportes|Imprenta) +(?:(?:El|La|Los|Las) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+(?: +(?:(?:de la|de|van|von|del) +)?[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ](?:[^\\W\\d_]|[-’'](?=[^\\W\\d_]))+){0,2}))\\b",
     "TRAILING_SCALE": "(?i)^ *(?!(?:[km][./-][^\\W\\d_]|grand +totals?\\b))(?:(?:miljarder|miljoner|millones|thousand|billion|hundred|miljard|million|hundra|miljon|millón|grand|tusen|mil|bn|k|m)|hundreds|thousands|millions|billions)\\b",
+    "TRAIT_DESCRIPTOR": "(?i)\\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\\b",
+    "TRAIT_END": "(?i)\\s*(?:[.!?,;:»”]|$|(?:and|but|och|men|y|pero)\\b)",
+    "TRAIT_LEAD": "(?i)\\b(?:i am|i['’]m|jag är|som|identify as|soy|family is|community|ethnicity|(?:my|your|his|her|their|our) (?:background|ethnicity) is|(?:min|din|vår|hans|hennes|deras) (?:bakgrund|folkgrupp|etnicitet) är)\\s*$",
     "UNIT_TAIL": "(?i)^ *[km][./-][^\\W\\d_]",
     "UNSAFE_STORY": "(?i)\\b(?:only one in the world|unique in the world|ever built|sole surviving|lone living|exact inscription|remain identifiable|legal name must|någonsin byggts?|enda nu levande|helt oförändrad\\w*|jamás fabricad\\w*|único .{0,35}vivo|intacta la inscripción|(?:can|could|must|will|to) (?:identify|recogni[sz]e) (?:me|us) (?:by|from)|(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) as the (?:only|sole)|(?:exactly|precisely) (?:which family (?:we|they) are|who (?:i am|we are))|(?:känna igen|identifiera) (?:mig|oss) på|(?:känna|känner) igen (?:mig|oss) som (?:den|de) enda|kännas igen som (?:den|de) enda|(?:reconocer|identificar)(?:me|nos) por|(?:me|nos) (?:identifiqu(?:e|en)|reconozc(?:a|an)) por)\\b",
     "WRITTEN_AGE": [
@@ -2630,6 +2641,11 @@
     [
       14,
       "(?i)(?-i:\\b[A-Z]{1,8}-\\d{2,}[A-Z0-9-]*\\b)|\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b",
+      null
+    ],
+    [
+      8,
+      "(?i)\\bblack +friday\\b",
       null
     ],
     [
@@ -2842,7 +2858,7 @@
     ],
     [
       6,
-      "(?i)\\b(?:(?:i am|i['’]m|i identify as|i described myself as) +(?:an? +)?|(?:jag är|(?:min|din|vår|hans|hennes|deras) (?:folkgrupp|bakgrund) är|(?:my|your|our|his|her|their) (?:community|background) is|jag identifierar mig som|soy|me identifico como|soy de origen|(?:mi|tu|su) (?:comunidad|origen)(?: +es)?) +)(?P<value>(?:Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya|Tibetan(?:[oa]|sk[at]?)?|Javanes[ae]?|Javanés|Javanesisk[at]?|Bereber|Gitan[oa]s?)(?:-(?:american|british|swedish|canadian|australian|french|german))?)\\b",
+      "(?i)\\b(?:(?:i am|i['’]m|i identify as|i described myself as) +(?:an? +)?|(?:soy|somos|(?:él|ella|usted) es|(?:ellos|ellas|ustedes) son|(?:mi|tu|su|nuestra) (?:familia|madre|hermana|hija|pareja|vecina) es|(?:mi|tu|su|nuestro) (?:padre|hermano|hijo|vecino) es) +(?:(?:una? +)?(?:mujer|hombre|persona|familia) +|una? +)?|(?:jag är|(?:min|din|vår|hans|hennes|deras) (?:folkgrupp|bakgrund) är|(?:my|your|our|his|her|their) (?:community|background) is|jag identifierar mig som|me identifico como|soy de origen|(?:mi|tu|su) (?:comunidad|origen)(?: +es)?) +)(?P<value>(?:Navajo|Diné|Lakota|Cherokee|Inuit|Cree|Métis|Aymara|Mapuche|Nahua|Guaraní|Zapotec[oa]|Wayuu|Yoruba|Akan|Oromo|Amhara|Tigrinya|Tibetan(?:[oa]|sk[at]?)?|Javanes[ae]?|Javanés|Javanesisk[at]?|Bereber|Gitan[oa]s?)(?:-(?:american|british|swedish|canadian|australian|french|german))?)\\b",
       null
     ],
     [

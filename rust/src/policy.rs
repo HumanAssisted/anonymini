@@ -294,11 +294,11 @@ impl Policy {
             RELATIVE_LINK RELATIVE_VERB REPUTATION REQUEST_LITERAL RESIDUAL ROLE SELF_DESCRIPTION
             STORY_CUE STORY_REPLACED SUFFIX SURFACE SV_AREA_NOUN SV_COMPOUND
             SV_DEFINITE SV_GENITIVE SV_PRE_MODIFIER SWEDISH_BUSINESS SWEDISH_POSSESSION
-            SWEDISH_SUBJECT TRADE_AT_WORKPLACE TRAILING_SCALE UNIT_TAIL UNSAFE_STORY WRITTEN_AGE";
+            SWEDISH_SUBJECT TRAIT_LEAD TRAIT_DESCRIPTOR TRAIT_END TRADE_AT_WORKPLACE TRAILING_SCALE UNIT_TAIL UNSAFE_STORY WRITTEN_AGE";
         const LOCALIZED: &str =
             "AFTER AFTER_OWNER BRANDED BRAND_TAIL CLAIM_INTRO CLAIM_LEAD COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT EXHIBIT
             FEATURE_CUE FOOD_USE IMPERATIVE LANGUAGE_USE LUGGAGE MODIFIER OCCASIONS
-            OPENERS QUALIFIER REF SECOND_GENDER TRADES";
+            OPENERS QUALIFIER REF SECOND_GENDER TRADES TRAIT_SUBJECT TRAIT_LINK";
         if RULES.split_whitespace().count() != self.regex.len()
             || LOCALIZED.split_whitespace().count() != self.localized.len()
             || RULES
@@ -325,7 +325,7 @@ impl Policy {
         }
         for (name, patterns) in &self.localized {
             let languages: &[&str] = match name.as_str() {
-                "IMPERATIVE" => &["en", "sv"],
+                "IMPERATIVE" | "TRAIT_LINK" | "TRAIT_SUBJECT" => &["en", "sv"],
                 "MODIFIER" | "SECOND_GENDER" | "OPENERS" | "AFTER_OWNER" => &["es", "sv"],
                 _ => &["en", "es", "sv"],
             };
@@ -396,7 +396,13 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 76);
+        assert_eq!(p.seeds.len(), 77);
+        assert!(p.seeds.iter().any(|(kind, rule, _)| {
+            KINDS[*kind] == "DATE" && rule.full("Black Friday").unwrap_or(false)
+        }));
+        assert!(p.local("TRAIT_LINK", "es").is_err());
+        assert!(p.local("TRAIT_LINK", "sv")?.full(" år gammal och ")?);
+        assert!(p.local("TRAIT_SUBJECT", "en")?.has("My brother is ")?);
         assert_eq!(
             p.seeds
                 .iter()

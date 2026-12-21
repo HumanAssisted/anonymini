@@ -519,7 +519,7 @@ _LANGUAGE_USE = {
     "en": re.compile(
         r"\b(?:(?:receipt|invoice|letter|message|reply|document|form|copy|manual|"
         r"contract|agreement|instructions|notice|text|email|translation|written|printed) +in|"
-        r"translate(?:d)?(?: +(?:it|this|that))? +into|(?:study|studying|learn|learning|read)) +"
+        r"translate(?:d)?(?: +(?:it|this|that))? +into|(?:study|studying|learn|learning|read|speaks?|spoke|speak fluent|fluent in)) +"
         r"(?P<value>Swedish|Danish|Norwegian|Finnish|English|German|French|Spanish|Portuguese|"
         r"Arabic|Persian|Kurdish|Somali|Turkish|Tamil|Vietnamese|Yoruba|Bengali|Basque|Quechua)"
         r"(?=[.!?,;:]|$| +(?:please|for work|at school|instead|today|tomorrow|is (?:due|ready)|to|by|for)\b)",
@@ -528,7 +528,7 @@ _LANGUAGE_USE = {
     "sv": re.compile(
         r"\b(?:(?:kvitto|kvittot|faktura|fakturan|brev|brevet|svar|svaret|avtal|avtalet|"
         r"meddelande|meddelandet|översättning|text|texten) +på|översätt(?:a)?(?: +det)? +till|"
-        r"läser|studerar|lär mig) +(?P<value>svenska|norska|danska|finska|engelska|tyska|"
+        r"läser|studerar|lär mig|talar|talade|pratar|pratade) +(?P<value>svenska|norska|danska|finska|engelska|tyska|"
         r"franska|spanska|portugisiska|arabiska|persiska|kurdiska|samiska|somaliska|turkiska|"
         r"tamil|vietnamesiska|yoruba|bengali|baskiska|quechua)"
         r"(?=[.!?,;:]|$| +(?:tack|på jobbet|i skolan|i stället|idag)\b)",
@@ -537,7 +537,7 @@ _LANGUAGE_USE = {
     "es": re.compile(
         r"\b(?:(?:recibo|factura|carta|mensaje|respuesta|documento|contrato|copia|texto|"
         r"acuerdo|traducción|correo|escrito|escrita) +en|(?:traducir|traducido|traduje|"
-        r"traduzca|traduce) +al|estudio|aprendo|leo) +(?P<value>sueco|noruego|danés|finés|"
+        r"traduzca|traduce) +al|estudio|aprendo|leo|habl(?:o|as?|amos|an)) +(?P<value>sueco|noruego|danés|finés|"
         r"inglés|alemán|francés|español|portugués|árabe|persa|kurdo|somalí|turco|tamil|"
         r"vietnamita|yoruba|bengalí|vasco|quechua)"
         r"(?=[.!?,;:]|$| +(?:por favor|por la noche|en clase|hoy|mañana)\b)",
@@ -667,12 +667,63 @@ _DECLARED_GROUP = (
 )
 _DECLARED = (
     r"\b(?:(?:i am|i['’]m|i identify as|i described myself as) +(?:an? +)?|"
+    r"(?:soy|somos|(?:él|ella|usted) es|(?:ellos|ellas|ustedes) son|"
+    r"(?:mi|tu|su|nuestra) (?:familia|madre|hermana|hija|pareja|vecina) es|"
+    r"(?:mi|tu|su|nuestro) (?:padre|hermano|hijo|vecino) es) +"
+    r"(?:(?:una? +)?(?:mujer|hombre|persona|familia) +|una? +)?|"
     r"(?:jag är|(?:min|din|vår|hans|hennes|deras) (?:folkgrupp|bakgrund) är|"
     r"(?:my|your|our|his|her|their) (?:community|background) is|"
-    r"jag identifierar mig som|soy|me identifico como|soy de origen|"
+    r"jag identifierar mig som|me identifico como|soy de origen|"
     r"(?:mi|tu|su) (?:comunidad|origen)(?: +es)?) +)"
     rf"(?P<value>{_DECLARED_GROUP})\b"
 )
+
+# A color, a place or a drink can share a name with a demographic
+# description. Look for a person who is explicitly being described.
+TRAIT_DESCRIPTOR = re.compile(
+    r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b", re.I
+)
+TRAIT_LEAD = re.compile(
+    r"\b(?:i am|i['’]m|jag är|som|identify as|soy|family is|community|ethnicity|"
+    r"(?:my|your|his|her|their|our) (?:background|ethnicity) is|"
+    r"(?:min|din|vår|hans|hennes|deras) (?:bakgrund|folkgrupp|etnicitet) är)\s*$",
+    re.I,
+)
+TRAIT_SUBJECT = {
+    "en": re.compile(
+        r"\b(?:as a|(?:she|he)(?: is|['’]s)|(?:they|we|you) are|"
+        r"(?:my|our|your|his|her|their) (?:daughter|son|mother|father|sister|brother|partner|wife|husband|neighbou?r) is) +$",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:(?:jag|du|han|hon|hen|vi|ni|de)|"
+        r"(?:min|din|vår|hans|hennes|deras) (?:dotter|son|mor|far|mamma|pappa|syster|bror|partner|man|fru|granne)|"
+        r"jag är (?:\w+ +){1,4}(?:och|men)) är +(?:en +)?$",
+        re.I,
+    ),
+}
+TRAIT_LINK = {
+    "en": re.compile(r" +(?:years? +old +)?(?:and|but) +", re.I),
+    "sv": re.compile(r" +(?:år +(?:gammal +)?)?(?:och|men) +(?:en +)?", re.I),
+}
+TRAIT_END = re.compile(r"\s*(?:[.!?,;:»”]|$|(?:and|but|och|men|y|pero)\b)", re.I)
+
+
+def declared_trait(text, a, b, language, found):
+    before, after = text[:a], text[b:]
+    if TRAIT_DESCRIPTOR.match(after) or TRAIT_LEAD.search(before):
+        return True
+    if language not in TRAIT_SUBJECT or not TRAIT_END.match(after):
+        return False
+    if TRAIT_SUBJECT[language].search(before):
+        return True
+    # Consume only an AGE the ordered pass has already verified, including
+    # written ages. Bare numbers, prices and durations cannot establish this.
+    return any(
+        s.kind == "AGE" and s.end < a and TRAIT_LINK[language].fullmatch(text[s.end : a])
+        for s in found
+    )
+
 
 # A distinctive group or family relationship can link a story, even without a name.
 GROUP = re.compile(
@@ -846,6 +897,7 @@ PATTERNS = [
         "ID",
         r"(?-i:\b[A-Z]{1,8}-\d{2,}[A-Z0-9-]*\b)|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
     ),
+    ("DATE", r"\bblack +friday\b"),
     ("DATE", _CALENDAR),
     # A complete compound amount must win over a shorter age prefix.
     ("MONEY", WRITTEN_MONEY),
@@ -1405,23 +1457,7 @@ def deterministic(text, language="en"):
             if kind == "ETHNICITY" and clean(text[a:b]) == "same" and language != "sv":
                 continue
             if kind == "ETHNICITY" and clean(text[a:b]) in {"black", "white", "rom", "same"}:
-                descriptor = re.match(
-                    r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b",
-                    clean(text[b:]),
-                )
-                second_self_description = language == "sv" and (
-                    re.search(r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$", clean(text[:a]))
-                    or (
-                        clean(text[a:b]) == "same"
-                        and re.search(
-                            r"\bjag är [0-9]{2,3} (?:år )?(?:och|men) +$", clean(text[:a])
-                        )
-                    )
-                )
-                if not (descriptor or second_self_description) and not re.search(
-                    r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$",
-                    clean(text[:a]),
-                ):
+                if not declared_trait(text, a, b, language, found):
                     continue
             if kind == "AGE" and any(
                 s.kind in {"DURATION", "MONEY"} and s.start <= a and b <= s.end for s in found

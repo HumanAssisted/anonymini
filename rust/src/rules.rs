@@ -211,6 +211,32 @@ fn add(found: &mut Vec<Span>, s: Span) {
     }
 }
 
+fn declared_trait(
+    p: &Policy,
+    text: &str,
+    a: usize,
+    b: usize,
+    lang: &str,
+    found: &[Span],
+) -> Checked<bool> {
+    let (before, after) = (&text[..a], &text[b..]);
+    if p.regex["TRAIT_DESCRIPTOR"].begins(after)? || p.regex["TRAIT_LEAD"].has(before)? {
+        return Ok(true);
+    }
+    if !matches!(lang, "en" | "sv") || !p.regex["TRAIT_END"].begins(after)? {
+        return Ok(false);
+    }
+    if p.local("TRAIT_SUBJECT", lang)?.has(before)? {
+        return Ok(true);
+    }
+    for s in found {
+        if s.kind == "AGE" && s.end < a && p.local("TRAIT_LINK", lang)?.full(&text[s.end..a])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn spanish_use(p: &Policy, text: &str, a: usize, b: usize) -> Checked<bool> {
     Ok(matches!(&text[a..b], "Usa" | "usa")
         && p.regex["ES_USE"].begins(&text[b..])?
@@ -277,17 +303,10 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                     if value == "same" && lang != "sv" {
                         continue;
                     }
-                    if matches!(value.as_str(), "black" | "white" | "rom" | "same") {
-                        let before = clean(&text[..a]);
-                        let descriptor=rx!(r"\s+(?:woman|man|people|person|family|community|background|tenant|worker|resident)\b").begins(&clean(&text[b..]))?;
-                        let second = lang == "sv"
-                            && (rx!(r"\bjag är (?:\w+ +){1,4}(?:och|men) är +$").has(&before)?
-                                || (value == "same"
-                                    && rx!(r"\bjag är [0-9]{2,3} (?:år )?(?:och|men) +$")
-                                        .has(&before)?));
-                        if !(descriptor||second||rx!(r"(?:i am|i'm|jag är|som|identify as|soy|family is|community|ethnicity|as a)\s*$").has(&before)?){
-                            continue;
-                        }
+                    if matches!(value.as_str(), "black" | "white" | "rom" | "same")
+                        && !declared_trait(p, text, a, b, lang, &found)?
+                    {
+                        continue;
                     }
                 }
                 "AGE" => {
