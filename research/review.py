@@ -8,7 +8,7 @@ from pathlib import Path
 
 from anonymini.pipeline import DELIMITERS, EDGE, Renderer, protected
 from anonymini.rules import deterministic, screen
-from anonymini.schema import Reject, Span, checked, parse, strict_json
+from anonymini.schema import KINDS, Reject, Span, checked, parse, strict_json
 
 from .corpus import SPLITS, annotations, digest, paragraphs, serialized
 
@@ -88,6 +88,8 @@ _SEED_REVIEWS = {
 def decisions(path: Path | None, *, expected_sha256: str | None = None):
     result = {}
     if path is None:
+        if expected_sha256 is not None:
+            raise Reject("review_digest")
         return result
     payload = path.read_bytes()
     if expected_sha256 is not None and hashlib.sha256(payload).hexdigest() != expected_sha256:
@@ -110,6 +112,19 @@ def decisions(path: Path | None, *, expected_sha256: str | None = None):
             or ((item["decision"] == "correct") != bool(item["spans"]))
         ):
             raise Reject("review_schema")
+        cursor = 0
+        for span in item["spans"]:
+            if (
+                not isinstance(span, dict)
+                or span.keys() != {"start", "end", "kind"}
+                or type(span["start"]) is not int
+                or type(span["end"]) is not int
+                or not cursor <= span["start"] < span["end"]
+                or not isinstance(span["kind"], str)
+                or span["kind"] not in KINDS
+            ):
+                raise Reject("review_schema")
+            cursor = span["end"]
         result[item["id"]] = item
 
     return result
@@ -173,13 +188,20 @@ def _rechecks(path=_RECHECKS):
             or any(not isinstance(v, str) or not v for v in row.values())
             or row["decision"] != "approve"
             or row["reviewer"] != "codex"
+            or not re.fullmatch("[a-f0-9]{24}", row["id"])
+            or any(not re.fullmatch("[a-f0-9]{64}", row[k]) for k in ("previous", "binding"))
             or row["previous"] == row["binding"]
             or row["id"] in pairs
         ):
             raise Reject("review_schema")
         pairs[row["id"]] = (row["previous"], row["binding"])
     for key, (prior, current) in _CITY_SEEDS.items():
-        if key not in pairs or pairs[key][1] != prior:
+        if (
+            key not in pairs
+            or pairs[key][1] != prior
+            or current in pairs[key]
+            or not re.fullmatch("[a-f0-9]{64}", current)
+        ):
             raise Reject("review_stale")
         pairs[key] = pairs[key][0], current
     return pairs
@@ -229,7 +251,15 @@ def reviewed(split, path=None, *, require_all=False):
                         after and after.isalnum() and value[-1].isalnum()
                     ):
                         raise Reject("review_alignment")
-                    if span not in seeds and protected(value, span.kind):
+                    # Swedish reflexive ownership is preserved in the checked target.
+                    subject = value
+                    if (
+                        row["language"] == "sv"
+                        and span.kind == "DETAIL"
+                        and value.lower().startswith("sin ")
+                    ):
+                        subject = value[4:]
+                    if span not in seeds and protected(subject, span.kind):
                         raise Reject("review_meaning")
                     if span not in seeds:
                         trailing = EDGE if span.kind == "CONTACT" else DELIMITERS

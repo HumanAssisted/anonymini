@@ -64,11 +64,59 @@ class PrivacyExamples(unittest.TestCase):
             path.write_bytes(original.replace(b'"frontier"', b'"codex"', 1))
             with self.assertRaisesRegex(Reject, "review_digest"):
                 decisions(path, expected_sha256=data.LEDGER_SHA256)
+            with self.assertRaisesRegex(Reject, "review_digest"):
+                decisions(None, expected_sha256=data.LEDGER_SHA256)
+            with self.assertRaisesRegex(Reject, "review_digest"):
+                data.reviewed(None)
+            alias = path.with_suffix(".alias")
+            alias.symlink_to(path)
+            with (
+                patch.object(data, "LEDGER", path),
+                self.assertRaisesRegex(Reject, "review_digest"),
+            ):
+                data.reviewed(alias)
             first = json.loads(original.splitlines()[0])
+            span = {"start": 0, "end": 2, "kind": "PERSON"}
+            for bad in (
+                None,
+                [],
+                {},
+                dict(span, kind="other"),
+                dict(span, start=True),
+                dict(span, end=0),
+                dict(span, kind=["PERSON"]),
+                dict(span, extra=0),
+            ):
+                path.write_text(
+                    json.dumps(dict(first, decision="correct", spans=[bad])), encoding="utf-8"
+                )
+                with self.subTest(bad=bad), self.assertRaisesRegex(Reject, "review_schema"):
+                    decisions(path)
+            path.write_text(
+                json.dumps(dict(first, decision="correct", spans=[span, span])), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(Reject, "review_schema"):
+                decisions(path)
+            path.write_bytes(b'{"id":"other",' + original.splitlines()[0][1:])
+            with self.assertRaises(Reject):
+                decisions(path)
+            extra = dict(first, id="a" * 24)
+            self.assertNotEqual(first["id"], extra["id"])
+            path.write_bytes(original.splitlines()[0] + b"\n" + json.dumps(extra).encode())
+            with (
+                patch.object(
+                    data, "queue", return_value=[({"id": first["id"], "split": "train"}, first)]
+                ),
+                self.assertRaisesRegex(Reject, "review_unmatched"),
+            ):
+                data.reviewed(path)
             for change in (
                 {"binding": ""},
                 {"binding": "g" * 64},
                 {"id": ""},
+                {"id": "F" * 24},
+                {"binding": "A" * 64},
+                {"reviewer": "unlisted"},
                 {"id": "1" * 23},
                 {"reviewer": False},
                 {"decision": "correct"},

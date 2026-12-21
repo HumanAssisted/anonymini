@@ -323,7 +323,11 @@ def require_pair(first, second):
 
 
 def reviewed(path=LEDGER, data=DATA):
-    approved = decisions(path, expected_sha256=LEDGER_SHA256 if path == LEDGER else None)
+    # The shipped ledger may be passed with a relative path or a filesystem alias.
+    if path is None:
+        raise Reject("review_digest")
+    path = Path(path)
+    approved = decisions(path, expected_sha256=LEDGER_SHA256 if path.samefile(LEDGER) else None)
     result = {k: [] for k in SPLITS}
     for row, proposal in queue(data):
         item = approved.pop(row["id"], None)
