@@ -187,6 +187,7 @@ def block_results(part, model, mode, check):
     timing = Counter()
     outcomes, reasons = defaultdict(Counter), Counter()
     by_language = defaultdict(Counter)
+    by_kind = defaultdict(Counter)
     stats = Counter()
     earlier = []
     if mode != "batch":
@@ -214,7 +215,9 @@ def block_results(part, model, mode, check):
                     changed_metrics=int(before != replay[0]),
                 )
         timing["batch_us"] = (time.perf_counter_ns() - start) // 1000
-    for doc, ((counts, _, reason), _) in zip(part, earlier, strict=True):
+    for doc, ((counts, kinds, reason), _) in zip(part, earlier, strict=True):
+        for name, measures in kinds.items():
+            by_kind[name].update(measures)
         groups = ["all", doc.source, doc.language, doc.source + "/" + doc.language]
         groups.append("screen_passed" if counts["screen_passed"] else "preflight_withheld")
         groups.append("risk_label" if counts["risk_label"] else "no_risk_label")
@@ -231,6 +234,7 @@ def block_results(part, model, mode, check):
         "scores": dict(outcomes),
         "refusals": reasons,
         "by_language": dict(by_language),
+        "by_kind": dict(by_kind),
         "parity": stats,
         "timing": timing,
     }
@@ -262,7 +266,10 @@ def summarize(parts, mode, rules):
 
     totals, by_language = defaultdict(Counter), defaultdict(Counter)
     timing, reasons, parity = Counter(), Counter(), Counter()
+    by_kind = defaultdict(Counter)
     for part in parts:
+        for name, measures in part["by_kind"].items():
+            by_kind[name].update(measures)
         for key, values in part["scores"].items():
             totals[key].update(values)
         for lang, values in part["by_language"].items():
@@ -271,6 +278,8 @@ def summarize(parts, mode, rules):
         reasons.update(part["refusals"])
         parity.update(part["parity"])
     overall = totals["all"]
+    if sum(v["targets"] for v in by_kind.values()) != overall["targets"]:
+        raise ValueError("missing entity categories")
     if tuple(overall[k] for k in FACTS) != SHAPES[mode] or (
         overall["returned"] + sum(reasons.values()) != overall["documents"]
     ):
@@ -289,6 +298,8 @@ def summarize(parts, mode, rules):
         },
         "refusals": reasons,
         "refusals_by_language": dict(by_language),
+        "by_kind": dict(by_kind),
+        "comparison": "Compare only identical sample selections. The sample intentionally oversamples non-English groups. Compare full runs separately.",
         "population": "full_selection" if mode == "batch" else "unweighted_sample",
         "timing_note": "Diagnostic only. Serial precedes batching. Resource checks run at different frequencies.",
         "peak_mib": max(p["peak_mib"] for p in parts),
@@ -303,7 +314,9 @@ def verify_gate(reference, signature):
         raise ValueError("run paired first")
     result = reference.get("result")
     if (
-        reference.get("signature") != signature
+        not isinstance(signature, str)
+        or not signature
+        or reference.get("signature") != signature
         or not isinstance(result, dict)
         or reference.get("digest") != digest(["paired", signature, result])
     ):
@@ -330,6 +343,19 @@ def verify_gate(reference, signature):
         )
     ):
         raise ValueError("serial/batch disagreement")
+
+
+def preflight(reference, args, revision):
+    """Reject a different candidate before loading corpora or model weights."""
+    verify_gate(reference, reference.get("signature") if isinstance(reference, dict) else None)
+    run = reference.get("run")
+    if (
+        not isinstance(run, dict)
+        or run.get("model") != args.size
+        or run.get("adapter") != args.expected_sha256
+        or run.get("implementation") != revision
+    ):
+        raise ValueError("different paired candidate")
 
 
 def order_digest(docs):
@@ -460,7 +486,7 @@ def validate_trial(args):
         or not args.resume
         and args.output.exists()
         or args.resume
-        and not (args.output / "run.json").is_file()
+        and ((args.output / "run.json").is_symlink() or not (args.output / "run.json").is_file())
     ):
         raise ValueError("result directory")
 
@@ -493,13 +519,10 @@ def main():
         from .experiment import detector, read
         from .report import pin_replay
 
-        if args.paired:
-            reference = read(args.paired)
-            verify_gate(
-                reference, reference.get("signature") if isinstance(reference, dict) else None
-            )
-        pin_replay()
         start_revision = implementation()
+        if args.paired:
+            preflight(read(args.paired), args, start_revision)
+        pin_replay()
         check()
         audit = {}
         docs = list(documents(args.data, audit))

@@ -67,7 +67,7 @@ class LocalGemmaTests(unittest.TestCase):
             altered["experiment"][key] = "private canary"
             with (
                 self.subTest(key=key),
-                patch("evaluation.report.load_with_manifest", return_value=(self.model, altered)),
+                patch("anonymini.model.load_with_manifest", return_value=(self.model, altered)),
                 self.assertRaisesRegex(ValueError, "invalid comparison metadata"),
             ):
                 comparison_only(ADAPTER)

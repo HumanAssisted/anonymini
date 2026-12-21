@@ -102,10 +102,10 @@ def describe(report, version, parameters):
 
 
 def stage_model(root, adapter, expected, ids, version):
+    from evaluation.diagnostics import budget
     from evaluation.report import replay
 
     from .expanded import load_experiment
-    from .scale import budget
 
     budget(root.parent, "e2b")
     original, meta = load_experiment("e2b", adapter, expected)
@@ -152,15 +152,11 @@ def stage(output, adapter, expected):
     vacant(output)
     python_version()
     version = revision()
-    with staging(output, with_model=True) as root:
-        from .scale import budget
-
-        budget(output.parent, "e2b")
+    with staging(output, with_model=True, size="e2b") as root:
         ids = dataset(root / "dataset", supplement=True)
         checksums(root / "dataset")
         stage_model(root / "model", adapter, expected, ids, version)
         checksums(root / "model")
-        budget(output.parent, "e2b")
         if revision() != version:
             raise Reject("source_changed")
 

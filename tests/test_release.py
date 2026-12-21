@@ -196,7 +196,7 @@ class DraftTests(unittest.TestCase):
                 patch("research.resources.single_job"),
                 patch("research.resources.check_pressure"),
                 patch.dict(os.environ, {"TOKENIZERS_PARALLELISM": "true"}),
-                patch("research.scale.budget"),
+                patch("evaluation.diagnostics.budget"),
                 patch("evaluation.report.pin_replay"),
                 patch(
                     "research.expanded.load_experiment",
@@ -260,10 +260,11 @@ class DraftTests(unittest.TestCase):
         rows = [{"spans": [{}, {}]}] * meta["experiment"]["training_rows"]
         calls = []
         with (
-            patch.object(
-                scoring, "prepare", side_effect=[(rows, IDS["train"]), ([], IDS["validation"])] * 2
+            patch(
+                "research.train.prepare",
+                side_effect=[(rows, IDS["train"]), ([], IDS["validation"])] * 2,
             ),
-            patch.object(scoring, "validate", return_value=valid),
+            patch("research.train.validate", return_value=valid),
             patch.object(scoring, "span_breakdown", return_value={"PERSON": valid}),
             patch.object(scoring, "overlap", return_value={}),
             patch.object(scoring, "comparison_views", return_value=[]),
@@ -290,6 +291,68 @@ class DraftTests(unittest.TestCase):
         )
         self.assertEqual(result["inputs"]["train_spans"], len(rows) * 2)
         self.assertEqual(result["validation"], valid)
+
+    def test_replay_cli_passes_external_artifact_pin(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        from evaluation import report
+
+        for flag, name in (([], "report"), (["--comparison-only"], "comparison_only")):
+            with (
+                patch.object(
+                    sys, "argv", ["report", "--adapter", "fit", "--expected-sha256", PIN, *flag]
+                ),
+                patch("research.resources.single_job"),
+                patch.object(report, "check_pressure"),
+                patch.object(report, "pin_replay"),
+                patch.object(report, name, return_value={}) as call,
+                patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}),
+                redirect_stdout(io.StringIO()),
+            ):
+                report.main()
+                call.assert_called_once_with(Path("fit"), expected_sha256=PIN)
+                self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
+
+    def test_pack_budget_stops_before_creating_any_files(self):
+        from research.pack import stage
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("research.resources.single_job"),
+            patch("evaluation.diagnostics.budget", side_effect=SystemExit("disk")) as budget,
+            patch("evaluation.report.pin_replay") as pin,
+        ):
+            leaf = Path(tmp) / "new" / "out"
+            with self.assertRaisesRegex(SystemExit, "disk"):
+                stage(leaf, Path("adapter"), expected_sha256=PIN)
+            budget.assert_called_once_with(Path(tmp), "270m")
+            pin.assert_not_called()
+            self.assertFalse(leaf.parent.exists())
+
+    def test_replay_cli_takes_lock_before_importing_model_libraries(self):
+        import subprocess
+        import sys
+
+        # Run in a clean interpreter even in a suite that already uses torch.
+        code = """
+import sys
+from unittest.mock import patch
+from evaluation import report
+assert 'torch' not in sys.modules and 'transformers' not in sys.modules
+with patch.object(sys, 'argv', ['report', '--adapter', 'absent']), patch(
+    'research.resources.single_job', side_effect=SystemExit('busy')
+):
+    try:
+        report.main()
+    except SystemExit as error:
+        assert str(error) == 'busy'
+    else:
+        raise AssertionError('lock was ignored')
+assert 'torch' not in sys.modules and 'transformers' not in sys.modules
+"""
+        subprocess.run([sys.executable, "-S", "-c", code], cwd=release.ROOT, check=True)
 
     def test_locked_staging_does_not_initialize_or_create_output(self):
         from research.pack import stage

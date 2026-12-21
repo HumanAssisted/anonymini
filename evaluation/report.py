@@ -6,13 +6,11 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from anonymini.model import LABELS, checksum, decode_labels, load_with_manifest
 from anonymini.schema import KINDS
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER
 from research.resources import check_pressure
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
-from research.train import batches, prepare, validate
 
 from .hardware import python_version
 from .score import PINS, SUITES, evaluate
@@ -32,11 +30,13 @@ def pin_replay():
 
 def code_provenance():
     """Pin the code around the weights, including the replacement and rejection policy."""
+    from anonymini.model import checksum
+
     root = Path(__file__).resolve().parents[1]
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
         "research": "context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 release verify infer",
-        "evaluation": "report score utility validation pairs stress field hardware",
+        "evaluation": "report score utility validation pairs stress field hardware diagnostics",
     }
     values = {
         f"{package}/{module}.py": checksum(root / package / f"{module}.py")
@@ -50,6 +50,9 @@ def code_provenance():
 
 def span_breakdown(model, rows):
     import torch
+
+    from anonymini.model import decode_labels
+    from research.train import batches
 
     by_kind = {k: Counter(tp=0, fp=0, fn=0) for k in KINDS}
     with torch.inference_mode():
@@ -69,14 +72,16 @@ def span_breakdown(model, rows):
     return by_kind
 
 
-def comparison_only(directory):
+def comparison_only(directory, *, expected_sha256=None):
     """Apply today's policy and scoring to an earlier compatible adapter.
 
     This is an inference comparison only. Its training hashes are the ones
     recorded with the earlier experiment. Never stage it as a current fit.
     """
+    from anonymini.model import checksum, load_with_manifest
+
     python_version()
-    model, meta = load_with_manifest(directory)
+    model, meta = load_with_manifest(directory, expected_sha256=expected_sha256)
     exp = meta["experiment"]
     keys = ("train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256")
     if (
@@ -108,14 +113,18 @@ def comparison_only(directory):
     }
 
 
-def report(directory):
+def report(directory, *, expected_sha256=None):
+    from anonymini.model import load_with_manifest
+
     python_version()
-    instance, meta = load_with_manifest(directory)
+    instance, meta = load_with_manifest(directory, expected_sha256=expected_sha256)
     return replay(instance, meta)
 
 
 def replay(model, meta, *, progress=lambda name: None):
+    from anonymini.model import LABELS, checksum
     from research.pack import clean_progress, clean_recipe
+    from research.train import prepare, validate
 
     python_version()
     packaged = clean_recipe(meta)
@@ -179,20 +188,31 @@ def replay(model, meta, *, progress=lambda name: None):
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+def main():
+    from research.pack import offline, require_digest
+    from research.resources import single_job
+
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--adapter", required=True, type=Path)
+    parser.add_argument("--expected-sha256", help="trusted adapter digest")
     parser.add_argument(
         "--comparison-only",
         action="store_true",
         help="score a prior checkpoint on transfer with the current runtime, without staging",
     )
     args = parser.parse_args()
-    from research.resources import single_job
+    if args.expected_sha256 is not None:
+        require_digest(args.expected_sha256)
 
     with single_job():
         check_pressure()
+        offline()
         pin_replay()
-        result = comparison_only(args.adapter) if args.comparison_only else report(args.adapter)
+        scorer = comparison_only if args.comparison_only else report
+        result = scorer(args.adapter, expected_sha256=args.expected_sha256)
         check_pressure()
         print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

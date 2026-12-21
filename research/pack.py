@@ -331,26 +331,29 @@ def checksums(path):
 
 
 @contextmanager
-def staging(output, *, with_model):
+def staging(output, *, with_model, size="270m"):
     """Reserve the experiment slot before importing model dependencies."""
     vacant(output)
     if with_model:
-        from .resources import check_pressure, single_job
+        from evaluation.diagnostics import budget
+
+        from .resources import single_job
 
     with single_job() if with_model else nullcontext():
         if with_model:
-            check_pressure()
+            volume = next(p for p in output.parents if p.is_dir())
+            budget(volume, size)
             offline()
             from evaluation.report import pin_replay
 
             pin_replay()
-            check_pressure()
+            budget(volume, size)
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as tmp:
             root = Path(tmp) / "draft"
             yield root
             if with_model:
-                check_pressure()
+                budget(volume, size)
             vacant(output)
             root.rename(output)
 

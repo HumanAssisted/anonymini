@@ -118,7 +118,7 @@ def paired(result, baseline):
 def evaluate(model, check):
     import torch
 
-    from anonymini.model import LABELS, decode_labels
+    from anonymini.model import LABELS, decode_labels, words
 
     expected = ["O"] + [p + "-" + k for k in KINDS for p in ("B", "I")]
     if model.training or LABELS != expected:
@@ -126,6 +126,7 @@ def evaluate(model, check):
     rows = reviewed("validation", VALIDATION_REVIEW, require_all=True)
     totals = {name: {lang: Counter() for lang in (*LANGUAGES, "all")} for name in VARIANTS}
     refusals = {name: Counter() for name in VARIANTS}
+    by_language = {name: {lang: Counter() for lang in LANGUAGES} for name in VARIANTS}
     for row in rows:
         check()
         text = row["text"]
@@ -138,6 +139,8 @@ def evaluate(model, check):
         )
         with torch.inference_mode():
             scores = model([text])[0].tolist()
+        if len(scores) != len(words(text)):
+            raise Reject("model")
         target = ticket(row)["target"]
         by_variant = {}
         for name, bonus in VARIANTS.items():
@@ -145,6 +148,7 @@ def evaluate(model, check):
             result, reason = metrics(row, view, tags, decode_labels(text, tags), target)
             if reason is not None:
                 refusals[name][reason] += 1
+                by_language[name][row["language"]][reason] += 1
             by_variant[name] = result
         for name, result in by_variant.items():
             result.update(paired(result, by_variant["greedy"]))
@@ -157,7 +161,12 @@ def evaluate(model, check):
             sum(part[lang]["f2"] for lang in LANGUAGES) / len(LANGUAGES), 5
         )
     check()
-    return {"validation_sha256": digest(rows), "development": totals, "refusals": refusals}
+    return {
+        "validation_sha256": digest(rows),
+        "development": totals,
+        "refusals": refusals,
+        "refusals_by_language": by_language,
+    }
 
 
 def main():

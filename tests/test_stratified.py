@@ -155,8 +155,17 @@ class SampleTests(unittest.TestCase):
             with self.assertRaisesRegex(Reject, "model"):
                 decode(NoSpans(), ["one"], check)
 
+    def test_preserve_category_counts_without_storing_the_input(self):
+        from evaluation.sources import Mark
+        from evaluation.stratified import block_results
+
+        sample = Document("finance", "en", "Call Rita today.", "row", (Mark(5, 9, "PERSON"),))
+        result = block_results([sample], None, "sample", check)
+        self.assertEqual(result["by_kind"]["PERSON"]["targets"], 1)
+        self.assertNotIn("Rita", str(result))
+
     def test_require_consistent_paired_inputs_and_zero_discrepancies(self):
-        from evaluation.stratified import FACTS, SHAPES, digest, verify_gate
+        from evaluation.stratified import FACTS, SHAPES, digest, preflight, verify_gate
 
         counts = dict(zip(FACTS, SHAPES["paired"], strict=True))
         counts.update(detector_calls=counts["eligible_paragraphs"])
@@ -174,6 +183,21 @@ class SampleTests(unittest.TestCase):
             "digest": digest(["paired", "fixed", result]),
         }
         verify_gate(reference, "fixed")
+        args = Namespace(size="270m", expected_sha256="f" * 64)
+        reference["run"] = {
+            "model": args.size,
+            "adapter": args.expected_sha256,
+            "implementation": "A",
+        }
+        preflight(reference, args, "A")
+        for key in reference["run"]:
+            with patch.dict(reference["run"], {key: "different"}), self.assertRaises(ValueError):
+                preflight(reference, args, "A")
+        with (
+            patch.dict(reference, {"signature": None, "digest": digest(["paired", None, result])}),
+            self.assertRaises(ValueError),
+        ):
+            verify_gate(reference, None)
         with self.assertRaises(ValueError):
             verify_gate(reference, "other")
         for key in list(parity):
@@ -217,6 +241,11 @@ class SampleTests(unittest.TestCase):
                     validate_trial(Namespace(**(vars(args) | change)))
             args.output.mkdir()
             args.resume = True
+            (root / "file").write_text("{}")
+            (args.output / "run.json").symlink_to(root / "file")
+            with self.assertRaises(ValueError):
+                validate_trial(args)
+            (args.output / "run.json").unlink()
             (args.output / "run.json").write_text("{}")
             (args.output / "complete.json").symlink_to(root / "missing")
             with self.assertRaises(ValueError):

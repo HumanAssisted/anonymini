@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from research.resources import MemoryPressure, check_pressure, disk_reserve, single_job
+from research.resources import check_pressure, disk_reserve, single_job
 
 
 def budget(volume, size):
@@ -20,7 +20,7 @@ def budget(volume, size):
     if peak > cap:
         raise SystemExit("Peak memory limit exceeded.")
     if shutil.disk_usage(volume).free < disk_reserve(20) * 2**30:
-        raise MemoryPressure("Low disk reserve.")
+        raise SystemExit("Low disk reserve.")
     check_pressure()
     return round(peak)
 
@@ -56,8 +56,11 @@ def development_model(args):
     with single_job():
         check()
         offline()
+        from anonymini.model import checksum
         from evaluation.report import pin_replay
         from research.expanded import load_experiment
+        from research.review import VALIDATION_REVIEW
+        from research.train import EPOCHS, prepare
 
         pin_replay()
         model, meta = load_experiment(args.size, args.adapter, args.expected_sha256)
@@ -65,11 +68,25 @@ def development_model(args):
             check()
             recipe = clean_recipe(meta)
             fit = clean_progress(meta["experiment"])
+            _, validation_id = prepare("validation")
+            experiment = meta["experiment"]
+            review_id = checksum(VALIDATION_REVIEW)
+            if (
+                experiment.get("validation_sha256") != validation_id
+                or experiment.get("validation_review_sha256") != review_id
+                or len(fit["history"]) != EPOCHS
+                or ("supplement" in recipe and recipe.get("training_rows") != 12906)
+                or (args.size == "e2b" and "supplement" not in recipe)
+            ):
+                raise ValueError("different validation data or incomplete experiment")
             selection = {
                 "seed": fit["seed"],
+                "epochs": len(fit["history"]),
+                "validation_sha256": validation_id,
+                "validation_review_sha256": review_id,
                 "epoch": fit["selected_epoch"],
                 "supplement": "supplement" in recipe,
-                "train_sha256": meta["experiment"]["train_sha256"],
+                "train_sha256": experiment.get("train_sha256"),
             }
             if (
                 not isinstance(selection["train_sha256"], str)

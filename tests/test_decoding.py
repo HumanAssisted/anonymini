@@ -1,10 +1,12 @@
 """The diagnostic decoder must respect BIO globally, including malformed local maxima."""
 
+import importlib.util
 import itertools
 import math
 import random
 import tempfile
 import unittest
+from argparse import Namespace
 from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -138,3 +140,80 @@ class DecoderTests(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "memory limit"),
             ):
                 budget(Path.cwd(), "e2b")
+
+    def test_low_disk_is_a_hard_failure(self):
+        with patch("evaluation.diagnostics.shutil.disk_usage", return_value=Mock(free=0)):
+            with self.assertRaisesRegex(SystemExit, "disk"):
+                budget(Path.cwd(), "270m")
+
+
+@unittest.skipUnless(
+    all(importlib.util.find_spec(n) for n in ("torch", "transformers", "peft")), "model extras"
+)
+class DevelopmentTests(unittest.TestCase):
+    def test_diagnostics_require_full_fit_and_current_validation(self):
+        from contextlib import nullcontext
+
+        from anonymini.model import checksum
+        from evaluation.diagnostics import development_model
+        from research.review import VALIDATION_REVIEW
+        from research.train import EPOCHS
+
+        args = Namespace(
+            output=Path("unused"), size="e2b", adapter=Path("tmp"), expected_sha256="f" * 64
+        )
+        validation = {
+            "train_sha256": "c" * 64,
+            "validation_sha256": "a" * 64,
+            "validation_review_sha256": checksum(VALIDATION_REVIEW),
+        }
+        model = Mock()
+        progress = {"history": [None] * EPOCHS, "selected_epoch": 1, "seed": 9}
+        recipe = {"supplement": True, "training_rows": 12906}
+        with (
+            patch("evaluation.diagnostics.single_job", return_value=nullcontext()),
+            patch("evaluation.diagnostics.budget", return_value=300),
+            patch("research.pack.offline"),
+            patch("evaluation.report.pin_replay"),
+            patch("research.train.prepare", return_value=([], validation["validation_sha256"])),
+            patch(
+                "research.expanded.load_experiment",
+                return_value=(model, {"experiment": validation}),
+            ),
+            patch("research.pack.clean_recipe", return_value=recipe),
+            patch("research.pack.clean_progress", return_value=progress),
+        ):
+            with development_model(args) as (_, selection, _):
+                self.assertEqual(selection["epochs"], EPOCHS)
+                self.assertEqual(selection["validation_sha256"], validation["validation_sha256"])
+            for item, wrong, clear in (
+                (validation, {"validation_review_sha256": "0" * 64}, False),
+                (validation, {"validation_sha256": "0" * 64}, False),
+                (progress, {"history": [None]}, False),
+                (recipe, {"training_rows": 12905}, False),
+                (recipe, {}, True),
+            ):
+                with (
+                    patch.dict(item, wrong, clear=clear),
+                    self.assertRaisesRegex(ValueError, "incomplete experiment"),
+                    development_model(args),
+                ):
+                    self.fail("incompatible model was evaluated")
+            with patch.dict(validation), self.assertRaisesRegex(ValueError, "training digest"):
+                del validation["train_sha256"]
+                with development_model(args):
+                    self.fail("missing training digest")
+            self.assertEqual(model.close.call_count, 7)
+
+    def test_length_mismatch_fails_before_scoring(self):
+        import torch
+
+        from evaluation.decoding import evaluate
+
+        model = Mock(training=False, return_value=torch.zeros(1, 1, WIDTH))
+        rows = [{"text": "Pause for lunch.", "language": "en"}]
+        with (
+            patch("evaluation.decoding.reviewed", return_value=rows),
+            self.assertRaisesRegex(Reject, "model"),
+        ):
+            evaluate(model, lambda: None)
