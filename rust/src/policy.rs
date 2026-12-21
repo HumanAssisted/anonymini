@@ -138,6 +138,16 @@ impl Pattern {
             .map_err(|_| "pattern_limit")
     }
 
+    /// Like Python's match(text, pos). Keep preceding text available to lookbehind.
+    pub(crate) fn match_at<'t>(&self, text: &'t str, pos: usize) -> Checked<Option<Match<'t>>> {
+        let input = RegexInput::new(text).from_pos(pos).anchored(true);
+        self.regex
+            .captures_input(input)
+            .map_err(|_| "pattern_limit")?
+            .map(|hit| whole(&hit))
+            .transpose()
+    }
+
     pub(crate) fn all<'t>(&self, text: &'t str) -> Checked<Vec<Match<'t>>> {
         self.regex
             .find_iter(text)
@@ -285,9 +295,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn anchored_origin_check_preserves_lookbehind_and_ignores_future_matches() -> Checked<()> {
+        let pattern = Pattern::new(r"(?<=é )Swedish")?;
+        let text = "é Swedish";
+        assert!(pattern.match_at(text, 0)?.is_none());
+        assert_eq!(
+            pattern.match_at(text, "é ".len())?.unwrap().as_str(),
+            "Swedish"
+        );
+        let long = format!("a suitcase Swedish{}end.", " ".repeat(800));
+        assert!(policy()?.regex["ORIGIN_ROLE"].match_at(&long, 2)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 60);
+        assert_eq!(p.seeds.len(), 61);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));

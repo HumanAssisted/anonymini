@@ -56,7 +56,7 @@ PROTECTED = re.compile(
 )
 # A direct identifier can be longer than a matching telephone or card.
 # Never expose either end of a partially recognized code.
-IDENTIFIER_HEAD = re.compile(r"[^\W_][-_‐‑/]$")
+IDENTIFIER_HEAD = re.compile(r"[^\W_][-_‐‑/]\Z")
 IDENTIFIER_TAIL = re.compile(r"[-_‐‑/][^\W_]")
 # These are residual risks even if no model label fired.
 RESIDUAL = re.compile(
@@ -440,7 +440,8 @@ def corroborate(view, groups):
     unexplained proper noun appearing mid-sentence across turns, withhold the
     term with a local detail label without guessing the person's identity.
     """
-    if len(view.turns) < 2:
+    # A single paragraph can repeat a location in another sentence.
+    if len(view.turns) == 1 and not any(s.kind == "PLACE" for s in groups[0]):
         return
     roles = defaultdict(set)
     occurrences = defaultdict(list)
@@ -450,7 +451,7 @@ def corroborate(view, groups):
             value = clean(s.source(turn.text))
             if s.kind == "PERSON":
                 people.update(value.removesuffix("'s").split())
-            elif s.kind in {"PLACE", "ORG"}:
+            elif s.kind in {"PLACE", "ORG"} and (len(view.turns) > 1 or value in CONTEXT_PLACES):
                 roles[value].add(s.kind)
         for m in PROPER.finditer(turn.text):
             word = clean(m.group()).removesuffix("'s")
@@ -810,7 +811,10 @@ class Renderer:
                 not m["origin"]
                 # Swedish "de" isn't an origin preposition. An actual
                 # Spanish "de" must introduce a known replacement.
-                or (LANGUAGES[self.index] != "sv" and m.start("initial") not in destinations)
+                or (
+                    not (LANGUAGES[self.index] == "sv" and clean(m["origin"]) == "de")
+                    and m.start("initial") not in destinations
+                )
                 for m in PARTIAL_DESCRIPTION.finditer(result)
             )
             or any(not STORY_REPLACED.match(result, m.end()) for m in STORY_CUE.finditer(result))

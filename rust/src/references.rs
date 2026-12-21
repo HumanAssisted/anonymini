@@ -47,7 +47,7 @@ pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) ->
     for m in p.local("REF", lang)?.all(text)? {
         if m.start() <= s.start && s.end <= m.end() {
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
-            if rx!(r"[A-ZÀ-ÖØ-Þ]").has(&after_initial)?
+            if rx!(r"[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ]").has(&after_initial)?
                 || p.local("QUALIFIER", lang)?.begins(&text[m.end()..])?
             {
                 return Ok(false);
@@ -117,7 +117,10 @@ fn color(p: &Policy, value: &str, lang: &str) -> Checked<Option<Color>> {
     }
     Ok(Some(Color {
         hue: color,
-        shade: field(&m, "shade")?.as_str().to_owned(),
+        shade: field(&m, "shade")?
+            .as_str()
+            .trim_end_matches([' ', '-'])
+            .to_owned(),
     }))
 }
 
@@ -254,7 +257,7 @@ fn brand_occurrences(text: &str, marks: &HashSet<String>) -> Checked<Vec<(Span, 
     if marks.is_empty() {
         return Ok(result);
     }
-    let prefix = rx!(r"(?i)\b(?:my|your|the|min|din|den|mi|tu|el|la) +$");
+    let prefix = rx!(r"(?i)\b(?:my|your|the|min|din|den|mitt|ditt|det|mi|tu|el|la) +$");
     let mut prior_end = 0;
     let matches = crate::aliases::Names::build(marks.iter()).mentions(text, false);
     let mut matches = matches.into_iter().peekable();
@@ -440,7 +443,8 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 return Err("ambiguous");
             }
             if ellipsis
-                && (rx!(r"[A-ZÀ-ÖØ-Þ]").has(&raw.chars().skip(1).collect::<String>())?
+                && (rx!(r"[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ]")
+                    .has(&raw.chars().skip(1).collect::<String>())?
                     || (lang != "en"
                         && rx!(r"(?i)^ *(?:, +|(?:och|eller|y|o) +)\w").has(&text[s.end..])?))
             {

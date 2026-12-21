@@ -296,7 +296,7 @@ fn combine(p: &Policy, text: &str, seeds: &[Span], predictions: &[Span]) -> Chec
 }
 
 fn corroborate(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()> {
-    if view.turns.len() < 2 {
+    if view.turns.len() == 1 && !groups[0].iter().any(|s| s.kind == "PLACE") {
         return Ok(());
     }
     let mut roles: HashMap<String, HashSet<&str>> = HashMap::new();
@@ -314,7 +314,9 @@ fn corroborate(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()>
                         .split_whitespace()
                         .map(str::to_owned),
                 );
-            } else if matches!(s.kind, "PLACE" | "ORG") {
+            } else if matches!(s.kind, "PLACE" | "ORG")
+                && (view.turns.len() > 1 || p.context_places.contains(&value))
+            {
                 roles.entry(value).or_default().insert(s.kind);
             }
         }

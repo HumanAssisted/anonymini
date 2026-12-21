@@ -114,10 +114,30 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
     let mut spans = Vec::new();
     for opener in p.local("LUGGAGE", lang)?.groups(text)? {
         let all = whole(&opener)?;
-        let end = p
-            .local("END", lang)?
-            .from(text, all.end())?
-            .map_or(text.len(), |m| m.start());
+        // In Swedish, "de" after a preposition is a plural article.
+        // Check the previous word so repeated spaces cannot split the description.
+        let mut start = all.end();
+        let end = loop {
+            let Some(hit) = p.local("END", lang)?.from(text, start)? else {
+                break text.len();
+            };
+            if lang != "sv"
+                || !hit.as_str().eq_ignore_ascii_case("de")
+                || !matches!(
+                    clean(
+                        text[..hit.start()]
+                            .split_whitespace()
+                            .next_back()
+                            .unwrap_or("")
+                    )
+                    .as_str(),
+                    "med" | "av" | "på" | "i"
+                )
+            {
+                break hit.start();
+            }
+            start = hit.end();
+        };
         let detail = text[all.end()..end].trim_end();
         if (2..=14).contains(&detail.split_whitespace().count())
             && (p.regex["SURFACE"].has(detail)?

@@ -9,12 +9,13 @@ from .amounts import (
     NUMBER,
     NUMBER_WITH_SCALE,
     NUMERIC_MONEY,
+    RANGE_CONNECTOR,
     WRITTEN,
     WRITTEN_MONEY,
     add_amount,
     ranges,
 )
-from .descriptions import RELATIVE_VERB, distinctive_objects
+from .descriptions import CAP, NAME, PERSON_VERB, RELATIVE_VERB, UPPER, distinctive_objects
 from .schema import Reject, Span, checked, clean, validate_view
 
 # Local language-aware descriptions. Do not infer a region for an unknown name.
@@ -326,10 +327,6 @@ def screen_view(view):
         screen(" ".join(t.text for t in view.turns))
 
 
-# Explicit capitals for regular expressions that also run in case-sensitive groups.
-UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
-CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
-NAME = rf"{CAP}(?: +(?:(?:de la|de|van|von|del) +)?{CAP}){{0,2}}"
 MONTHS = (
     "january|januari|enero",
     "february|februari|febrero",
@@ -464,22 +461,25 @@ _SPECIALTY = (
 _ACCOUNT_ROLE = (
     r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)"
 )
-_ACCOUNT_CUE = _ACCOUNT_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
+_SEPARATOR = r"(?:[ :#]+-?|- +)"
+_CODE_CUE = r"(?: number| no\.?| nr)?(?: is| är| es)?" + _SEPARATOR
+_ACCOUNT_CUE = _ACCOUNT_ROLE + _CODE_CUE
 _ID_ROLE = r"\b(?:invoice|case|reference|ref|order|code|kod|código|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)"
 # A joined role like REF-55Q is part of the identifier. Preserve a
 # separate cue such as "the reference is" outside its replacement.
-_ID_CUE = _ID_ROLE + r"(?: number| no\.?| nr)?(?: is| är| es)?(?:[ :#]+-?|- +)"
+_ID_CUE = _ID_ROLE + _CODE_CUE
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
 _CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
 # An explicit code wins even when it happens to look like a date.
-_EXPLICIT = r"(?:(?: number| no\.?| nr)(?: is| är| es)?[ :#-]+|(?: is| är| es)? *[#:][ :#-]*)"
+_EXPLICIT = rf"(?:(?: number| no\.?| nr)(?: is| är| es)?{_SEPARATOR}|(?: is| är| es)? *[#:][ :#-]*)"
 _NOT_TIME = rf"(?!(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
 # An ID may contain several space-separated groups. Stop before a separate
 # date, duration or sum, including a grouped amount with a decimal suffix.
 _CODE_TAIL = (
-    rf"(?: +{_NOT_TIME}(?!{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))\d{{2,}}\b{NOT_QUANTITY})*"
+    rf"(?: +{_NOT_TIME}(?!{NUMBER}{RANGE_CONNECTOR}{NUMBER} *{CURRENCY}(?!\w))"
+    rf"(?!{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))\d{{2,}}\b{NOT_QUANTITY})*"
 )
 _ACCOUNT_CODE = rf"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
 _ACCOUNT_VALUE = rf"(?P<value>(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
@@ -496,9 +496,9 @@ _LOCAL_END = (
 _LOCAL_PLACE = (
     r"\b(?:in|near|outside|around|district of|neighbou?rhood of|city of|"
     r"i|vid|nära|utanför|stadsdelen|staden|på|en|desde|cerca de|barrio de|ciudad de|"
-    r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|bus|train) +(?:from|to)|"
-    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|tåget|bussen) +(?:från|till)|"
-    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|autobús|tren) +(?:de|a)) +"
+    r"(?:travel(?:led|ed)?|moving|moved?|came|come|going|went|relocated?|drove|flew|fly|flying|returned|returning|shipped|shipping|bus|train|flight) +(?:from|to)|"
+    r"(?:flytta(?:de|r|t)?|kommer|kom|resa|reser|reste|åka|åker|åkte|körde|kör|for|ska|cykla(?:de|r|t)?|flög|flyger|återvände|skickades|tåget|bussen) +(?:från|till)|"
+    r"(?:viajé|viajo|mudé|vengo|vine|vuelvo|fui|voy|regresé|volé|volví|autobús|tren) +(?:de|a)) +"
     rf"(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES})){_LOCAL_END}"
 )
 
@@ -518,6 +518,7 @@ PATTERNS = [
         "ACCOUNT",
         r"(?-i:\b[A-Z]{2}\d{2}(?:(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?|(?: ?[A-Z0-9]{4}){2} ?[A-Z0-9]{3})\b)",
     ),
+    ("ACCOUNT", _ACCOUNT_ROLE + r"-(?=[\w-]*\d)[\w-]+\b"),
     ("ACCOUNT", _ACCOUNT_CUE + _ACCOUNT_CODE),
     ("ID", _ID_CUE + _ACCOUNT_CODE),
     (
@@ -813,13 +814,6 @@ Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Si
 )
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 PROPER = re.compile(rf"\b{CAP}\b")
-PERSON_VERB = re.compile(
-    r" +(?:asked|asks|agreed|agrees|said|says|knows|knew|did|will|wants|owes|offered|offers|propos\w*|"
-    r"request\w*|called|confirmed|confirms|refused|declines|paid|signed|sent|pays|needs|disputes|"
-    r"vill|bad|bekräftade|sa|säger|vet|visste|ringde|har|kan|lovar|lovade|föreslog|accepterar|betalar|betalade|"
-    r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
-    re.I,
-)
 
 
 # A named festival or workplace should not add a fictitious participant.
@@ -872,7 +866,7 @@ def proper_names(text, found, language):
             raise Reject("ambiguous")
         # A capitalized adverb at a sentence boundary may precede a name.
         # Keep these words available for explicit names or known aliases.
-        opener = (language == "sv" and value in {"bara", "återbetalningen"}) or (
+        opener = (language == "sv" and value in {"bara", "återbetalningen", "ditt", "din"}) or (
             language == "es" and value in {"solo", "sólo", "se"}
         )
         if (
@@ -911,7 +905,7 @@ def proper_names(text, found, language):
                 )
             )
             or re.search(
-                r"\b(?:tell|ask|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
+                r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|"
                 r"(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$",
                 before,
             )

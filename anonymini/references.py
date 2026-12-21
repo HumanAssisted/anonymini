@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, ES_COLOR, NOUNS, detail_kind, named_item, vehicle_at
+from .descriptions import BRANDED, ES_COLOR, NOUNS, UPPER, detail_kind, named_item, vehicle_at
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -31,7 +31,7 @@ _COLORS = {
 }
 # Only ordinary shade modifiers can cross a hyphen. Do not take the
 # last word in a model name, or "blue" from "non-blue", as a colour.
-_SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)-)?"
+_SHADE = r"(?:(?:bright|midnight|forest|electric|sky|dark|light|pale|deep)(?:-| +))?"
 _SHADES = {
     "en": _SHADE,
     "sv": r"(?:(?:klar|ljus|mörk|knall|pastell|havs|sol|brand|vin|skogs)(?=blå|röd|rött|grön|gul|grå))?",
@@ -44,7 +44,7 @@ _COLOR_WORD = {
 _BRAND_TAIL = {
     lang: re.compile(
         (r" +(?!I(?:['’](?:m|ve|ll|d))?\b)" if lang == "en" else r" +")
-        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[('\"“‘«][A-ZÀ-ÖØ-Þ]|[A-ZÀ-ÖØ-Þ](?:[^\s.,?!;:)”»\]—–'’\"]|['’](?!s\b))*)"
+        + rf"(?P<token>{_SHADES[lang]}(?:{colors})\b|[('\"“‘«][{UPPER}]|[{UPPER}](?:[^\s.,?!;:)”»\]—–'’\"]|['’](?!s\b))*)"
     )
     for lang, colors in _COLORS.items()
 }
@@ -192,7 +192,7 @@ def ordinary_reference(text, prediction, language):
         return False
     for match in _REF[language].finditer(text):
         if match.start() <= prediction.start and prediction.end <= match.end():
-            if re.search(r"[A-ZÀ-ÖØ-Þ]", match[0][1:]):
+            if re.search(rf"[{UPPER}]", match[0][1:]):
                 return False
             if _QUALIFIER[language].match(text, match.end()):
                 return False
@@ -240,7 +240,7 @@ def _color(value, lang):
             "grått": "grå",
             "brunt": "brun",
         }.get(color, color.removesuffix("a"))
-    return color, m["shade"]
+    return color, m["shade"].rstrip(" -")
 
 
 @dataclass(repr=False)
@@ -358,7 +358,7 @@ def _brand_pattern(view, groups):
     }
     return (
         re.compile(
-            r"\b(?:(?:my|your|the|min|din|den|mi|tu|el|la) +)?(?P<mark>"
+            r"\b(?:(?:my|your|the|min|din|den|mitt|ditt|det|mi|tu|el|la) +)?(?P<mark>"
             + "|".join(
                 re.escape(mark) for mark in sorted(marks, key=lambda word: (-len(word), word))
             )
@@ -485,7 +485,7 @@ def object_links(view, groups):
             ):
                 raise Reject("ambiguous")
             if ellipsis and (
-                re.search(r"[A-ZÀ-ÖØ-Þ]", raw[1:])
+                re.search(rf"[{UPPER}]", raw[1:])
                 or re.match(r" *(?:, +|(?:och|eller|y|o) +)\w", text[s.end :], re.I)
                 and lang != "en"
             ):

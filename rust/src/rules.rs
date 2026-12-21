@@ -105,7 +105,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let opener = matches!(
             (lang, value.as_str()),
-            ("sv", "bara" | "återbetalningen") | ("es", "solo" | "sólo" | "se")
+            ("sv", "bara" | "återbetalningen" | "ditt" | "din") | ("es", "solo" | "sólo" | "se")
         );
         let before = text[..s.start].trim_end();
         if p.non_names.contains(&value)
@@ -141,7 +141,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
         else if !(relative_subject || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
-            rx!(r"\b(?:tell|ask|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
+            rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
         }
         result.push(s);

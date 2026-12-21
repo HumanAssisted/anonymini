@@ -245,9 +245,10 @@ def amount(source: str) -> Amount:
 # A shared multiplier ("3–5 million") is ambiguous and stays unsupported.
 _SCALE_TERM = rf"(?:{SCALE}|hundreds|thousands|millions|billions)"
 _TRAILING_SCALE = re.compile(rf"^ *(?!m[./-][a-z]|grand +total\b){_SCALE_TERM}\b", re.I)
+RANGE_CONNECTOR = r"(?: *[-–—] *| +(?:to|or|till|eller|a|o) +)"
 _RANGE = re.compile(
-    rf"(?<![\w.,])(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"
-    rf"(?: *[-–—] *| +(?:to|or|till|eller|a|o) +)"
+    rf"(?<![\w.,])(?<!\w-)(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"
+    rf"{RANGE_CONNECTOR}"
     rf"(?P<right>{NUMBER}(?: *(?P<suffix>{CURRENCY}))?)(?!\w|[.,]\d)"
     rf"(?! +(?:{_SCALE_TERM}|days?|months?|years?|dagar|år|días?|meses|años?)\b)",
     re.I,

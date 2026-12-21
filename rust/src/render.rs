@@ -352,7 +352,7 @@ impl<'a> Renderer<'a> {
                 let mut kind = s.kind;
                 if kind == "DETAIL" {
                     if p.regex["ORIGIN_ROLE"]
-                        .from(text, s.start)?
+                        .match_at(text, s.start)?
                         .is_some_and(|m| m.start() == s.start && m.end() == s.end)
                     {
                         kind = "ORIGIN";
@@ -385,11 +385,14 @@ impl<'a> Renderer<'a> {
                 return Err("recognition");
             }
         }
-        // Only allow a Spanish origin followed by a generated place.
-        // The same words copied from an input are still a partial description.
+        // Swedish "de" can be a pronoun. Spanish "de" or "del" must
+        // introduce a generated place, never words copied from the input.
         for c in p.regex["PARTIAL_DESCRIPTION"].groups(&result)? {
+            let swedish = self.lang == "sv"
+                && c.name("origin")
+                    .is_some_and(|m| m.as_str().eq_ignore_ascii_case("de"));
             if c.name("origin").is_none()
-                || (self.lang != "sv" && !destinations.contains(&field(&c, "initial")?.start()))
+                || (!swedish && !destinations.contains(&field(&c, "initial")?.start()))
             {
                 return Err("recognition");
             }

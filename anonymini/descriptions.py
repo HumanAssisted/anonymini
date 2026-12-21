@@ -4,6 +4,11 @@ import re
 
 from .schema import clean
 
+# Explicit capitals for regular expressions that also run in case-sensitive groups.
+UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
+CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
+NAME = rf"{CAP}(?: +(?:(?:de la|de|van|von|del) +)?{CAP}){{0,2}}"
+
 # Only public, ordinary categories may reach a placeholder. Rare artifacts
 # deliberately share a parent. Never transcribe a brand, model or free-text noun.
 NOUNS = {
@@ -129,7 +134,7 @@ PRODUCT_HEAD = re.compile(
 PRODUCT_MODIFIER = re.compile(
     r"(?:(?i:the|a|an|my|your|our|den|det|mi|tu|el|la) +)?"
     r"(?:(?i:cracked|broken|damaged|dented|scratched|faulty|new|old) +)?"
-    r"(?P<mark>[A-ZÀ-ÖØ-Þ][^\W\d_]{2,})"
+    rf"(?P<mark>[{UPPER}][^\W\d_]{{2,}})"
 )
 SELF_DESCRIPTION = re.compile(r"\b(?:identify as|identifierar mig som|me identifico como) +$", re.I)
 DETAIL_KINDS = (
@@ -253,7 +258,7 @@ _SV_MODIFIER = (
 LUGGAGE = {
     "en": re.compile(
         r"\b(?:my|your|his|her|our|their|the|this|that|a|an) +"
-        r"(?:(?!(?:and|or|of|to|in|the|my|your|his|her|our|their|with|from|for|on|a|an)\b)[^\W\d_][\w-]* +){0,3}"
+        r"(?:(?!(?:and|or|of|to|in|the|this|that|my|your|his|her|our|their|with|from|for|on|a|an)\b)[^\W\d_][\w-]* +){0,3}"
         r"(?:suitcase|backpack|bag|luggage|carry-on|carrying case|(?P<case>(?:violin|cello|guitar|instrument) case)) +(?:with|bearing|embroidered with) +",
         re.I,
     ),
@@ -261,7 +266,7 @@ LUGGAGE = {
         # Restrict prenominal words so "En kund lämnade väskan" keeps its
         # subject and verb. Include the entire brand before a hyphen.
         rf"(?<!-)\b(?:{_SV_DET} +(?:{_SV_MODIFIER} +){{0,2}})?"
-        r"(?:(?-i:[A-ZÀ-ÖØ-Þ][^\W_]+(?:-[^\W_]+)*)[ -]){0,3}"
+        rf"(?:(?-i:[{UPPER}][^\W_]+(?:-[^\W_]+)*)[ -]){{0,3}}"
         r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?P<case>(?:fiol|gitarr|cello|instrument)fodral(?:et)?)|fodral(?:et)?) +med +",
         re.I,
     ),
@@ -282,7 +287,7 @@ _SURFACE = re.compile(
 )
 _FEATURE = re.compile(
     r"\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\w*|embroider\w*|"
-    r"(?:skinn|läder|trä|mässings)?handtag(?:et)?|locket|spänne(?:t)?|fastsy(?:dd\w*|tt)|broder\w*|måla\w*|graver\w*|"
+    r"(?:skinn|läder|trä|mässings)?handtag(?:et|en)?|locket|spänne(?:t|n(?:a)?)?|fastsy(?:dd\w*|tt)|broder\w*|måla\w*|graver\w*|"
     r"asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\b",
     re.I,
 )
@@ -290,20 +295,27 @@ _FEATURE = re.compile(
 # a description can introduce a claim, e.g. "de påstår är min". Keep
 # plural articles inside a description ("med de två röda spännena").
 _SUBJECT = {
-    "sv": r"(?<!\bmed )(?<!\bav )(?<!\bpå )(?<!\bi )de|jag|du|vi|ni|han|hon|hen",
+    "sv": r"de|jag|du|vi|ni|han|hon|hen",
     "en": r"I(?!-)|you|we|they|she|he",
     "es": r"yo|usted|ustedes|ella|ellas|él|ellos|nosotr[oa]s",
 }
 # Keep an actor following a distinctive object out of its description.
 # These verbs alone do not imply that a capitalized subject is a person.
+PERSON_VERB = re.compile(
+    r" +(?:asked|asks|agreed|agrees|said|says|knows|knew|did|will|wants|owes|offered|offers|propos\w*|"
+    r"request\w*|called|confirmed|confirms|refused|declines|paid|signed|sent|pays|needs|disputes|"
+    r"vill|bad|bekräftade|sa|säger|vet|visste|ringde|har|kan|lovar|lovade|föreslog|accepterar|betalar|betalade|"
+    r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
+    re.I,
+)
 RELATIVE_VERB = re.compile(
-    r" +(?:kept|bought|found|took|left|returned|lost|"
-    r"köpte|hittade|tog|lämnade|behöll|tappade|compró|encontró|dejó|perdió)\b",
+    r" +(?:kept|bought|found|took|left|returned|lost|broke|damaged|repaired|carried|stole|opened|closed|"
+    r"köpte|hittade|tog|lämnade|behöll|tappade|bar|öppnade|stängde|förstörde|lagade|compró|encontró|dejó|perdió|rompió|abrió|reparó)\b",
     re.I,
 )
 _END = {
     language: re.compile(
-        rf"[,;:.!?]|\b(?-i:[A-ZÀ-ÖØ-Þ])[^\W\d_]+(?={RELATIVE_VERB.pattern})|"
+        rf"[,;:.!?]|(?<![\w'’-])(?-i:{NAME})(?={RELATIVE_VERB.pattern}|{PERSON_VERB.pattern})|"
         r"\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
         + _SUBJECT[language]
         + "|"
@@ -322,7 +334,7 @@ _END = {
         r"disappeared|stays?|stayed|sat|sits?|arriv\w*|fell|vanished|remain\w*|turned|leaked|opened|closed|"
         r"split open|burst open|tore|cracked open|gick sönder|sprack|se rompió|se perdió|se abrió|"
         r"försvann|blev|kom|föll|saknas|stod|står|ligger|stannade|låg|hittades|hamnade|"
-        r"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[A-ZÀ-ÖØ-Þ]))|"
+        rf"llegó|salió|desapareció|estaba|cayó|se quedó|quedó|queda|quedaba|estuvo|a(?= +(?-i:[{UPPER}]))|"
         r"was|were|is|are|has|had|went|came|broke|needs?|belongs?|costs?|for|"
         r"om|men|och|eller|är|var|har|innan|eftersom|för|till|"
         r"si|pero|y|o|es|era|está|porque|antes|para|por|cuesta|tiene)\b",
@@ -395,7 +407,16 @@ _EQUIPMENT = {
 
 def distinctive_objects(text, language):
     for opener in LUGGAGE[language].finditer(text):
-        limit = _END[language].search(text, opener.end())
+        start = opener.end()
+        while limit := _END[language].search(text, start):
+            if (
+                language != "sv"
+                or clean(limit[0]) != "de"
+                or clean(text[: limit.start()].rsplit(maxsplit=1)[-1])
+                not in {"med", "av", "på", "i"}
+            ):
+                break
+            start = limit.end()
         end = limit.start() if limit else len(text)
         detail = text[opener.end() : end].rstrip()
         if (
@@ -413,8 +434,8 @@ def distinctive_objects(text, language):
 
 # A capitalized modifier in an unambiguous product noun phrase can identify
 # the item even when there is no physical description. No brand list needed.
-_MARK = r"(?P<mark>[A-ZÀ-ÖØ-Þ][^\W_]{2,}(?:[-][^\W_]+)*)"
-_MOD = r"(?:(?:[A-ZÀ-ÖØ-Þ][^\W_]+|[A-Z]\d+)[ -]){0,2}"
+_MARK = rf"(?P<mark>[{UPPER}][^\W_]{{2,}}(?:[-][^\W_]+)*)"
+_MOD = rf"(?:(?:[{UPPER}][^\W_]+|[A-Z]\d+)[ -]){{0,2}}"
 ES_COLOR = r"azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada"
 BRANDED = {
     "en": re.compile(
@@ -427,7 +448,7 @@ BRANDED = {
         + r"(?:suitcase|backpack|luggage|carry-on|carrying case|bag|handbag|bike|bicycle|phone|laptop|watch|car)\b"
     ),
     "sv": re.compile(
-        rf"\b(?:(?i:{_SV_DET}) +(?:{_SV_MODIFIER} +){{0,2}}|(?=[A-ZÀ-ÖØ-Þ][^\W_]+-))"
+        rf"\b(?:(?i:{_SV_DET}) +(?:{_SV_MODIFIER} +){{0,2}}|(?=[{UPPER}][^\W_]+-))"
         + _MARK
         + r"[ -]"
         + _MOD
