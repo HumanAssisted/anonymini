@@ -132,8 +132,22 @@ class ComparisonTests(unittest.TestCase):
                 report.verified_fit(r, parent, fit, designs, lambda: None)
 
     def test_role_parent_and_three_fits_bind_schedule_training_and_output(self):
-        from evaluation import role_overlap
-        from research import adaptation, edge, privacy, role_training, roles
+        self._check_context_runs("roles")
+
+    def test_binding_comparison_requires_matched_controls_and_verified_outcomes(self):
+        self._check_context_runs("bindings")
+
+    def _check_context_runs(self, suite):
+        from evaluation import binding_overlap, binding_scores, role_overlap
+        from research import (
+            adaptation,
+            binding_training,
+            bindings,
+            edge,
+            privacy,
+            role_training,
+            roles,
+        )
         from research.resources import THREADS
 
         audit = {"prior": 16425}
@@ -144,7 +158,7 @@ class ComparisonTests(unittest.TestCase):
         rules = {
             "size": "rules",
             "scope": "development",
-            "suite": "roles",
+            "suite": suite,
             "edition": privacy.lineage(),
             "implementation": "stable",
             "decoder": None,
@@ -174,15 +188,47 @@ class ComparisonTests(unittest.TestCase):
         )
         fits = []
         plans = {}
-        for i, (arm, obj) in enumerate(
-            zip(role_training.ARMS, ("bio_row", "bio_token", "bio_token_plus_context"), strict=True)
-        ):
+        binding_id = {"members": 19257}
+        validation = []
+        arms = role_training.ARMS
+        objectives = ("bio_row", "bio_token", "bio_token_plus_context")
+        if suite == "bindings":
+            validation = [
+                r for ex in bindings.proposals() for r, _ in ex if r["split"] == "validation"
+            ]
+            for result, baseline in ((rules, True), (parent, False)):
+                counts = {}
+                for g in bindings.siblings(validation):
+                    r = g[0]
+                    c = {
+                        "rows": 4,
+                        "marks": 4 * len(r["spans"]),
+                        "returned": 4,
+                        "exposed": 4,
+                        "incomplete": 4,
+                    }
+                    if c["marks"] == 4:
+                        c["keep"] = 4
+                    if not baseline:
+                        c["raw_scored"] = 4
+                    counts[r["group"]] = c
+                result.update(
+                    binding_edition=bindings.lineage(),
+                    bindings=binding_scores.summary(validation, counts, baseline),
+                )
+            parent["binding_audit_sha256"] = digest(binding_id)
+            arms = ("roles_token", *binding_training.ARMS)
+            objectives = ("bio_token", "bio_token", "bio_token_plus_context")
+        for i, (arm, obj) in enumerate(zip(arms, objectives, strict=True)):
+            paired = arm in binding_training.ARMS
             design = {
                 "arm": arm,
-                "objective": role_training.objective(arm),
+                "objective": (binding_training if paired else role_training).objective(arm),
                 "edition": roles.lineage(),
                 "overlap": audit,
             }
+            if paired:
+                design.update(binding_edition=bindings.lineage(), binding_overlap=binding_id)
             plan = {
                 k: parent[k]
                 for k in ("size", "limits", "decoder", "selection", "runtime", "hardware", "python")
@@ -190,7 +236,7 @@ class ComparisonTests(unittest.TestCase):
             plan.update(
                 seed=1729,
                 schedule=design,
-                scope="development-roles-v1",
+                scope="development-bindings-v1" if paired else "development-roles-v1",
                 context_edition=privacy.lineage(),
                 parent_sha256=parent["adapter_sha256"],
             )
@@ -218,8 +264,10 @@ class ComparisonTests(unittest.TestCase):
             patch.object(report, "role_results", return_value={}),
             patch.object(report, "check_validation"),
             patch.object(edge, "reviewed_rows"),
-            patch.object(privacy, "reviewed"),
+            patch.object(privacy, "reviewed", return_value={"train": [], "validation": []}),
             patch.object(roles, "reviewed"),
+            patch.object(bindings, "reviewed", return_value={"validation": validation}),
+            patch.object(binding_overlap, "audit", return_value=binding_id),
             patch.object(role_overlap, "complete", return_value=audit),
             patch.object(
                 adaptation,
@@ -231,9 +279,25 @@ class ComparisonTests(unittest.TestCase):
             ),
         ):
             for trials in ([], fits):
-                result = report.compare([rules, parent], trials, lambda: None, suite="roles")
+                result = report.compare([rules, parent], trials, lambda: None, suite=suite)
                 self.assertEqual(result["input_audit_sha256"], digest(audit))
                 self.assertEqual(len(result["runs"]), 2 + len(trials))
+            if suite == "bindings":
+                self.assertEqual(result["binding_audit_sha256"], digest(binding_id))
+                paired = result["paired_bindings"]
+                self.assertEqual(len(paired), 6)
+                delta = paired["mbert/bindings_context minus mbert/bindings_token"]
+                self.assertEqual(delta["pipeline"]["group_exact"]["interval95"], [0, 0])
+                for incomplete in (fits[1:], fits[::2]):
+                    with self.assertRaises(ValueError):
+                        report.compare([rules, parent], incomplete, lambda: None, suite=suite)
+                for bad in (
+                    {"binding_edition": {}},
+                    {"binding_audit_sha256": "c" * 64},
+                    {"bindings": dict(parent["bindings"], counts={})},
+                ):
+                    with self.assertRaises(ValueError):
+                        report.compare([rules, dict(parent, **bad)], [], lambda: None, suite=suite)
             for r, fit in fits:
                 for row, changed in (
                     (dict(r, suite="all"), fit),

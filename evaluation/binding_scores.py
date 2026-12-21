@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 
 from anonymini.audit import probe_hits
 from anonymini.pipeline import _trace_draft
-from anonymini.schema import Reject, checked, parse
+from anonymini.schema import LANGUAGES, Reject, checked, parse
 from research import bindings
 from research.corpus import annotations
 from research.review import render
@@ -40,6 +40,7 @@ def measure(row, model):
                 raise
             raw = Reject(str(err))
             stats["raw_refused"] = 1
+            stats[f"raw_refusal/{err}"] = 1
         else:
             raw = checked(text, raw)
             expected = {(s.start, s.end): s.kind for s in gold}
@@ -69,6 +70,7 @@ def measure(row, model):
         if str(err) not in REASONS:
             raise
         stats["refused"] = 1
+        stats[f"refusal/{err}"] = 1
         return stats
     output = draft["turns"][0]["text"]
     edits = effective_edits(view, groups, replacements)
@@ -143,8 +145,10 @@ def validate(counts, row, rules):
         "changed_keep",
         "exact",
     }
+    keys.update("refusal/" + reason for reason in REASONS)
     if not rules:
         keys.update(raw)
+        keys.update("raw_refusal/" + reason for reason in REASONS)
     if (
         not isinstance(counts, dict)
         or not set(counts) <= keys
@@ -156,6 +160,7 @@ def validate(counts, row, rules):
     marks = 8 - keep
     if not (
         c["rows"] == 4 == c["returned"] + c["refused"]
+        and sum(c["refusal/" + reason] for reason in REASONS) == c["refused"]
         and c["marks"] == marks
         and c["keep"] == keep
         and max(c["exposed"], c["incomplete"], c["changed_keep"]) <= c["returned"] - c["exact"]
@@ -164,11 +169,14 @@ def validate(counts, row, rules):
         raise ValueError("invalid binding outcomes")
     if not rules and not (
         c["raw_refused"] + c["raw_scored"] == 4
+        and c["raw_refused"] <= c["refused"]
+        and sum(c["raw_refusal/" + reason] for reason in REASONS) == c["raw_refused"]
         and c["raw_exact"] + c["raw_exchanged"] <= c["raw_boundaries"] <= c["raw_scored"]
         and c["raw_changed_keep"] <= min(keep, c["raw_scored"] - c["raw_boundaries"])
         and c["raw_exact"] * len(row["spans"])
         <= c["raw_marks_right"]
         <= (c["raw_scored"] - c["raw_exchanged"]) * len(row["spans"])
+        - (c["raw_boundaries"] - c["raw_exact"] - c["raw_exchanged"])
         and (not keep or not c["raw_exchanged"])
     ):
         raise ValueError("invalid detector outcomes")
@@ -215,26 +223,94 @@ def score(rows, model, check):
     return summary(rows, counts, model is None)
 
 
-def paired(rows, left, right):
-    """Delta in detector groups passed. Bootstrap families with all translations together."""
-    families = defaultdict(list)
+def _intervals(clusters, measures, check):
+    """Resample whole families. All measures in a scope use the same draws."""
+    rng = random.Random(SEED)
+    keys = sorted(clusters)
+    n = len(keys)
+    result = {"families": n, "groups": 3 * n, "rows": 12 * n}
+    varying = {}
+    for measure in measures:
+        values = [clusters[k][measure] for k in keys]
+        delta = sum(values)
+        result[measure] = {"delta": delta, "interval95": [delta, delta]}
+        if len(set(values)) > 1:
+            varying[measure] = values
+    if varying:
+        samples = {name: [] for name in varying}
+        for i in range(DRAWS):
+            if i % 1000 == 0 and check is not None:
+                check()
+            draw = rng.choices(range(n), k=n)
+            for name, values in varying.items():
+                samples[name].append(sum(values[j] for j in draw))
+        for name, draws in samples.items():
+            draws.sort()
+            result[name]["interval95"] = [draws[DRAWS // 40], draws[DRAWS - DRAWS // 40 - 1]]
+    return result
+
+
+def paired(rows, left, right, check=None):
+    """Signed count differences. The primary endpoint uses all raw detector groups.
+
+    Only pipeline groups test releasable rewrites. Report refusals and
+    exposed rows alongside complete rewrites, on the same fixed denominator.
+    """
+    families = defaultdict(Counter)
+    languages = defaultdict(set)
+    scopes = {}
+    seen = set()
     for group in bindings.siblings(rows):
         r = group[0]
-        key = r["group"]
-        if r["split"] != "validation":
-            raise ValueError("binding split")
-        passed = int(left[key].get("raw_exact") == 4) - int(right[key].get("raw_exact") == 4)
-        families[r["family"]].append(passed)
-    if len(families) != 48 or any(len(v) != 3 for v in families.values()):
+        key, family, scope = r["group"], r["family"], r["scope"]
+        if (
+            r["split"] != "validation"
+            or key not in left
+            or key not in right
+            or key in seen
+            or scope != scopes.setdefault(family, scope)
+        ):
+            raise ValueError("invalid binding comparison")
+        seen.add(key)
+        languages[family].add(r["language"])
+        difference = validate(left[key], r, False)
+        difference.subtract(validate(right[key], r, False))
+        families[family].update(difference)
+    if (
+        set(left) != seen
+        or set(right) != seen
+        or len(seen) != 144
+        or len(families) != 48
+        or any(s != set(LANGUAGES) for s in languages.values())
+        or Counter(scopes.values()) != {"pipeline": 40, "detector_only": 8}
+    ):
         raise ValueError("incomplete binding clusters")
-    diffs = [sum(families[k]) for k in sorted(families)]
-    rng = random.Random(SEED)
-    samples = sorted(sum(rng.choices(diffs, k=len(diffs))) for _ in range(DRAWS))
+    raw = ("group_raw_exact", "raw_exchanged", "raw_changed_keep", "raw_refused")
+    merged = (
+        "group_exact",
+        "group_returned",
+        "exact",
+        "refused",
+        "exposed",
+        "incomplete",
+        "changed_keep",
+    )
+    all_runs = _intervals(families, raw, check)
+    by_scope = {
+        scope: _intervals(
+            {k: v for k, v in families.items() if scopes[k] == scope},
+            raw + merged if scope == "pipeline" else raw,
+            check,
+        )
+        for scope in ("pipeline", "detector_only")
+    }
     return {
-        "families": len(diffs),
-        "groups": 144,
+        "families": len(families),
+        "groups": len(seen),
         "draws": DRAWS,
         "seed": SEED,
-        "raw_group_delta": sum(diffs),
-        "interval95_groups": [samples[DRAWS // 40], samples[DRAWS - DRAWS // 40 - 1]],
+        "raw_group_delta": all_runs["group_raw_exact"]["delta"],
+        "interval95_groups": all_runs["group_raw_exact"]["interval95"],
+        "all": all_runs,
+        **by_scope,
     }

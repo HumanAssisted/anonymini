@@ -5,7 +5,7 @@ import importlib.util
 import math
 import unittest
 from collections import Counter
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from anonymini.schema import LANGUAGES, Reject, Span
 from evaluation import binding_scores as score
@@ -45,10 +45,15 @@ class Scores(unittest.TestCase):
         base = copy.deepcopy(res["groups"])
         for counts in base.values():
             counts["raw_exact"] = 3
+            counts["raw_marks_right"] -= 1
         paired = score.paired(self.rows, res["groups"], base)
         self.assertEqual(paired["families"], 48)
         self.assertEqual(paired["raw_group_delta"], 144)
         self.assertEqual(paired["interval95_groups"], [144, 144])
+        self.assertEqual(paired["pipeline"]["group_raw_exact"]["interval95"], [120, 120])
+        self.assertEqual(paired["pipeline"]["group_exact"]["delta"], 0)
+        self.assertEqual(paired["detector_only"]["group_raw_exact"]["delta"], 24)
+        self.assertNotIn("group_exact", paired["detector_only"])
         with self.assertRaises(ValueError):
             score.score(self.rows[:-1], model, lambda: None)
         invalid = dict(self.rows[0], split="train")
@@ -60,6 +65,80 @@ class Scores(unittest.TestCase):
         base[one]["raw_exchanged"] = 3
         with self.assertRaises(ValueError):
             score.summary(self.rows, base, False)
+
+    def test_refusal_counts_and_exact_boundaries_constrain_marks(self):
+        r = next(row for row in self.rows if row["topic"] == "age")
+        merged = {"rows": 4, "marks": 4, "keep": 4, "returned": 4, "exact": 4}
+        for extra in (
+            {"raw_refused": 4, "raw_refusal/size": 4},
+            {"raw_scored": 4, "raw_boundaries": 4, "raw_marks_right": 4},
+            dict(
+                raw_scored=4,
+                raw_exact=4,
+                raw_marks_right=4,
+                raw_boundaries=4,
+                **{"refusal/size": 1},
+            ),
+            {"refusal/arbitrary": 1, "raw_scored": 4},
+        ):
+            with self.assertRaises(ValueError):
+                score.validate({**merged, **extra}, r, False)
+        two = next(row for row in self.rows if row["topic"] == "price")
+        valid = {
+            "rows": 4,
+            "marks": 8,
+            "returned": 4,
+            "exact": 4,
+            "raw_scored": 4,
+            "raw_boundaries": 4,
+            "raw_marks_right": 4,
+        }
+        self.assertEqual(score.validate(valid, two, False)["raw_exact"], 0)
+        with self.assertRaises(ValueError):
+            score.validate(dict(valid, raw_marks_right=5), two, False)
+
+    def test_cluster_deltas_and_invalid_pairs(self):
+        rules = score.score(self.rows, None, lambda: None)
+        self.assertEqual(rules["counts"]["pipeline"]["groups"], 120)
+        self.assertNotIn("group_raw_exact", rules["counts"]["all"])
+        left = {}
+        right = {}
+        for group in bindings.siblings(self.rows):
+            r = group[0]
+            key = r["group"]
+            valid = {
+                "rows": 4,
+                "marks": len(r["spans"]) * 4,
+                "returned": 4,
+                "exact": 4,
+                "raw_scored": 4,
+            }
+            if len(r["spans"]) == 1:
+                valid["keep"] = 4
+            left[key], right[key] = dict(valid), dict(valid)
+            if r["topic"] in {"age", "price"}:
+                loss = (left if r["topic"] == "price" else right)[key]
+                loss.update(returned=3, exact=3, refused=1, **{"refusal/size": 1})
+        check = Mock()
+        with patch.object(score, "DRAWS", 600):
+            compared = score.paired(self.rows, left, right, check)
+        check.assert_called()
+        self.assertEqual(compared["pipeline"]["families"], 40)
+        self.assertEqual(compared["pipeline"]["group_exact"]["delta"], 0)
+        lo, hi = compared["pipeline"]["group_exact"]["interval95"]
+        self.assertLess(lo, 0)
+        self.assertGreater(hi, 0)
+        self.assertEqual([lo % 3, hi % 3], [0, 0])
+        first = next(iter(left))
+        for bad in (
+            rules["groups"],
+            {**left, "unseen": {}},
+            {},
+            {**left, first: {**left[first], "raw_scored": True}},
+            {**left, first: {**left[first], "raw_exact": 5}},
+        ):
+            with self.assertRaises(ValueError):
+                score.paired(self.rows, bad, right)
 
     def test_right_boundaries_and_swapped_types(self):
         row = next(r for r in self.rows if r["topic"] == "price")
@@ -85,6 +164,8 @@ class Scores(unittest.TestCase):
         model.detect.side_effect = Reject("size")
         counts = score.measure(r, model)
         self.assertEqual(counts["raw_refused"], 1)
+        self.assertEqual(counts["raw_refusal/size"], 1)
+        self.assertEqual(counts["refusal/size"], 1)
         self.assertEqual(counts["refused"], 1)
         self.assertFalse(counts["exposed"] or counts["raw_exact"] or counts["exact"])
         model.detect.side_effect = Reject("unexpected")
@@ -129,6 +210,112 @@ class Training(unittest.TestCase):
             study.context_loss(logits, [*batch[:2], dict(pair[1], pair="bad")])
         with self.assertRaisesRegex(ValueError, "value"):
             study.context_loss(logits, [*batch[:2], dict(pair[1], text="x" * 1000)])
+
+    def test_two_private_spans_have_supervision_separate_from_role_rows(self):
+        import torch
+
+        from anonymini.model import LABELS
+
+        group = next(g for g in bindings.siblings(rows_for("train")) if g[0]["topic"] == "price")
+        pair = next(study.pairs(group))
+        batch = [*pair, {"role": "ID", "focus_word": 0}]
+        logits = torch.zeros(
+            len(batch), max(len(r["labels"]) for r in pair), len(LABELS), requires_grad=True
+        )
+        loss = study.context_loss(logits, batch)
+        self.assertAlmostEqual(loss.item(), math.log(2), places=5)
+        loss.backward()
+        self.assertEqual(logits.grad[-1].count_nonzero().item(), 0)
+        for i, r in enumerate(pair):
+            for start, stop in r["binding_words"]:
+                self.assertLess(logits.grad[i, start, r["labels"][start]].item(), 0)
+                self.assertEqual(stop, start + 1)
+
+    def test_controls_match_current_sources_before_allocating_weights(self):
+        import argparse
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from anonymini import model
+        from evaluation import challengers
+        from research import adaptation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for arm in ("roles_token", *study.ARMS):
+                args = argparse.Namespace(
+                    adapter=root, size="mbert", arm=arm, expected_sha256="a" * 64
+                )
+                paired = arm in study.ARMS
+                design = {
+                    "arm": arm,
+                    "edition": roles.lineage(),
+                    "objective": (study if paired else role_training).objective(arm),
+                }
+                if paired:
+                    design["binding_edition"] = bindings.lineage()
+                with patch.object(model, "checksum", wraps=model.checksum) as checksum:
+                    plan = adaptation.recipe(args, {"supplement": True}, design)
+                files = {
+                    call.args[0].name
+                    for call in checksum.call_args_list
+                    if hasattr(call.args[0], "name")
+                }
+                self.assertTrue({"roles.py", "role_training.py", "role_overlap.py"} <= files)
+                additions = {
+                    "binding_training.py",
+                    "bindings.py",
+                    "binding_overlap.py",
+                    bindings.DATA.name,
+                    bindings.LEDGER.name,
+                }
+                if paired:
+                    self.assertTrue(additions <= files)
+                else:
+                    self.assertFalse(additions & files)
+
+                def manifest(args, plan):
+                    args.plan_sha256 = digest(plan)
+                    data = {"experiment": {"adaptation": plan, "binding": args.plan_sha256}}
+                    (root / "adapter.json").write_text(json.dumps(data))
+
+                manifest(args, plan)
+                self.assertEqual(challengers.preflight_binding_fit(args)["arm"], arm)
+                plan["implementation_sha256"] = "0" * 64
+                manifest(args, plan)
+                with self.assertRaisesRegex(ValueError, "retrain matched controls"):
+                    challengers.preflight_binding_fit(args)
+
+    def test_inputs_use_only_training_splits_and_bind_both_audits(self):
+        from evaluation import binding_overlap, role_overlap
+        from research.train import BATCH
+
+        for arm in study.ARMS:
+            older = {"train": [1], "validation": [2]}
+            roleset = {"train": [3], "validation": [4]}
+            added = {"train": [5], "validation": [6]}
+            with (
+                patch.object(edge, "reviewed_rows", return_value=[7]),
+                patch.object(privacy, "reviewed", return_value=older),
+                patch.object(roles, "reviewed", return_value=roleset),
+                patch.object(bindings, "reviewed", return_value=added),
+                patch.object(role_overlap, "complete", return_value="roles_splits"),
+                patch.object(binding_overlap, "audit", return_value="binding_splits") as audit,
+                patch.object(
+                    study, "schedule", return_value=([], [], {"batch_size": BATCH})
+                ) as schedule,
+            ):
+                _, _, validation, design = study.inputs([8], [9], arm, lambda: None)
+            self.assertEqual(validation, [9])
+            schedule.assert_called_once_with([8], [3], [7], [1], [5])
+            audit.assert_called_once_with(
+                added, {"train": [8, 7, 1], "validation": [9, 2]}, roleset
+            )
+            self.assertEqual(design["binding_edition"], bindings.lineage())
+            self.assertEqual(design["binding_overlap"], "binding_splits")
+            self.assertEqual(design["overlap"], "roles_splits")
+            self.assertEqual(design["objective"], study.objective(arm))
 
     def test_budget_identical_except_two_replay_slots_and_no_unseen_examples(self):
         from research.review import TRAIN_REVIEW

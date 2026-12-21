@@ -4,7 +4,9 @@ Use --suite bindings for two-value role reversals and their controls,
 --suite roles to audit the matched meaning groups, or the default all
 for earlier context studies. Use --parent once per unadapted run (including rules), then --fit RUN REPORT
 for each continuation. Each REPORT is produced alongside the adapter. Inputs
-are local experiment records. Checks catch stale or mixed experiments but
+are local experiment records. Binding fits require a roles_token control
+from the same implementation. A bindings_context fit also requires the
+bindings_token fit. Checks catch stale or mixed experiments but
 cannot authenticate the operator or prove a self-reported run took place.
 """
 
@@ -484,6 +486,10 @@ def compare(parents, fits, check, *, suite="all"):
                 continue
             size, arm = key.split("/")
             control = size + "/roles_token"
+            if arm in binding_training.ARMS:
+                require(control in runs)
+            if arm == "bindings_context":
+                require(size + "/bindings_token" in runs)
             for baseline in (size, control, size + "/bindings_token"):
                 if baseline == key or baseline not in runs:
                     continue
@@ -494,6 +500,7 @@ def compare(parents, fits, check, *, suite="all"):
                     added["validation"],
                     r["bindings"]["groups"],
                     runs[baseline]["bindings"]["groups"],
+                    check=check,
                 )
         extra = {
             "binding_edition": bindings.lineage(),

@@ -16,7 +16,7 @@ from pathlib import Path
 from anonymini.__main__ import _Once
 from anonymini.audit import LABEL, probe_hits
 from anonymini.pipeline import _trace_draft
-from anonymini.schema import Reject, checked, parse
+from anonymini.schema import Reject, checked, parse, strict_json
 from research import binding_training, bindings, privacy, role_training, roles
 from research.corpus import SEED, annotations, digest
 from research.infer import CONTINUATIONS, DISK_BACKED, model_arguments, validate_arguments
@@ -417,6 +417,29 @@ def continuation_binding(meta, expected, size):
     }
 
 
+def preflight_binding_fit(args):
+    """Fail before allocating a model if a matched continuation cannot be compared."""
+    from anonymini.model import _read
+    from research import adaptation
+
+    try:
+        meta = strict_json(_read(args.adapter / "adapter.json", 65536))
+    except (Reject, OSError):
+        raise ValueError("invalid continuation manifest") from None
+    choice = continuation_binding(meta, args.plan_sha256, args.size)
+    if choice["arm"] not in adaptation.CONTEXT_ARMS:
+        raise ValueError("binding suite requires a role or binding continuation")
+    plan = meta["experiment"]["adaptation"]
+    current = adaptation.recipe(
+        argparse.Namespace(size=args.size, arm=choice["arm"], expected_sha256=choice["parent"]),
+        plan["selection"],
+        plan["schedule"],
+    )
+    if plan.get("implementation_sha256") != current["implementation_sha256"]:
+        raise ValueError("retrain matched controls with the current implementation")
+    return choice
+
+
 @contextmanager
 def participant(args):
     """Require the fit protocol or a separate trusted continuation plan digest."""
@@ -441,10 +464,15 @@ def participant(args):
         check()
         offline()
         pin_replay()
+        before = preflight_binding_fit(args) if args.suite == "bindings" else None
+        check()
         model, meta = load_pinned(args)
         try:
             check()
-            yield model, continuation_binding(meta, args.plan_sha256, args.size), check
+            choice = continuation_binding(meta, args.plan_sha256, args.size)
+            if before is not None and choice != before:
+                raise ValueError("changed continuation manifest")
+            yield model, choice, check
             check()
         finally:
             if args.size in DISK_BACKED:
@@ -589,6 +617,8 @@ def run(args):
         summary["quantities"] = {k: v for k, v in report["quantities"].items() if k != "languages"}
     if "bindings" in report:
         summary["bindings"] = report["bindings"]["counts"]["all"]
+        for scope in ("pipeline", "detector_only"):
+            summary["bindings_" + scope] = report["bindings"]["counts"][scope]
     if "retired" in report:
         summary["retired"] = report["retired"]["counts"]["all"]
     print(json.dumps(summary, sort_keys=True))
