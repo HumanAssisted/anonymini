@@ -37,7 +37,7 @@ def write_result(result):
 
 
 GEMMA = ("270m", "1b", "e2b")
-MODELS = (*GEMMA, "qwen2b")
+MODELS = (*GEMMA, "qwen2b", "mbert")
 DISK_BACKED = ("e2b", "qwen2b")
 
 
@@ -65,6 +65,11 @@ def load_pinned(args):
     validate_arguments(args)
     if args.size == "qwen2b":
         from .qwen import load
+
+        return load(args.adapter, args.expected_sha256)
+
+    if args.size == "mbert":
+        from .mbert import load
 
         return load(args.adapter, args.expected_sha256)
 

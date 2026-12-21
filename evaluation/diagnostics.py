@@ -16,7 +16,9 @@ def budget(volume, size):
     # No dense 7 GiB prefix in the streamed E2B benchmark.
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak /= 2**20 if sys.platform == "darwin" else 1024
-    cap = {"rules": 4096, "270m": 4096, "1b": 8192, "e2b": 4096, "qwen2b": 9216}[size]
+    cap = {"rules": 4096, "270m": 4096, "1b": 8192, "e2b": 4096, "qwen2b": 9216, "mbert": 4096}[
+        size
+    ]
     if peak > cap:
         raise SystemExit("Peak memory limit exceeded.")
     if shutil.disk_usage(volume).free < disk_reserve(20) * 2**30:
@@ -85,7 +87,7 @@ def development_model(args, *, training=False):
                 or experiment.get("validation_review_sha256") != review_id
                 or len(fit["history"]) != EPOCHS
                 or ("supplement" in recipe and recipe.get("training_rows") != 12906)
-                or (args.size in DISK_BACKED and "supplement" not in recipe)
+                or (args.size not in ("270m", "1b") and "supplement" not in recipe)
             ):
                 raise ValueError("different validation data or incomplete experiment")
             selection = {
