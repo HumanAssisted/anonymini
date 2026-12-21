@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
 
-from .schema import Reject, Span, clean
+from .schema import Reject, Span, checked, clean
 
 BANDS = (
     "UNITS",
@@ -271,6 +271,7 @@ _MULTIPLIER = re.compile(rf"(?:\b|(?<=\d)){SCALE}\b|(?:hundra|tusen)\b", re.I)
 
 def _resolve_units(items):
     explicit = {item.unit for item in items.values()} - {""}
+    has_fractional = bool(explicit & {"cent", "ore"})
     choices = dict(_FAMILIES)
     choices["ore"] = _FAMILIES["krona"] | {"krona"}
     choices["cent"] = _FAMILIES["dollar"] | {"dollar", "eur"}
@@ -287,14 +288,49 @@ def _resolve_units(items):
                 if item.unit == generic:
                     items[pos] = replace(item, unit=unit)
             explicit.remove(generic)
+    # A quantity stated in cents or öre has already been rescaled.
+    # Never infer that an unqualified repeat uses that fractional unit.
     currencies = explicit - {"percent"}
     percentages = {item.value for item in items.values() if item.unit == "percent"}
     for pos, item in items.items():
         if not item.unit:
-            if len(currencies) > 1 or item.value in percentages:
+            if has_fractional or len(currencies) > 1 or item.value in percentages:
                 raise Reject("ambiguous")
             if currencies:
                 items[pos] = replace(item, unit=next(iter(currencies)))
+
+
+# A reply may omit the unit on a disputed amount. Demand financial context,
+# an exact earlier anchor and a closed right boundary. Never infer amounts
+# from an apartment number, calendar year, a quantity or part of a decimal.
+_BARE_REPLY = re.compile(
+    r"\b(?:dispute[ds]?|reject(?:ed)?|reimburse[ds]?|repay|repaid|charge[ds]?|"
+    r"bestrida|bestrider|bestred|återbetala|återbetalar|ersätta|ersätter|"
+    r"(?:reclamaría|reclamo|rechazo|rechacé|devolvería|devuelvo)(?: +los)?) +"
+    r"(?P<value>(?!(?:19|20)[0-9]{2}\b)(?:[1-9][0-9]{0,2}(?:[,. ][0-9]{3}){1,4}|[1-9][0-9]{1,14}))"
+    r"(?=$|[.,;!?](?!\d)| +(?:if|but|unless|instead|om|men|istället|si|pero)\b)",
+    re.I,
+)
+
+
+def corroborate_amounts(view, groups):
+    anchors = set()
+    for i, turn in enumerate(view.turns):
+        spans = groups[i]
+        if anchors:
+            for m in _BARE_REPLY.finditer(turn.text):
+                bare = Span(*m.span("value"), "MONEY")
+                if not any(s.overlaps(bare) for s in spans) and amount(m["value"]).value in anchors:
+                    spans.append(bare)
+            groups[i] = checked(turn.text, sorted(spans))
+        money = {s for s in spans if s.kind == "MONEY"}
+        if money:
+            hints = {bare: unit for main, bare, unit in ranges(turn.text) if main in money}
+            for span in money:
+                raw = span.source(turn.text)
+                item = amount(f"{raw} {hints[span]}" if span in hints else raw)
+                if item.unit not in {"", "percent", "cent", "ore"} and not item.sign:
+                    anchors.add(item.value)
 
 
 def offers(view, groups):

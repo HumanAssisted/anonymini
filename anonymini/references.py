@@ -19,37 +19,60 @@ _GENERAL = {
 # redaction. Keep ownership cues visible when part of a predicted span.
 _ALIASES = {
     "en": "violin case|guitar case|cello case|instrument case|suitcase|luggage|baggage|carry-on|bag|backpack|rucksack|bicycle|bike|table|boat|toolbox|piano|violin|instrument|car|vehicle|box|house|lamp|cabinet|coat|desk|phone|computer",
-    "sv": "fiolfodral(?:et)?|gitarrfodral(?:et)?|cellofodral(?:et)?|instrumentfodral(?:et)?|resväska|resväskan|väska|väskan|bagaget|ryggsäck|ryggsäcken|cykel|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen",
+    "sv": "fiolfodralet|gitarrfodralet|cellofodralet|instrumentfodralet|resväskan|väskan|bagaget|ryggsäcken|cykeln|bordet|båten|pianot|fiolen|bilen|lådan|huset|lampan|skåpet|datorn|telefonen|mobilen",
     "es": "estuche de (?:guitarra|violín|violonchelo)|maleta|valija|equipaje|bolso|bolsa|mochila|bicicleta|bici|mesa|barco|piano|violín|coche|caja|casa|lámpara|armario|abrigo|escritorio|móvil|teléfono|ordenador",
 }
-_SV_OWNED = "bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil"
+_SV_OWNED = "fiolfodral|gitarrfodral|cellofodral|instrumentfodral|resväska|väska|ryggsäck|cykel|bord|båt|piano|fiol|bil|låda|hus|lampa|skåp|dator|telefon|mobil"
 _COLORS = {
-    "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold",
-    "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
-    "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa",
+    "en": "blue|green|red|yellow|orange|black|white|gray|grey|purple|brown|pink|silver|gold|navy|tan|cream",
+    "sv": "blå|blåa|grön|gröna|röd|röda|gul|gula|orange|orangea|svart|svarta|vit|vita|grå|gråa|lila|brun|bruna|rosa",
+    "es": "azul|verde|roj[ao]|amarill[ao]|naranja|negr[ao]|blanc[ao]|gris|morad[ao]|marrón|rosa|violeta|dorado|dorada",
+}
+# Only treat a lone colour as a reference at a phrase boundary. A following
+# noun may describe another item ("den gröna lampan", "la roja camisa").
+_ELLIPSIS = {
+    "en": re.compile(rf"\bthe +(?:{_COLORS['en']}) +one\b", re.I),
+    "sv": re.compile(rf"\b(?:den|det) +(?:{_COLORS['sv']})\b", re.I),
+    "es": re.compile(rf"\b(?:el|la) +(?:{_COLORS['es']})\b", re.I),
 }
 _REF = {
     "en": re.compile(
         rf"\b(?:the|this|that|my|your|our|their|his|her|a|an|another|the other) +(?:(?:{_COLORS['en']}) +)?"
-        rf"(?:{_ALIASES['en']})\b|\bthe +(?:{_COLORS['en']}) +one\b",
+        rf"(?:{_ALIASES['en']})\b|{_ELLIPSIS['en'].pattern}",
         re.I,
     ),
     "sv": re.compile(
-        rf"\b(?:(?:den|det|min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
+        rf"\b(?:(?:den andra|det andra|den|det|min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?)?"
         rf"(?:{_ALIASES['sv']})\b|"
-        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|deras|en|ett) +(?:(?:{_COLORS['sv']}) +)?"
-        rf"(?:{_SV_OWNED})\b",
+        rf"\b(?:min|din|mitt|ditt|hans|hennes|vår|deras|en|ett|ingen|inget|annan|annat|andra) +(?:(?:{_COLORS['sv']}) +)?"
+        rf"(?:{_SV_OWNED})\b|{_ELLIPSIS['sv'].pattern}",
         re.I,
     ),
     "es": re.compile(
-        rf"\b(?:el|la|mi|tu|su|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b",
+        rf"\b(?:el|la|mi|tu|su|esa|ese|un|una|otro|otra) +(?:{_ALIASES['es']})(?: +(?:{_COLORS['es']}))?\b|{_ELLIPSIS['es'].pattern}",
         re.I,
     ),
 }
 _OWNER = re.compile(
     r"^(my|your|our|their|his|her|min|din|mitt|ditt|hans|hennes|vår|deras|mi|tu|su) +", re.I
 )
-_INDEFINITE = {"a", "an", "another", "other", "en", "ett", "un", "una", "otra", "otro"}
+_INDEFINITE = {
+    "a",
+    "an",
+    "another",
+    "other",
+    "en",
+    "ett",
+    "un",
+    "una",
+    "otra",
+    "otro",
+    "ingen",
+    "inget",
+    "annan",
+    "annat",
+    "andra",
+}
 _QUOTED = re.compile(r'["“”«»]|(?:^| )[\x27‘]')
 # A compound modifier does not establish an object mention ("the bag maker").
 _FOLLOWS = re.compile(
@@ -74,6 +97,53 @@ _AFTER = {
         re.I,
     ),
 }
+
+
+# Only skip known modifier constructions. A closing quote, unknown verb or
+# a distinguishing feature following a color is not evidence of a new noun.
+_SV_PRE_MODIFIER = re.compile(rf"\b(?:andra|annat|annan|{_COLORS['sv']}) +$", re.I)
+_MODIFIER = {
+    "sv": re.compile(
+        rf"^(?:(?:,| +(?:och|eller)) +(?:{_COLORS['sv']}))? +(?:färg(?:en)?|nyans(?:en)?|lampan|tröjan|skjortan|jackan|dörren|väggen|stolen|huset)\b",
+        re.I,
+    ),
+    "es": re.compile(
+        rf"^(?:(?:,| +(?:y|o)) +(?:{_COLORS['es']}))? +(?:lámpara|camisa|chaqueta|puerta|pared|silla|casa|es (?:un |el )?color)\b",
+        re.I,
+    ),
+}
+_SECOND_GENDER = {
+    "sv": re.compile(
+        r"(?:fodral(?:et)?|bagage(?:t)?|bord(?:et)?|piano(?:t)?|hus(?:et)?|skåp(?:et)?|fordon(?:et)?|ur(?:et)?|släp(?:et)?|smycke(?:t)?)\b"
+    ),
+    "es": re.compile(
+        r"\b(?:estuche|equipaje|bolso|barco|piano|violín|coche|armario|abrigo|escritorio|móvil|teléfono|ordenador|reloj|horno|torno|telar|vehículo|camión|remolque|cuadro|baúl|broche|telescopio|microscopio|portátil|piso|edificio|taller)\b"
+    ),
+}
+
+
+def _article(value, lang):
+    if lang == "en":
+        return "the"
+    first = value.split(" ", 1)[0]
+    if lang == "sv":
+        if first in {"mitt", "ditt", "ett", "det"}:
+            return "det"
+        if first in {"min", "din", "en", "den"}:
+            return "den"
+    elif first in {"el", "un", "ese", "la", "una", "esa"}:
+        return "el" if first in {"el", "un", "ese"} else "la"
+    head = re.split(r"\b(?:med|con|que|de)\b", value, maxsplit=1)[0]
+    other = _SECOND_GENDER[lang].search(head)
+    return ("det" if other else "den") if lang == "sv" else ("el" if other else "la")
+
+
+def _modifier(match, text, lang):
+    return (
+        lang != "en"
+        and _ELLIPSIS[lang].fullmatch(match[0])
+        and _MODIFIER[lang].match(text[match.end() :])
+    )
 
 
 # An object mention is a relation to an earlier anchor, not a new anchor just
@@ -136,6 +206,7 @@ class _Object:
     owner: str | None
     color: str
     first: tuple[int, int]
+    article: str
     descriptions: set[str] = field(default_factory=set)
     features: set[str] = field(default_factory=set)
     mark: str = ""
@@ -168,7 +239,7 @@ def _owner(text, speaker, other):
 _FEATURE_CUE = {
     "en": re.compile(r"\b(?:the|that) one with +", re.I),
     "sv": re.compile(r"\b(?:den|det) med +", re.I),
-    "es": re.compile(r"\b(?:el|la) (?:de|con|que (?:tiene|lleva)) +", re.I),
+    "es": re.compile(r"\b(?:el|la) (?:del?|con|que (?:tiene|lleva)) +", re.I),
 }
 _CLAUSE = re.compile(
     r"[.,;:!?]|\b(?:beside|next to|near|bredvid|junto|is|was|belongs|went|needs?|arrived|returned|stays?|stayed|remains?|remained|sat|sits?|fell|disappeared|got|should|can|did|has|please|too|first|instead|here|there|now|back|again|if|but|and|or|"
@@ -178,7 +249,8 @@ _CLAUSE = re.compile(
 )
 _ARTICLES = set("a an the en ett den det un una el la".split())
 _HARDWARE = set(
-    "its her his med del con och for handle clasp lining zipper lid handtag lock spänne asa cierre tapa forro".split()
+    "its her his med del con och for handle clasp lining zipper lid handtag lock spänne asa cierre tapa forro "
+    "front side outside top costado frente lateral exterior utsida framsida baksida sida".split()
 )
 
 
@@ -186,7 +258,7 @@ def _feature_words(phrase, lang):
     words = set(re.findall(r"[^\W\d_]+", clean(phrase))) - _ARTICLES
     if lang == "sv":
         words = {re.sub(r"(?<=\w{3})(?:en|et)$", "", w) for w in words}
-        words = {re.sub(r"(?<=\w{3}a)n$", "", w) for w in words}
+        words = {re.sub(r"(?<=\w{3}a)[nt]$", "", w) for w in words}
     return words
 
 
@@ -204,7 +276,14 @@ def _link_features(i, turn, spans, objects, links, lang):
         ]
         if not possible:
             continue
-        matches = [item for item in possible if terms <= item.features]
+        if boundary and clean(boundary[0]) in {"and", "or", "och", "eller", "y", "o"}:
+            raise Reject("recognition")
+        matches = [
+            item
+            for item in possible
+            if terms <= item.features
+            and (lang == "en" or clean(cue[0]).startswith(item.article + " "))
+        ]
         if len(matches) != 1 or matches[0].quoted or _QUOTED.search(turn.text):
             raise Reject("ambiguous")
         if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,7}", tail):
@@ -249,6 +328,8 @@ def _brand_pattern(view, groups):
 def _candidates(text, spans, lang, mark_ref, quoted):
     candidates = {s: True for s in spans if s.kind == "DETAIL"}
     for match in _REF[lang].finditer(text):
+        if _modifier(match, text, lang):
+            continue
         s = Span(*match.span(), "DETAIL")
         if not any(s.overlaps(original) for original in spans):
             candidates[s] = False
@@ -307,7 +388,7 @@ def object_links(view, groups):
             raw = s.source(text)
             value = " ".join(clean(raw).split())
             kind = "VEHICLE" if vehicle_at(text, s, lang) else detail_kind(raw, lang)
-            ellipsis = lang == "en" and value.endswith(" one") and _REF[lang].fullmatch(value)
+            ellipsis = _ELLIPSIS[lang].fullmatch(value)
             brand = brand_refs.get(s)
             if kind not in NOUNS and not (ellipsis or brand):
                 continue
@@ -319,7 +400,25 @@ def object_links(view, groups):
                 and re.match(rf" +(?:(?:{_COLORS[lang]})\b|[A-ZÀ-ÖØ-Þ][^\s.?!]+)", text[s.end :])
             ):
                 raise Reject("recognition")
-            if short and not annotated and (quoted or not _AFTER[lang].match(text[s.end :])):
+            if (
+                lang == "sv"
+                and short
+                and not brand
+                and _SV_PRE_MODIFIER.search(text[: s.start])
+                and any(o.kind in _GENERAL.get(kind, {kind}) for o in objects)
+            ):
+                raise Reject("ambiguous")
+            if ellipsis and (
+                re.search(r"[A-ZÀ-ÖØ-Þ]", raw[1:])
+                or re.match(r" *(?:, +|(?:och|eller|y|o) +)\w", text[s.end :])
+                and lang != "en"
+            ):
+                raise Reject("ambiguous")
+            if (
+                short
+                and (not annotated or ellipsis)
+                and (quoted or not _AFTER[lang].match(text[s.end :]))
+            ):
                 if color:
                     raise Reject("ambiguous")
                 continue
@@ -336,6 +435,7 @@ def object_links(view, groups):
                 for item in objects
                 if item.kind in types
                 and (not brand or brand == item.mark)
+                and (not ellipsis or value.startswith(item.article + " "))
                 and owner is not None
                 and not item.quoted
                 # A neutral "the bag" may refer to the one item described
@@ -345,7 +445,9 @@ def object_links(view, groups):
                 and (not color or color == item.color)
             ]
             identical = [item for item in possible if description in item.descriptions]
-            indefinite = value.split()[0] in _INDEFINITE or value.startswith("the other ")
+            indefinite = value.split()[0] in _INDEFINITE or value.startswith(
+                ("the other ", "den andra ", "det andra ")
+            )
             if indefinite and not annotated:
                 if color:
                     raise Reject("ambiguous")
@@ -366,7 +468,7 @@ def object_links(view, groups):
             ):
                 item = possible[0]
             elif not annotated:
-                if color:
+                if color and (ellipsis or brand or any(o.kind in types for o in objects)):
                     raise Reject("ambiguous")
                 if not ellipsis and not possible:
                     plain.add(kind)
@@ -375,7 +477,15 @@ def object_links(view, groups):
                 raise Reject("ambiguous")
             else:
                 counts[kind] += 1
-                item = _Object(kind, counts[kind], owner, color, (i, s.start), quoted=quoted)
+                item = _Object(
+                    kind,
+                    counts[kind],
+                    owner,
+                    color,
+                    (i, s.start),
+                    _article(value, lang),
+                    quoted=quoted,
+                )
                 if branded := named_item(text, s, lang):
                     item.mark = clean(branded["mark"])
                 objects.append(item)

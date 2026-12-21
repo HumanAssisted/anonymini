@@ -359,6 +359,25 @@ class BoundaryTests(unittest.TestCase):
                 json.loads(result.stdout), {"status": "abstain", "reason": "arguments"}
             )
 
+    def test_cli_keeps_import_exit_private(self):
+        program = r"""
+import sys
+from anonymini.__main__ import main
+class Fail:
+    def find_spec(self, name, *args, **kwargs):
+        if name == "anonymini.model":
+            raise SystemExit("private-path")
+sys.meta_path.insert(0, Fail())
+raise SystemExit(main())
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", program, "--adapter", "missing", "--text", "en"],
+            input=b"We might talk.",
+            capture_output=True,
+        )
+        self.assertEqual((proc.returncode, proc.stderr), (2, b""))
+        self.assertEqual(json.loads(proc.stdout), {"status": "abstain", "reason": "unavailable"})
+
     def test_cli_suppresses_native_and_python_loader_diagnostics(self):
         # Exercise the real CLI on locale-constrained deployments. Never alter
         # the host test process's stderr or load a model in this test.
@@ -367,12 +386,15 @@ import os, sys, types
 from anonymini.__main__ import main
 from anonymini.schema import Reject
 import subprocess
-original = sys.stderr
+# Represent a separate buffered stream known only to native helpers.
+original_fd = sys.stderr
+sys.__stderr__ = open(2, "w", closefd=False, buffering=8192)
 def load(*args, **kwargs):
     child=subprocess.run([sys.executable,"-c","import os; os.fstat(2); os.write(2, b'child-path')"])
     if child.returncode:
         raise RuntimeError()
-    original.write("buffered-path")
+    original_fd.write("buffered-path")
+    sys.__stderr__.write("hidden-path")
     os.write(2, b"private-path")
     sys.stderr.write("private-" + chr(0xe9))
     raise Reject("incompatible_adapter")

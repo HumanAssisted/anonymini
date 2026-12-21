@@ -14,6 +14,322 @@ from research.review import ticket
 from .test_pipeline import render, request
 
 
+class ShortReferenceTests(unittest.TestCase):
+    def test_coarse_prices_with_grouped_units_and_currency_symbols(self):
+        for raw, label in [
+            ("15 000 €", "TENS_OF_THOUSANDS"),
+            ("€15,000", "TENS_OF_THOUSANDS"),
+            ("£12.50", "TENS"),
+            ("15 €", "TENS"),
+            ("25 pesos", "TENS"),
+            ("15 pesos", "TENS"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    render(f"Tengo {raw}.", language="es"), [f"Tengo [MONEY_{label}]."]
+                )
+
+    def test_an_explicit_major_unit_does_not_remove_subunit_ambiguity(self):
+        for lang, first, next_turn in [
+            ("en", "I paid €0.50, or 50 cents.", "I could pay 50."),
+            ("en", "I paid $50 and 50 cents.", "I dispute 50."),
+            ("sv", "Jag betalade 0,50 kr, eller 50 öre.", "Jag kan betala 50."),
+        ]:
+            with self.subTest(first=first), self.assertRaisesRegex(Reject, "ambiguous"):
+                render(first, next_turn, language=lang)
+
+    def test_swedish_other_definite_is_a_distinct_candidate(self):
+        first = "Min gröna resväska med ett silverlöv på locket försvann."
+        for turn in (
+            "Den andra resväskan står här.",
+            "Jag gillar den gröna lampan.",
+            "Jag gillar det gröna huset.",
+        ):
+            with self.subTest(turn=turn):
+                self.assertEqual(render(first, turn, language="sv")[1], turn)
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render(first, "Den andra röda väskan står här.", language="sv")
+
+    def test_resolve_articles_from_the_head(self):
+        from anonymini.references import _article
+
+        for lang, text, article in [
+            ("es", "mi reloj verde con una garza", "el"),
+            ("es", "el broche de plata", "el"),
+            ("es", "la lámpara de escritorio verde", "la"),
+            ("sv", "mitt skrivbord", "det"),
+            ("sv", "ekbordet med ljusa ben", "det"),
+            ("sv", "min väska med ett hus", "den"),
+        ]:
+            self.assertEqual(_article(text, lang), article)
+
+    def test_business_language_not_a_personal_reputation(self):
+        for lang, text in [
+            ("sv", "Kostnaden var känd i förväg för båda parter."),
+            ("es", "La tarifa era conocida en su momento por ambas partes."),
+        ]:
+            with self.subTest(lang=lang):
+                self.assertEqual(render(text, language=lang), [text])
+
+    def test_modifiers_do_not_become_links_even_with_a_tag(self):
+        from anonymini.references import ordinary_reference
+
+        for lang, first, other, words in (
+            (
+                "sv",
+                "Min gröna resväska med ett silverlöv på locket försvann.",
+                "Jag gillar den gröna och blåa lampan.",
+                "den gröna",
+            ),
+            (
+                "es",
+                "Dejé mi maleta roja con un búho en el asa.",
+                "La roja y blanca lámpara sigue allí.",
+                "La roja",
+            ),
+            (
+                "es",
+                "Dejé mi maleta roja con un búho en el asa.",
+                "La roja lámpara sigue allí.",
+                "La roja",
+            ),
+            (
+                "sv",
+                "Min gröna resväska med ett silverlöv på locket försvann.",
+                "Jag gillar den gröna färgen.",
+                "den gröna",
+            ),
+        ):
+            with self.subTest(other=other):
+                a = other.index(words)
+                self.assertTrue(ordinary_reference(other, Span(a, a + len(words), "DETAIL"), lang))
+                self.assertEqual(render(first, other, language=lang)[1], other)
+
+    def test_reject_unclear_color_and_overlapping_feature_references(self):
+        for lang, first, follow in (
+            (
+                "en",
+                "I sent my green suitcase with an owl in the clasp.",
+                (
+                    'You wrote "the green one".',
+                    "I want the green one with the owl.",
+                    "Keep the GREEN one.",
+                    "I saw the one with the owl and the golden dragon.",
+                ),
+            ),
+            (
+                "sv",
+                "Min gröna resväska med ett silverlöv på locket försvann.",
+                (
+                    'Hon skrev "den gröna".',
+                    "Den gröna med silverlövet står här.",
+                    "Det gröna står här.",
+                    "Den gröna gick sönder.",
+                ),
+            ),
+            (
+                "es",
+                "Dejé mi maleta verde con un búho en el asa.",
+                (
+                    'Escribió "la verde".',
+                    "La verde del búho está aquí.",
+                    "El verde está aquí.",
+                    "Hablé con el del búho.",
+                ),
+            ),
+        ):
+            for other in follow:
+                with self.subTest(other=other), self.assertRaises(Reject):
+                    render(first, other, language=lang)
+
+    def test_indefinite_bag_does_not_refer_to_a_previous_swedish_suitcase(self):
+        first = "Min gröna resväska med ett silverlöv på locket försvann."
+        for other in (
+            "Hon tog sin röda väska.",
+            "Han har en annan väska här.",
+            "Min andra väska är här.",
+            "Ingen resväska kom.",
+        ):
+            with self.subTest(other=other):
+                result = render(first, other, language="sv")
+                self.assertEqual(result[1], other)
+        self.assertEqual(
+            render(
+                "Din gröna resväska med ett hjärta på locket försvann.",
+                "Jag såg den med hjärtat.",
+                language="sv",
+            )[1],
+            "Jag såg [SUITCASE_1].",
+        )
+
+    def test_price_anchors_and_bare_subunits(self):
+        for lang, first, reply in (
+            ("en", "I could pay £880–1,350.", "I dispute 1350."),
+            ("en", "I could pay $1,490.", "I dispute 1,490."),
+            ("sv", "Jag kan betala 1 430 kr.", "Jag bestrider 1 430."),
+        ):
+            with self.subTest(reply=reply):
+                self.assertIn("[MONEY_THOUSANDS]", render(first, reply, language=lang)[1])
+        for first, follow in (
+            ("I paid 5000 cents, not 50 cents.", "I dispute 50."),
+            ("I paid 5000 cents.", "I could pay 50."),
+        ):
+            with self.subTest(follow=follow), self.assertRaises(Reject):
+                render(first, follow)
+
+    def test_do_not_split_prices_as_age(self):
+        for lang, text, band in (
+            ("en", "At 15,000 euros, we stopped.", "TENS_OF_THOUSANDS"),
+            ("en", "At 25,000 euros, the offer is too high.", "TENS_OF_THOUSANDS"),
+            ("es", "Tengo 15,000 euros.", "TENS_OF_THOUSANDS"),
+            ("es", "Tengo 25,50 €. ", "TENS"),
+            ("es", "Tengo 12,50 €.", "TENS"),
+            ("es", "Tengo 25 000 kr.", "TENS_OF_THOUSANDS"),
+        ):
+            with self.subTest(text=text):
+                self.assertIn("[MONEY_" + band + "]", render(text.strip(), language=lang)[0])
+        from anonymini.rules import screen
+
+        for txt in (
+            "At 15, she left.",
+            "She was 12. I left.",
+            "Tengo 16, pero nadie lo sabe.",
+            "I am 17 years old.",
+        ):
+            with self.subTest(txt=txt), self.assertRaisesRegex(Reject, "ineligible"):
+                screen(txt)
+
+    def test_fact_punctuation_is_preserved(self):
+        from anonymini.pipeline import combine, refine
+
+        for text, kind, raw in (("of £567.", "MONEY", "£567"), ("At 32,", "AGE", "32")):
+            i = text.index(raw)
+            expected = Span(i, i + len(raw), kind)
+            self.assertEqual(combine(text, [expected], [Span(0, len(text), kind)]), [expected])
+        for text, kind, raw in (
+            ("(INV-3204)", "ID", "INV-3204"),
+            ("(Basque)", "ETHNICITY", "Basque"),
+            ("(.50 EUR)", "MONEY", ".50 EUR"),
+            ("(32)", "AGE", "32"),
+            ("(202) 555-0199", "CONTACT", "(202) 555-0199"),
+        ):
+            self.assertEqual(refine(text, Span(0, len(text), kind)).source(text), raw)
+
+    def test_reputation_vs_business_phrases(self):
+        from anonymini.rules import screen
+
+        for text in (
+            "Soy famosa en el barrio por tallar los remos del faro.",
+            "Jag är berömd över hela ön för att laga karuseller.",
+            "I am known in the village as the woman who built the glass lighthouse.",
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(Reject, "recognition"):
+                screen(text)
+        for text in (
+            "The issue was known in March. I asked for a refund.",
+            "Kostnaden var känd i förväg för båda parter.",
+            "The fee was known in time for the deadline.",
+            "La tarifa era conocida en su momento por ambas partes.",
+        ):
+            screen(text)
+
+    def test_colour_and_feature_without_the_noun(self):
+        for language, first, next_turn, expected in (
+            (
+                "sv",
+                "Min gröna resväska med ett silverlöv på locket försvann.",
+                "Den gröna står här.",
+                "[SUITCASE_1] står här.",
+            ),
+            (
+                "es",
+                "Dejé mi maleta roja con un búho en el asa.",
+                "La roja está aquí.",
+                "[SUITCASE_1] está aquí.",
+            ),
+            (
+                "es",
+                "Dejé mi maleta roja con un búho en el asa.",
+                "Me quedo con la del búho.",
+                "Me quedo con [SUITCASE_1].",
+            ),
+        ):
+            with self.subTest(language=language, turn=next_turn):
+                self.assertEqual(render(first, next_turn, language=language)[1], expected)
+
+    def test_do_not_merge_two_same_colour_objects_or_a_modifier(self):
+        first = "Min gröna resväska med ett silverlöv på locket försvann."
+        for language, text, other in [
+            ("sv", first, "Jag gillar den gröna färgen."),
+            ("es", "Dejé mi maleta roja con un búho en el asa.", "La roja lámpara sigue allí."),
+        ]:
+            self.assertEqual(render(text, other, language=language)[1], other)
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render(
+                first,
+                "Din gröna resväska med ett hjärta på locket försvann.",
+                "Jag vill ha den gröna.",
+                language="sv",
+            )
+
+    def test_repeat_of_known_offer_with_omitted_unit(self):
+        for language, first, follow, expected in [
+            (
+                "en",
+                "I could pay $1,430, not $1,490.",
+                "I dispute 1490.",
+                "I dispute [MONEY_THOUSANDS_2].",
+            ),
+            (
+                "sv",
+                "Jag kan betala 1 430 kr.",
+                "Jag bestrider 1430.",
+                "Jag bestrider [MONEY_THOUSANDS].",
+            ),
+            (
+                "es",
+                "Podría pagar 1430 euros.",
+                "Reclamaría los 1430.",
+                "Reclamaría los [MONEY_THOUSANDS].",
+            ),
+        ]:
+            with self.subTest(language=language):
+                self.assertEqual(render(first, follow, language=language)[1], expected)
+
+    def test_not_an_amount_or_unspecified_currency(self):
+        for first, other in [
+            ("I could pay $1,430.", "Room 1430 is occupied."),
+            ("I could pay $1,430.", "I dispute 1460."),
+            ("I could pay $1,430.", "I dispute 1430 units."),
+            ("I could pay $1,430.", "I dispute 1430.95."),
+            ("I propose 1430%.", "I dispute 1430."),
+        ]:
+            with self.subTest(other=other), self.assertRaises(Reject):
+                render(first, other)
+        with self.assertRaisesRegex(Reject, "ambiguous"):
+            render("I could pay £1,430 or $1,430.", "I dispute 1430.")
+        self.assertIn("DURATION", render("I could pay $1,430.", "I dispute 1430 hours.")[1])
+
+    def test_rule_spans_keep_prepositions_and_conditions(self):
+        from anonymini.pipeline import combine
+
+        for text, kind, n in [
+            ("on May 12", "DATE", 3),
+            ("of £567", "MONEY", 3),
+            ("i tre dagar", "DURATION", 2),
+            ("en junio", "DATE", 3),
+            ("for two months", "DURATION", 4),
+        ]:
+            accepted = Span(n, len(text), kind)
+            with self.subTest(text=text):
+                self.assertEqual(combine(text, [accepted], [Span(0, len(text), kind)]), [accepted])
+        for text in ["if £567", "not £567", "to offer £567", "no £567"]:
+            with self.assertRaises(Reject):
+                combine(
+                    text, [Span(text.index("£"), len(text), "MONEY")], [Span(0, len(text), "MONEY")]
+                )
+
+
 class PossessionTests(unittest.TestCase):
     def test_one_sided_addressee_and_returns(self):
         for lang, first, second, label in (

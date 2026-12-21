@@ -5,7 +5,7 @@ import secrets
 from collections import defaultdict
 from datetime import date
 
-from .amounts import offers
+from .amounts import corroborate_amounts, offers
 from .audit import residual, validate_envelope
 from .descriptions import (
     BY_NOUN,
@@ -49,7 +49,8 @@ PROTECTED = re.compile(
 RESIDUAL = re.compile(
     r"[@\d$€£¥₹]|https?://|www\.|"
     r"\b(?:routing number|sort code)\b|"
-    r"\b(?:only one|sole surviving|one of a kind|känd i|conocid[oa] en|the only(?! (?:way|thing|person|reason|time|day|option|change|offer|one)\b)|"
+    r"\b(?:only one|sole surviving|one of a kind|känd i(?! (?:förväg|förhand|tid)\b)|"
+    r"conocid[oa] en(?! (?:su momento|detalle)\b)|the only(?! (?:way|thing|person|reason|time|day|option|change|offer|one)\b)|"
     r"one and only|the only person who (?:still|ever)|"
     r"den enda|el único|la única)\b",
     re.I,
@@ -57,8 +58,8 @@ RESIDUAL = re.compile(
 # A description after a recognition cue must have no surviving tail. An
 # identified object followed by a precise color or location can still identify.
 STORY_CUE = re.compile(
-    r"\b(?:known for|know me for|recognize me by|recognise me by|famous for|"
-    r"känd för|känner igen mig på|känner folk mig för|conocid[oa] por|"
+    r"\b(?:known (?:for|as)|know me for|recognize me by|recognise me by|famous (?:for|as)|"
+    r"(?:känd|berömd)a? (?:för|som)|känner igen mig på|känner folk mig för|(?:conocid|famos)[oa]s? (?:por|como)|"
     r"(?:me|la|lo|le) (?:re)?conocen por)\b",
     re.I,
 )
@@ -164,12 +165,12 @@ def refine(text, s):
         prefix = re.match(r"(?:at|to|on|på|till|al|a) +(?=[+\d(])", text[a:b], re.I)
         if prefix:
             a += prefix.end()
-    if s.kind not in {"MONEY", "AGE"}:
-        punctuation = EDGE if s.kind in DIRECT else DELIMITERS
-        while a < b and text[a] in punctuation:
-            a += 1
-        while a < b and text[b - 1] in punctuation:
-            b -= 1
+    punctuation = EDGE if s.kind == "CONTACT" else DELIMITERS
+    leading = punctuation.lstrip(".,") if s.kind == "MONEY" else punctuation
+    while a < b and text[a] in leading:
+        a += 1
+    while a < b and text[b - 1] in punctuation:
+        b -= 1
     if s.kind == "PERSON" and clean(text[a:b]).endswith("'s"):
         b -= 2
         if b == a or text[b - 1] in DELIMITERS or clean(text[a:b]).endswith("'s"):
@@ -327,6 +328,11 @@ def can_relabel(text, seed, proposal):
     )
 
 
+# Preserve a leading function word when the rest of the prediction
+# exactly matches an independently detected, same-type fact.
+_FACT_PREFIX = re.compile(r"(?:on|in|for|of|at|i|på|under|vid|en|de|por|durante) +", re.I)
+
+
 def combine(text, seeds, predictions):
     """A neural guess can add coverage, never cancel an existing detector."""
     merged = list(checked(text, seeds))
@@ -336,6 +342,15 @@ def combine(text, seeds, predictions):
             continue
         overlaps = [s for s in merged if s.overlaps(pred)]
         if any(s.start <= pred.start and pred.end <= s.end and s.kind in DIRECT for s in overlaps):
+            continue
+        if (
+            len(overlaps) == 1
+            and pred.kind in {"AGE", "MONEY", "DURATION", "DATE"}
+            and pred.kind == overlaps[0].kind
+            and pred.end == overlaps[0].end
+            and pred.start < overlaps[0].start
+            and _FACT_PREFIX.fullmatch(text[pred.start : overlaps[0].start])
+        ):
             continue
         if protected(pred.source(text), pred.kind):
             raise Reject("meaning")
@@ -935,6 +950,8 @@ def detect(view, detector):
                     displaced[word].add((cover.kind, clean(cover.source(text))))
         groups.append(spans)
     corroborate(view, groups)
+    if len(groups) > 1:
+        corroborate_amounts(view, groups)
     check_actor_changes(view, groups, displaced)
     return groups
 

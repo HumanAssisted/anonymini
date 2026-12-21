@@ -50,9 +50,10 @@ def _quiet_dependencies():
     original = sys.stderr
 
     def flush_original():
-        if original is not None:
-            with suppress(OSError, ValueError):
-                original.flush()
+        for stream in (original, sys.__stderr__):
+            if stream is not None:
+                with suppress(OSError, ValueError):
+                    stream.flush()
 
     flush_original()
     with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
@@ -108,13 +109,14 @@ def main() -> int:
             # The CLI has a closed error protocol. Dependency diagnostics can
             # contain filesystem paths and must not enter the host's logs.
             with _quiet_dependencies():
-                from .model import load
-
-                detector = load(args.adapter, expected_sha256=args.expected_sha256)
                 try:
-                    response = draft(view, detector)
-                finally:
-                    del detector
+                    from .model import load
+
+                    response = draft(view, load(args.adapter, expected_sha256=args.expected_sha256))
+                except Reject as exc:
+                    response = {"status": "abstain", "reason": str(exc)}
+                except (Exception, SystemExit):
+                    response = {"status": "abstain", "reason": "unavailable"}
         else:
             response = draft(view)
     except Reject as exc:

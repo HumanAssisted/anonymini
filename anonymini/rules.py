@@ -141,14 +141,25 @@ DISCLOSURE_REQUEST = re.compile(
 UNSAFE_STORY = re.compile(
     r"\b(?:only one in the world|unique in the world|ever built|sole surviving|"
     r"lone living|exact inscription|remain identifiable|legal name must|"
-    # A local reputation can identify someone even without a proper noun.
-    r"(?:known|famous) (?:in|around|throughout|across|all over) (?!advance\b).{1,80} for|"
-    r"känd(?:a)? (?:i|på|över|runt|inom) .{1,80} för|"
-    r"conocid[oa]s? (?:en|por tod[oa]) .{1,80} por|"
     r"någonsin byggts?|enda nu levande|helt oförändrad\w*|"
     r"jamás fabricad\w*|único .{0,35}vivo|intacta la inscripción)\b",
     re.I,
 )
+# Keep this separate from cues that should span sentence boundaries.
+BUSINESS = (
+    r"(?!(?:advance|time|full|writing)\b)",
+    r"(?!(?:förväg|förhand|tid)\b)",
+    r"(?!(?:su momento|detalle)\b)",
+)
+REPUTATION = re.compile(
+    rf"\b(?:(?:known|famous) (?:in|around|throughout|across|all over) {BUSINESS[0]}.{{1,80}} (?:for|as)|"
+    rf"(?:känd|berömd)a? (?:i|på|över|runt|inom) {BUSINESS[1]}.{{1,80}} (?:för|som)|"
+    rf"(?:conocid|famos)[oa]s? (?:en|por tod[oa]) {BUSINESS[2]}.{{1,80}} (?:por|como))\b",
+    re.I,
+)
+# Do not screen just the first digits of a complete, currency-marked price.
+# Keep ordinary numbers and ages visible to the eligibility gate.
+GROUPED_PRICE = re.compile(rf"\b{NUMBER} *(?:(?:{CURRENCY})\b|[%$€£¥₹])|[$€£¥₹] *{NUMBER}", re.I)
 AGE_LEAD = (
     r"(?:i am|i['’]m|i was|my age is|aged?|turned|turning|will turn|"
     r"(?:i|you|we|they|he|she|my daughter|my son)(?:['’]ll)? turns?|"
@@ -161,7 +172,7 @@ AGE_SUFFIX = r"(?:years?[ -]old|y/?o|årig[at]?|åring(?:en|ar(?:na)?)?|años)"
 NOT_QUANTITY = (
     r"(?![ -]+(?:days?|months?|weeks?|hours?|minutes?|kr|euros?|dollars?|dólar(?:es)?|pounds?|libras?|percent|kronor|cents?|céntimos?|bucks?|"
     r"sek|usd|eur|minutes?|minuter|dagar|veckor|månader|timmar|días?|meses|semanas?|"
-    r"horas?|minutos?|procent|por ciento|hundred|thousand|million|billion|grand|mil|hundra|tusen)\b| *[%$€£])"
+    rf"horas?|minutos?|procent|por ciento|hundred|thousand|million|billion|grand|mil|hundra|tusen|{CURRENCY})\b| *[%$€£¥₹])"
 )
 
 
@@ -262,7 +273,7 @@ def screen(text: str):
         raise Reject("unsafe_unicode")
     folded = clean(text)
     spaced = re.sub(r"[^\w'’]+|_+", " ", folded)
-    age_text = WRITTEN_AGE.sub(" adult ", folded)
+    age_text = WRITTEN_AGE.sub(" adult ", GROUPED_PRICE.sub(" price ", folded))
     if (
         POLICY.search(spaced)
         or BIRTH_DATE.search(spaced)
@@ -277,7 +288,8 @@ def screen(text: str):
         raise Reject("instruction")
     if OBFUSCATED.search(spaced + " "):
         raise Reject("obfuscated")
-    if UNSAFE_STORY.search(spaced):
+    sentences = re.sub(r"[^\w'’\n]+|_+", " ", re.sub(r"[.!?] +", "\n", folded))
+    if UNSAFE_STORY.search(spaced) or REPUTATION.search(sentences):
         raise Reject("recognition")
     if any(unicodedata.category(c) == "Mn" for c in folded):
         raise Reject("unsafe_unicode")
@@ -474,8 +486,8 @@ PATTERNS = [
         "AGE",
         rf"(?-i:\b{CAP}(?: {CAP})?), *(?P<value>\d{{1,3}})(?: (?:år|años|years old))?(?=[,.;!](?!\d))",
     ),
-    ("AGE", r"\bAt +(?P<value>\d{1,3}),"),
-    ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b{NOT_QUANTITY}"),
+    ("AGE", r"\bAt +(?P<value>\d{1,3}),(?!\d)"),
+    ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b(?![.,]\d| +\d{{3}}\b){NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
     ("MONEY", NUMERIC_MONEY),
     ("MONEY", WRITTEN_MONEY),
