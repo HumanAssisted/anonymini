@@ -5,7 +5,7 @@ use crate::{
     aliases::direct,
     policy::{Policy, field, rx},
     references::{joined_by_relation, ordinary_reference},
-    rules::{deterministic, without_possessive},
+    rules::{deterministic, role_subject, without_possessive},
     schema::{Span, checked, clean},
 };
 use std::collections::{HashMap, HashSet};
@@ -410,6 +410,9 @@ fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool>
     let raw = s.source(text);
     let before = &text[..s.start];
     let after = &text[s.end..];
+    if matches!(s.kind, "PERSON" | "ORG") && role_subject(p, text, s, lang)? {
+        return Ok(true);
+    }
     if s.kind == "DETAIL" && p.damage_words[lang].contains(raw) {
         return Ok(true);
     }

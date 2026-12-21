@@ -86,6 +86,14 @@ pub(crate) fn without_possessive(raw: &str, end: usize) -> usize {
     }
 }
 
+pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
+    let before = text[..s.start].trim_end();
+    Ok(lang == "sv"
+        && (before.is_empty() || before.ends_with(['.', '!', '?']))
+        && p.regex["SWEDISH_SUBJECT"].full(s.source(text))?
+        && p.regex["PERSON_VERB"].begins(&text[s.end..])?)
+}
+
 fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
     let mut available: Vec<Span> = Vec::new();
     for m in p.regex["PROPER"].all(text)? {
@@ -119,6 +127,9 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
     }
     let mut result = Vec::new();
     for mut s in available {
+        if role_subject(p, text, s, lang)? {
+            continue;
+        }
         let before = clean(&text[..s.start]);
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
@@ -204,6 +215,16 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                     age_number(p, raw)?;
                 }
                 _ => {}
+            }
+            // An explicit role can relabel a phone-shaped number, never
+            // shorten a longer match or drop part of an address.
+            if matches!(kind, "ACCOUNT" | "ID")
+                && m.name("value").is_some()
+                && raw.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && let Some(phone) = found.iter_mut().find(|s| **s == Span::new(a, b, "CONTACT"))
+            {
+                phone.kind = kind;
+                continue;
             }
             add(&mut found, Span::new(a, b, kind));
         }

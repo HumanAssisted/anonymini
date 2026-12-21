@@ -112,6 +112,21 @@ class IdentityTests(unittest.TestCase):
                         [expected],
                     )
 
+    def test_swedish_role_does_not_become_a_named_participant(self):
+        class Guess:
+            def detect(self, text):
+                return [Span(0, len("Säljaren"), self.kind)]
+
+        for kind in ("PERSON", "ORG"):
+            guess = Guess()
+            guess.kind = kind
+            text = "Säljaren föreslog en kontroll."
+            self.assertEqual(render(text, language="sv", detector=guess), [text])
+        self.assertEqual(render("Jag heter Säljaren.", language="sv"), ["Jag heter [PERSON_1]."])
+        self.assertEqual(
+            render("Verkstaden Solvik AB vill svara.", language="sv"), ["[ORG_1] vill svara."]
+        )
+
     def test_polish_as_an_imperative_inside_a_paragraph(self):
         class Guess:
             def detect(self, text):

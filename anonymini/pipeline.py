@@ -29,6 +29,7 @@ from .rules import (
     PROPER,
     age_number,
     deterministic,
+    role_subject,
     screen_view,
 )
 from .schema import LANGUAGES, Reject, Span, View, checked, clean
@@ -862,6 +863,8 @@ _DAMAGE_WORDS = {
 
 
 def grammatical_use(text, span, language):
+    if span.kind in {"PERSON", "ORG"} and role_subject(text, span, language):
+        return True
     if span.kind == "DETAIL" and span.source(text) in _DAMAGE_WORDS[language]:
         return True
     if (

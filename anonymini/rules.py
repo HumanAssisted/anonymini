@@ -450,6 +450,9 @@ PATTERNS = [
     ),
     ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b"),
     ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b"),
+    ("MONEY", NUMERIC_MONEY),
+    # A unit can distinguish a grouped amount from a dotted address.
+    # Without one, keep the whole dotted sequence as a contact.
     ("CONTACT", r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}\b"),
     # An account can end in thirty days or in a year. An explicit unit
     # belongs to a duration or amount. Never take a prefix of a longer sum.
@@ -489,7 +492,6 @@ PATTERNS = [
     ("AGE", r"\bAt +(?P<value>\d{1,3}),(?!\d)"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b(?![.,]\d| +\d{{3}}\b){NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
-    ("MONEY", NUMERIC_MONEY),
     ("MONEY", WRITTEN_MONEY),
     ("MONEY", rf"(?<!\w){NUMBER} +grand\b"),
     (
@@ -515,7 +517,8 @@ PATTERNS = [
         rf"\b(?:pay|paid|owe|owes|earned|earn|offer(?:ed)?|accept(?:ed)?|refund(?:ed)?|"
         rf"betala|betalade|betalar|erbjöd|erbjuder|accepterar|pago|pagar|pagué|debo|ofrecí|ofrezco|acepto)"
         rf" +(?P<value>{NUMBER_WITH_SCALE})"
-        r"(?=$|[.,;!?](?!\d)| +(?:if|but|and|or|for|to|per|om|och|för|men|till|si|pero|por|y|a)\b)",
+        r"(?=$|[.,;!?](?!\d)| +(?:(?:only +)?if|unless|provided +that|but|and|or|for|to|per|"
+        r"(?:(?:bara|endast) +)?om|och|för|men|till|(?:s[oó]lo +)?si|siempre +que|pero|por|y|a)\b)",
     ),
     ("DURATION", rf"\b{DURATION}\b"),
     (
@@ -749,6 +752,23 @@ SWEDISH_BUSINESS = re.compile(
 )
 
 
+# Swedish definite role nouns often start a sentence before a reporting
+# verb. Avoid inventing an actor, but retain explicit names and longer titles.
+SWEDISH_SUBJECT = re.compile(
+    r"Butiken|Företaget|Verkstaden|Kunden|Säljaren|Köparen|Banken|Hyresgästen|"
+    r"Leverantören|Mäklaren|Arbetsgivaren"
+)
+
+
+def role_subject(text, span, language):
+    return (
+        language == "sv"
+        and (not text[: span.start].strip() or text[: span.start].rstrip()[-1] in ".!?")
+        and SWEDISH_SUBJECT.fullmatch(span.source(text)) is not None
+        and PERSON_VERB.match(text[span.end :]) is not None
+    )
+
+
 def proper_names(text, found, language):
     available = []
     for m in PROPER.finditer(text):
@@ -777,6 +797,8 @@ def proper_names(text, found, language):
             s = Span(available.pop().start, end, "PERSON")
         available.append(s)
     for s in available:
+        if role_subject(text, s, language):
+            continue
         before = clean(text[: s.start])
         parts = clean(s.source(text)).split()
         if len(parts) > 1 and parts[-1] in ACTIVITIES:
@@ -842,6 +864,13 @@ def deterministic(text, language="en"):
             if kind == "AGE" and not 18 <= age_number(text[a:b]) <= 120:
                 raise Reject("age")
             candidate = Span(a, b, kind)
+            # Explicit number roles take precedence over a bare telephone
+            # shape only at the same boundaries. Never narrow a contact.
+            if kind in {"ACCOUNT", "ID"} and "value" in pattern.groupindex and text[a].isdecimal():
+                phone = Span(a, b, "CONTACT")
+                if phone in found:
+                    found[found.index(phone)] = candidate
+                    continue
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
     if language == "es":
