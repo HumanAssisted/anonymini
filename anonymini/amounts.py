@@ -242,11 +242,13 @@ def amount(source: str) -> Amount:
 
 # A single unit may govern both ends of an interval. Keep the connector.
 # A shared multiplier ("3–5 million") is ambiguous and stays unsupported.
+_SCALE_TERM = rf"(?:{SCALE}|hundreds|thousands|millions|billions)"
+_TRAILING_SCALE = re.compile(rf"^ *{_SCALE_TERM}\b", re.I)
 _RANGE = re.compile(
     rf"(?<![\w.,])(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"
     rf"(?: *[-–—] *| +(?:to|or|till|eller|a|o) +)"
     rf"(?P<right>{NUMBER}(?: *(?P<suffix>{CURRENCY}))?)(?!\w|[.,]\d)"
-    r"(?! +(?:million|billion|thousand|mil|thousands?|tusen|miljon\w*|days?|months?|years?|dagar|år|días?|meses|años?)\b)",
+    rf"(?! +(?:{_SCALE_TERM}|days?|months?|years?|dagar|år|días?|meses|años?)\b)",
     re.I,
 )
 
@@ -307,13 +309,17 @@ def _resolve_units(items):
 # A reply may omit the unit on a disputed amount. Demand financial context,
 # an exact earlier anchor and a closed right boundary. Never infer amounts
 # from an apartment number, calendar year, a quantity or part of a decimal.
+CONDITION = (
+    r"(?:only +)?if|unless|provided +that|(?:(?:bara|endast) +)?om|"
+    r"(?:s[oó]lo +)?si|siempre +que"
+)
 _BARE_REPLY = re.compile(
     r"\b(?:dispute[ds]?|reject(?:ed)?|reimburse[ds]?|repay|repaid|charge[ds]?|"
     r"bestrida|bestrider|bestred|återbetala|återbetalar|ersätta|ersätter|"
     r"(?:reclamaría|reclamo|rechazo|rechacé|devolvería|devuelvo)(?: +los)?) +"
     r"(?P<value>(?!(?:19|20)[0-9]{2}\b)(?:[1-9][0-9]{0,2}"
     r"(?:(?:,[0-9]{3}){1,4}|(?:[.][0-9]{3}){1,4}|(?: [0-9]{3}){1,4})|[1-9][0-9]{1,14}))"
-    r"(?=$|[.,;!?](?!\d)| +(?:if|but|unless|instead|om|men|istället|si|pero)\b)",
+    rf"(?=$|[.,;!?](?!\d)| +(?:{CONDITION}|but|instead|men|istället|pero)\b)",
     re.I,
 )
 
@@ -359,7 +365,7 @@ def offers(view, groups):
             ):
                 raise Reject("amount")
         for s in in_order:
-            if _PARTIAL.search(turn.text[: s.start]):
+            if _PARTIAL.search(turn.text[: s.start]) or _TRAILING_SCALE.match(turn.text[s.end :]):
                 raise Reject("amount")
             raw = s.source(turn.text)
             items[i, s] = amount(f"{raw} {hints[s]}" if s in hints else raw)

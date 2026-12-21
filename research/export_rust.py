@@ -133,7 +133,7 @@ def export():
         ),
         (
             amounts,
-            "_PREFIX _SUFFIX _NUMERIC _GROUPS _RANGE _PARTIAL _RANGE_LINK _MULTIPLIER _BARE_REPLY",
+            "_PREFIX _SUFFIX _NUMERIC _GROUPS _RANGE _PARTIAL _TRAILING_SCALE _RANGE_LINK _MULTIPLIER _BARE_REPLY",
         ),
         (audit, "LABEL IDENTIFIER"),
     ]:

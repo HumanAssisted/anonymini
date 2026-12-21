@@ -464,6 +464,16 @@ class MoneyTests(unittest.TestCase):
         with self.assertRaisesRegex(Reject, "^amount$"):
             render("$3–5 million", detector=Unscaled())
 
+    def test_bare_prediction_cannot_hide_a_shared_multiplier(self):
+        class Bare:
+            def detect(self, text):
+                return [Span(3, 4, "MONEY")]
+
+        for tail in ("hundred", "grand", "millions", "bn", "millones", "miljarder"):
+            source = "$3–5 " + tail
+            with self.subTest(tail=tail), self.assertRaisesRegex(Reject, "^amount$"):
+                render(source, detector=Bare())
+
     def test_currency_aliases_need_an_unambiguous_scope(self):
         self.assertEqual(render("SEK 5000", "5000 kr"), ["[MONEY_THOUSANDS]"] * 2)
         self.assertEqual(render("$500 USD", "$500"), ["[MONEY_HUNDREDS]"] * 2)

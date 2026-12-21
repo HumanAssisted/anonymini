@@ -56,5 +56,21 @@
   {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"This is my reference number 0173554498."}]},"output":["This is my reference number [ID_1]."]},
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"The bill lists account 192.168.0.1."}]},"output":["The bill lists account [CONTACT_1]."]},
   {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"My invoice 10.32.11.6 has the details."}]},"output":["My invoice [CONTACT_1] has the details."]},
-  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Please send a receipt for €1.100.000.000,13."}]},"output":["Please send a receipt for [MONEY_BILLIONS_OR_MORE]."]}
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Please send a receipt for €1.100.000.000,13."}]},"output":["Please send a receipt for [MONEY_BILLIONS_OR_MORE]."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Invoice USD-12345-AB."}]},"output":["Invoice [ID_1]."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Reference EUR-12345."}]},"output":["Reference [ID_1]."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"Account CAD998877."}]},"output":["Account [ACCOUNT_1]."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I paid EUR-12345 today."}]},"output":["I paid -[MONEY_TENS_OF_THOUSANDS] today."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I am twenty-five dollars short."}]},"output":["I am [MONEY_TENS] short."]},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"I am twenty five percent sure."}]},"output":["I am [PERCENT_TENS] sure."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Tengo treinta y cinco dólares."}]},"output":["Tengo [MONEY_TENS]."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Tengo treinta y cinco por ciento."}]},"output":["Tengo [PERCENT_TENS]."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"Tengo treinta y cinco años."}]},"output":["Tengo [AGE_30-49] años."]},
+  {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"I paid $500."},{"speaker":"B","text":"I will reimburse 500 only if you sign."}]},"output":["I paid [MONEY_HUNDREDS].","I will reimburse [MONEY_HUNDREDS] only if you sign."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Pagué 500 euros."},{"speaker":"B","text":"Devuelvo 500 solo si confirmas."}]},"output":["Pagué [MONEY_HUNDREDS].","Devuelvo [MONEY_HUNDREDS] solo si confirmas."]},
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Jag betalade 500 kr."},{"speaker":"B","text":"Jag återbetalar 500 bara om du skickar."}]},"output":["Jag betalade [MONEY_HUNDREDS].","Jag återbetalar [MONEY_HUNDREDS] bara om du skickar."]},
+  {"input":{"view":"private","language":"es","turns":[{"speaker":"A","text":"€3-5 millones."}]},"reject":"residual"},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"$3 to 5 hundred."}]},"reject":"residual"},
+  {"input":{"view":"private","language":"sv","turns":[{"speaker":"A","text":"€3-5 miljarder."}]},"reject":"residual"},
+  {"input":{"view":"private","language":"en","turns":[{"speaker":"A","text":"My account is GB00 TEST 0000 0000 0000 00. I dispute the fee."}]},"output":["My account is [ACCOUNT_1]. I dispute the fee."]}
 ]

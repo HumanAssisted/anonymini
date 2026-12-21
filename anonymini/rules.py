@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .amounts import (
+    CONDITION,
     CURRENCY,
     NUMBER,
     NUMBER_WITH_SCALE,
@@ -439,6 +440,12 @@ _SPECIALTY = (
 )
 
 # Captures named 'value' leave the surrounding cue untouched.
+_ACCOUNT_CUE = r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
+_ID_CUE = r"\b(?:invoice|case|reference|ref|order|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+"
+# Give a complete alphanumeric identifier precedence over its apparent
+# currency prefix. Leave numeric amounts, grouping and dotted addresses to
+# the unit-aware patterns before checking digit-only accounts and IDs.
+_ALPHA_CODE = r"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+)\b"
 PATTERNS = [
     (
         "CONTACT",
@@ -450,6 +457,10 @@ PATTERNS = [
     ),
     ("CONTACT", r"\b(?:0\d{2}[- ]?\d{3} ?\d{2} ?\d{2}|[67]\d{2} \d{3} \d{3})\b"),
     ("CONTACT", r"(?<!\w)\+\d{1,3}[ -](?:\(?\d{1,4}\)?[ -]){1,5}\d{2,4}\b"),
+    ("ACCOUNT", r"(?-i:\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"),
+    ("ACCOUNT", _ACCOUNT_CUE + _ALPHA_CODE),
+    ("ID", _ID_CUE + _ALPHA_CODE),
+    ("ID", r"\b[a-z]{1,8}-\d{2,}(?:-[a-z0-9]+)*-[a-z][a-z0-9-]*\b"),
     ("MONEY", NUMERIC_MONEY),
     # A unit can distinguish a grouped amount from a dotted address.
     # Without one, keep the whole dotted sequence as a contact.
@@ -465,10 +476,9 @@ PATTERNS = [
         rf" +(?P<value>\d{{2,8}})\b{NOT_QUANTITY}(?![ ,./-]\d)"
         rf"(?![ -]*(?:years?|år|años?|{CURRENCY})\b)",
     ),
-    ("ACCOUNT", r"(?-i:\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"),
     (
         "ACCOUNT",
-        r"\b(?:account|acct|iban|routing number|konto(?:nummer)?|cuenta|card number|kortnummer|tarjeta)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
+        _ACCOUNT_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+(?:[ -]\d{2,})*)\b",
     ),
     ("ACCOUNT", r"\b(?:TEST-AC|FAKE-AC|ACCT|AC-TEST|TEST)-\d+\b|\b\d(?:[ -]?\d){12,18}\b"),
     (
@@ -477,13 +487,19 @@ PATTERNS = [
     ),
     (
         "ID",
-        r"\b(?:invoice|case|reference|ref|order|ärende|faktura(?:nummer)?|referens|factura|caso|referencia)(?: number| no\.?| nr)?(?: is| är| es)?[ :#-]+(?P<value>(?=[\w-]*\d)[\w-]+)\b",
+        _ID_CUE + r"(?P<value>(?=[\w-]*\d)[\w-]+)\b",
     ),
     (
         "DATE",
         rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b",
     ),
-    ("AGE", rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}"),
+    # A complete compound amount must win over a shorter age prefix.
+    ("MONEY", WRITTEN_MONEY),
+    (
+        "AGE",
+        rf"\b{AGE_LEAD} +(?P<value>{AGE_WORDS})\b{NOT_QUANTITY}"
+        r"(?![ -]+(?:one|two|three|four|five|six|seven|eight|nine)\b| +y +(?:un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b)",
+    ),
     ("AGE", rf"\b(?P<value>{AGE_WORDS})[ -]{AGE_SUFFIX}\b"),
     (
         "AGE",
@@ -492,7 +508,6 @@ PATTERNS = [
     ("AGE", r"\bAt +(?P<value>\d{1,3}),(?!\d)"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b(?![.,]\d| +\d{{3}}\b){NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
-    ("MONEY", WRITTEN_MONEY),
     ("MONEY", rf"(?<!\w){NUMBER} +grand\b"),
     (
         "MONEY",
@@ -517,8 +532,7 @@ PATTERNS = [
         rf"\b(?:pay|paid|owe|owes|earned|earn|offer(?:ed)?|accept(?:ed)?|refund(?:ed)?|"
         rf"betala|betalade|betalar|erbjöd|erbjuder|accepterar|pago|pagar|pagué|debo|ofrecí|ofrezco|acepto)"
         rf" +(?P<value>{NUMBER_WITH_SCALE})"
-        r"(?=$|[.,;!?](?!\d)| +(?:(?:only +)?if|unless|provided +that|but|and|or|for|to|per|"
-        r"(?:(?:bara|endast) +)?om|och|för|men|till|(?:s[oó]lo +)?si|siempre +que|pero|por|y|a)\b)",
+        rf"(?=$|[.,;!?](?!\d)| +(?:{CONDITION}|but|and|or|for|to|per|och|för|men|till|pero|por|y|a)\b)",
     ),
     ("DURATION", rf"\b{DURATION}\b"),
     (

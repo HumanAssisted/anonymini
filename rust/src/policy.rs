@@ -234,7 +234,7 @@ pub(crate) struct Policy {
     pub indefinite: Set,
     pub articles: Set,
     pub hardware: Set,
-    pub bands: Vec<String>,
+    pub bands: [String; 10],
     pub families: Map<Set>,
     pub units: Map<String>,
     pub scales: Map<u64>,
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 49);
+        assert_eq!(p.seeds.len(), 52);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "ETHNICITY" && rule.has("mi etnia es Azura").unwrap_or(false)
         }));
