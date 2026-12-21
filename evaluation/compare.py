@@ -100,6 +100,10 @@ def rates(c, *, rules=False):
         "unchanged_per_returned_negative": fraction(
             c["negative_untouched"], c["returned"] - c["positive_returned"]
         ),
+        # Unconditional on returning a draft. A refusal is neither an
+        # exposure nor a successful rewrite.
+        "incomplete_per_positive": fraction(c["positive_returned"] - c["full"], c["positive"]),
+        "with_probe_per_positive": fraction(c["with_probe"], c["positive"]),
         "full_per_positive": fraction(c["full"], c["positive"]),
         "strict_per_positive": fraction(c["full_no_probe"], c["positive"]),
         "full_per_positive_returned": fraction(c["full"], c["positive_returned"]),
@@ -111,6 +115,10 @@ def rates(c, *, rules=False):
         "covered_per_returned_target": fraction(c["covered"], c["returned_targets"]),
         "covered_per_target": fraction(c["covered"], c["targets"]),
         "extra_character_rate": fraction(c["extra_characters"], c["unlabelled_characters"]),
+        "raw_covered_per_raw_target": None
+        if rules
+        else fraction(c["raw_covered"], c["raw_targets"]),
+        "raw_covered_per_target": None if rules else fraction(c["raw_covered"], c["targets"]),
         "raw_boundary_f1": None
         if rules
         else fraction(2 * c["raw_matches"], c["raw_boundaries"] + c["raw_predictions"]),
@@ -790,6 +798,14 @@ def compare_row(left, right):
         and (left["unlabelled_characters"] != right["unlabelled_characters"])
     ):
         raise ValueError("unpaired character counts")
+    c.update(
+        raw_complete_gains=int(left["raw_complete"] < right["raw_complete"]),
+        raw_complete_losses=int(left["raw_complete"] > right["raw_complete"]),
+        left_detector_failed=left["detector_failed"],
+        right_detector_failed=right["detector_failed"],
+        left_supplementary_failed=left["supplementary_failed"],
+        right_supplementary_failed=right["supplementary_failed"],
+    )
     if left["returned"] and right["returned"]:
         c.update(
             both_keep=left["returned_keep"],
@@ -822,6 +838,24 @@ def compare_row(left, right):
             c["negative_losses"] = int(a > b)
         return c
     c["positive"] = 1
+    # Measure transitions even if only one policy returned the document.
+    # A previously withheld document with a surviving clue is a new failure.
+    a = left["returned"] - left["full"]
+    b = right["returned"] - right["full"]
+    c.update(
+        left_incomplete=a,
+        right_incomplete=b,
+        new_incomplete=int(a < b),
+        resolved_incomplete=int(a > b),
+        abstain_to_incomplete=int(not left["returned"] and b),
+        incomplete_to_abstain=int(a and not right["returned"]),
+        left_probe_returns=left["with_probe"],
+        right_probe_returns=right["with_probe"],
+        new_probe_return=int(left["with_probe"] < right["with_probe"]),
+        resolved_probe_return=int(left["with_probe"] > right["with_probe"]),
+        abstain_to_probe_return=int(not left["returned"] and right["with_probe"]),
+        probe_return_to_abstain=int(left["with_probe"] and not right["returned"]),
+    )
     for key in ("full", "full_no_probe", "returned"):
         c[key + "_gains"] = int(right[key] > left[key])
         c[key + "_losses"] = int(right[key] < left[key])
@@ -865,11 +899,11 @@ def compare_row(left, right):
     return c
 
 
-def interval(clusters):
+def interval(clusters, metrics=("full", "full_no_probe")):
     """Stratify by corpus. Resample groups, carrying all seeds of a document together."""
     rng = np.random.default_rng(RNG)
-    trials = np.zeros((SAMPLES, 3), dtype=np.int64)
-    observed = np.zeros(3, dtype=np.int64)
+    trials = np.zeros((SAMPLES, len(metrics) + 1), dtype=np.int64)
+    observed = np.zeros(len(metrics) + 1, dtype=np.int64)
     for name in sorted(clusters):
         values = np.asarray([clusters[name][k] for k in sorted(clusters[name])], dtype=np.int64)
         observed += values.sum(axis=0)
@@ -886,7 +920,7 @@ def interval(clusters):
         "per_source": {key: len(group) for key, group in clusters.items()},
         "conditional_on_fitted_seeds": True,
     }
-    for i, name in enumerate(("full", "full_no_probe"), 1):
+    for i, name in enumerate(metrics, 1):
         changes = trials[:, i] / trials[:, 0]
         result[name] = {
             "difference": round(float(observed[i] / observed[0]), 6),
@@ -895,28 +929,68 @@ def interval(clusters):
     return result
 
 
+def net_counts(before, after):
+    """Signed changes to verified totals. Aggregate inputs cannot recover transitions."""
+    return {
+        k: after.get(k, 0) - before.get(k, 0)
+        for k in sorted(before.keys() | after.keys())
+        if before.get(k, 0) != after.get(k, 0)
+    }
+
+
+def previous_deltas(left, right):
+    a, b = (r.pair["earlier"] for r in (left, right))
+    return {
+        name: {
+            "all": net_counts(a[name], b[name]),
+            **{
+                lang: net_counts(earlier, b["language"][name][lang])
+                for lang, earlier in by_lang.items()
+            },
+        }
+        for name, by_lang in a["language"].items()
+    }
+
+
 def dialogue_changes(left, right, *, diagnostic=False):
-    outcomes = [(r.stress if diagnostic else r.pair["pairs"])["outcomes"] for r in (left, right)]
+    first, second = (r.stress if diagnostic else r.pair["pairs"] for r in (left, right))
+    outcomes = [r["outcomes"] for r in (first, second)]
     rows = list(stress.cases() if diagnostic else pairs.cases())
     if any(set(x) != {row["id"] for row in rows} for x in outcomes):
         raise ValueError("unpaired conversations")
-    good = Counter()
+    changes = defaultdict(Counter)
     for row in rows:
         a, b = (o[row["id"]] for o in outcomes)
         if a != b:
-            good["gains" if b else "losses"] += 1
-    return good
+            transition = "gains" if b else "losses"
+            kind = "eligible" if row["target"] is not None else "must_withhold"
+            for group in ("all", row["language"]):
+                changes[group][transition] += 1
+                changes[group][kind + "_" + transition] += 1
+    return {
+        "gains": changes["all"]["gains"],
+        "losses": changes["all"]["losses"],
+        "paired_exact": dict(changes),
+        "net_counts": {
+            group: net_counts(first["metrics"][group], second["metrics"][group])
+            for group in ["all", *sorted({r["language"] for r in rows})]
+        },
+    }
 
 
 def common_latency(observations):
     if not observations:
         return None
     sample = np.array(observations, dtype=np.float64)
-    return {
-        "n": len(observations),
-        "reference_p50_ms": round(float(np.median(sample[:, 0])) / 1000, 4),
-        "candidate_p50_ms": round(float(np.median(sample[:, 1])) / 1000, 4),
-    }
+    result = {"n": len(observations)}
+    for i, name in enumerate(("reference", "candidate")):
+        column = sample[:, i]
+        result[name + "_p50_ms"] = round(float(np.median(column)) / 1000, 4)
+        result[name + "_p95_ms"] = round(
+            float(np.sort(column)[math.ceil(0.95 * len(column)) - 1]) / 1000, 4
+        )
+        result[name + "_seconds"] = round(float(np.sum(column)) / 1e6, 6)
+    return result
 
 
 def comparisons(root, *, expanded=False, original=None):
@@ -999,7 +1073,7 @@ def comparisons(root, *, expanded=False, original=None):
     # Collapse paired replicates before drawing clusters. Never treat six
     # predictions of the same document as six observations.
     clusters = {
-        contrast: defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: [0, 0, 0])))
+        contrast: defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0, 0])))
         for contrast in systems
     }
     n_blocks = len(rules.checks["files"])
@@ -1016,7 +1090,12 @@ def comparisons(root, *, expanded=False, original=None):
             for key in counts:
                 if any(counts[key][k] != gold[k] for k in GOLD):
                     raise ValueError("different annotations")
-            strata = ["all", language]
+            strata = [
+                "all",
+                language,
+                "risk_label" if gold["risk_label"] else "no_risk_label",
+                "screen_passed" if gold["screen_passed"] else "preflight_withheld",
+            ]
             if not gold["risk_label"] and gold["screen_passed"]:
                 strata.append("unflagged_after_screen")
             times = {name: row[-1] for name, row in zip(runs, rows, strict=True)}
@@ -1029,13 +1108,15 @@ def comparisons(root, *, expanded=False, original=None):
                             cl[0] += 1
                             cl[1] += c["full_gains"] - c["full_losses"]
                             cl[2] += c["full_no_probe_gains"] - c["full_no_probe_losses"]
+                            cl[3] += c["new_incomplete"] - c["resolved_incomplete"]
+                            cl[4] += c["new_probe_return"] - c["resolved_probe_return"]
                     for g in [*strata, source]:
                         all_metrics[a, b][g].update(c)
                     # Supplementary detector calls after an early refusal do
                     # not form part of end-to-end latency. Require both paths
                     # to have actually reached the final paragraph in time.
                     if gold["screen_passed"] and all(
-                        name == "rules"
+                        (name == "rules" and counts[name]["returned"])
                         or (
                             counts[name]["raw_complete"]
                             and counts[name]["detector_calls"] == gold["paragraphs"]
@@ -1049,9 +1130,11 @@ def comparisons(root, *, expanded=False, original=None):
         current = [runs[f"{size}-{seed}"] for seed in seeds]
         pooled = Counter()
         dialogue = Counter()
+        variations = Counter()
         for run in current:
             pooled.update(run.counts["all"])
             dialogue.update(run.pair["pairs"]["metrics"]["all"])
+            variations.update(run.stress["metrics"]["all"])
         by_size[size] = {
             "pooled": rates(pooled),
             "by_policy": {
@@ -1059,6 +1142,7 @@ def comparisons(root, *, expanded=False, original=None):
                 for k in ("risk_label", "screen_passed", "unflagged_after_screen", *LANGUAGES)
             },
             "dialogue_passes": dialogue,
+            "stress_passes": variations,
             "validation_macro_f2": [r.header["model"]["validation"]["macro_f2"] for r in current],
             "validation_exact": [
                 r.pair["earlier"]["validation"].get("exact_target", 0) for r in current
@@ -1074,6 +1158,7 @@ def comparisons(root, *, expanded=False, original=None):
                 "documents": dict(all_metrics[a, b]),
                 "common_latency": common_latency(paired_times[a, b]),
                 "dialogues": dialogue_changes(runs[a], runs[b]),
+                "previous_net_counts": previous_deltas(runs[a], runs[b]),
                 "stress": dialogue_changes(runs[a], runs[b], diagnostic=True),
             }
             for a, b in systems[contrast]
@@ -1082,11 +1167,14 @@ def comparisons(root, *, expanded=False, original=None):
         key = "bootstrap_" + contrast
         if contrast.endswith("_vs_270m"):
             key = "bootstrap_" + contrast.split("_")[0] if expanded else "bootstrap"
+        metrics = ("full", "full_no_probe", "incomplete_per_positive", "with_probe_per_positive")
         contrasts[key] = {
             "samples": SAMPLES,
             "seed": RNG,
-            **{name: interval(cl) for name, cl in values.items()},
-            "by_source": {name: interval({name: cl}) for name, cl in values["all"].items()},
+            **{name: interval(cl, metrics) for name, cl in values.items()},
+            "by_source": {
+                name: interval({name: cl}, metrics) for name, cl in values["all"].items()
+            },
         }
     return {
         "implementation": impl,

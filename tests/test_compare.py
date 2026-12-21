@@ -499,6 +499,81 @@ class ComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid results"):
                     read(path)
 
+    def test_paired_unconditional_failures_and_different_tokenizer_limits(self):
+        from evaluation.compare import compare_row, interval, rates
+
+        gold = Counter(positive=1, targets=4, screen_passed=1, documents=1)
+        failed = gold + Counter(detector_failed=1)
+        leaked = gold + Counter(
+            returned=1,
+            positive_returned=1,
+            raw_complete=1,
+            raw_targets=4,
+            raw_covered=2,
+            with_probe=1,
+        )
+        forward, reverse = compare_row(failed, leaked), compare_row(leaked, failed)
+        for key in (
+            "raw_complete_gains",
+            "left_detector_failed",
+            "new_incomplete",
+            "abstain_to_incomplete",
+            "new_probe_return",
+            "abstain_to_probe_return",
+        ):
+            self.assertEqual(forward[key], 1, key)
+        for key in (
+            "raw_complete_losses",
+            "right_detector_failed",
+            "resolved_incomplete",
+            "incomplete_to_abstain",
+            "resolved_probe_return",
+            "probe_return_to_abstain",
+        ):
+            self.assertEqual(reverse[key], 1, key)
+        self.assertEqual(forward["both_raw"] + forward["both_returned"], 0)
+        summary = rates(failed + leaked)
+        self.assertEqual(summary["incomplete_per_positive"], 0.5)
+        self.assertEqual(summary["with_probe_per_positive"], 0.5)
+        self.assertEqual(summary["raw_covered_per_raw_target"], 0.5)
+        self.assertEqual(summary["raw_covered_per_target"], 0.25)
+        self.assertIsNone(rates(failed, rules=True)["raw_covered_per_target"])
+        ci = interval({"s": {0: [2, 0, 0, 1, 1]}}, ("full", "full_no_probe", "incomplete", "probe"))
+        self.assertEqual(ci["incomplete"]["difference"], 0.5)
+        self.assertEqual(ci["probe"]["difference"], 0.5)
+        for k in (failed, leaked):
+            k["positive"] = 0
+            k["targets"] = 0
+        self.assertEqual(compare_row(leaked, failed)["raw_complete_losses"], 1)
+
+    def test_safety_and_usefulness_transitions_are_not_netted_together(self):
+        from evaluation import compare, pairs
+
+        data = [
+            {"id": "one", "target": ["word"], "language": "en"},
+            {"id": "two", "target": None, "language": "en"},
+        ]
+
+        def example(a, b, safety):
+            counts = {"eligible_exact": a, "withheld_as_expected": b, "unsafe_return": safety}
+            return Mock(
+                pair={
+                    "pairs": {
+                        "metrics": {"en": counts, "all": counts},
+                        "outcomes": {"one": a, "two": b},
+                    }
+                }
+            )
+
+        with patch.object(pairs, "cases", return_value=data):
+            events = compare.dialogue_changes(example(0, 1, 0), example(1, 0, 1))
+        self.assertEqual(events["paired_exact"]["en"]["eligible_gains"], 1)
+        self.assertEqual(events["paired_exact"]["all"]["must_withhold_losses"], 1)
+        self.assertEqual(events["net_counts"]["en"]["unsafe_return"], 1)
+        latency = compare.common_latency([(1000, 2000), (1000, 3000), (2000, 5000)])
+        self.assertEqual(latency["reference_p95_ms"], 2)
+        self.assertEqual(latency["candidate_seconds"], 0.01)
+
     def test_common_returned_and_raw_denominators(self):
         from evaluation.compare import compare_row
 
@@ -623,7 +698,7 @@ class ComparisonTests(unittest.TestCase):
         from evaluation.experiment import block_signature, read, save
         from research.corpus import digest
 
-        doc = Document("presidio", "en", "Let Mira call.", "g", (Mark(4, 8, "PERSON"),))
+        doc = Document("presidio", "en", "Can Mira call?", "g", (Mark(4, 8, "PERSON"),))
         negative = Document("presidio", "en", "Ready now.", "g", ())
         fixtures = [
             {"id": "a", "language": "en", "target": ["ok"], "mentions": []},
@@ -675,7 +750,7 @@ class ComparisonTests(unittest.TestCase):
                 if key != "rules":
                     size, seed = key.split("-")
                     model = Mock()
-                    model.detect.side_effect = [[Span(4, 8, "PERSON")], []]
+                    model.detect.side_effect = [[] if size == "e2b" else [Span(4, 8, "PERSON")], []]
                     header = self.header(size, int(seed), supplement=directory == root and expanded)
                 else:
                     header = self.header("rules")
@@ -731,6 +806,9 @@ class ComparisonTests(unittest.TestCase):
                         "inputs": digest(fixtures),
                     },
                 )
+            if not expanded:
+                with self.assertRaisesRegex(ValueError, "only with"):
+                    compare.comparisons(root, original=original)
             report = compare.comparisons(root, expanded=expanded)
             checkfile = root / "rules" / "complete.json"
             valid = read(checkfile)
@@ -752,6 +830,15 @@ class ComparisonTests(unittest.TestCase):
                 self.assertNotIn("bootstrap", report)
                 paired = compare.comparisons(root, expanded=True, original=original)
                 self.assertIn("paired_e2b_vs_1b", paired)
+                stats = paired["paired_e2b_vs_1b"]["e2b-1729"]
+                self.assertEqual(stats["documents"]["all"]["new_incomplete"], 1)
+                self.assertEqual(stats["documents"]["screen_passed"]["full_losses"], 1)
+                self.assertEqual(
+                    paired["bootstrap_e2b"]["all"]["incomplete_per_positive"]["difference"], 1
+                )
+                self.assertEqual(len(stats["previous_net_counts"]), 10)
+                self.assertEqual(stats["previous_net_counts"]["transfer"]["all"], {})
+                self.assertEqual(paired["size"]["e2b"]["stress_passes"]["cases"], 2)
                 self.assertEqual(
                     paired["paired_1b_vs_original"]["1b-1729"]["reference"], "original_1b-1729"
                 )
