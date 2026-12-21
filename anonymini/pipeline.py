@@ -26,12 +26,15 @@ from .rules import (
     COUNTRIES,
     COUNTRY_NAMES,
     DISTRICT,
+    EN_NAME,
+    ES_USE,
     GROUP,
+    HANS_SUBJECT,
     MONTHS,
     NAME_FIELD,
-    NON_NAME_KEYS,
     NON_NAMES,
     ORIGIN_WORD,
+    PERSON_VERB,
     PROPER,
     SV_AREA_NOUN,
     SV_LOCAL_GENITIVES,
@@ -219,20 +222,44 @@ CLAIM_INTRO = {
         re.I,
     ),
     "es": re.compile(
-        r"^(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|se|le|nos|os|les) +)?"
+        r"^(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|se|le|nos|os|les|lo|la|los|las) +){0,2}"
         r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
         r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
         r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
-        rf"(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[ae]|est[ae]|la|un|una)s?|el|los) +|(?-i:[{UPPER}]))",
+        rf"(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[aeo]|est[aeo]|la|una)s?|el|los|un|unos) +|(?-i:[{UPPER}]))",
         re.I,
     ),
 }
+
+
+CLAIM_LEAD = {
+    lang: re.compile(
+        rf"""^[.,;:!?¿¡"“”«» \t()'‘’]*(?:(?:{words})\b[.,;:!?¿¡"“”«» \t()'‘’]+){{0,5}}""", re.I
+    )
+    for lang, words in {
+        "en": "and|then|that|but|so|or|because|when|as|the",
+        "sv": "att|men|och|eller|då|som|när",
+        "es": "que|pero|y|cuando|entonces|lo|al",
+    }.items()
+}
+
+
+def prefix_name(token, language):
+    return token == "Hans" or (
+        language == "en" and token[:1].isupper() and EN_NAME.fullmatch(clean(token))
+    )
 
 
 def refine(text, s, language=None):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
     claim = CLAIM_INTRO[language or "en"]
+    if s.kind in {"PERSON", "ORG", "PLACE", "JOB", "EVENT", "DETAIL"}:
+        # A quote or a leading conjunction can place the verb after
+        # the first model token. Keep words outside the real object.
+        lead = CLAIM_LEAD[language or "en"].match(text[a:b])
+        if lead and claim.match(text[a + lead.end() :]):
+            a += lead.end()
     if s.kind in {"PERSON", "ORG", "PLACE", "JOB", "EVENT", "DETAIL"} and (
         action := claim.match(text[a:])
     ):
@@ -243,11 +270,22 @@ def refine(text, s, language=None):
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
             token = part.group().strip().rstrip(".")
-            if s.kind == "PERSON" and (token == "Hans" or token == "Vi" and language == "en"):
+            if prefix_name(token, language) or (
+                s.kind in {"PLACE", "ORG"}
+                and token in {"El", "La", "Las", "Los", "De", "Del", "Den"}
+                and text[s.start + part.end() : b][:1].isupper()
+            ):
                 break
             if clean(token) not in PREFIXES:
                 break
             a = s.start + part.end()
+        # Trimming a model prefix can expose a second possible action.
+        pos = a + len(text[a:b]) - len(text[a:b].lstrip(DELIMITERS))
+        if pos > a or a > s.start:
+            if action := claim.match(text[pos:]):
+                if b <= pos + action.end():
+                    return None
+                raise Reject("meaning")
     if s.kind == "CONTACT":
         # A detector may extend a phone number onto an adjacent preposition.
         prefix = re.match(r"(?:at|to|on|på|till|al|a) +(?=[+\d(])", text[a:b], re.I)
@@ -309,12 +347,15 @@ def refine(text, s, language=None):
         # Trimming a trailing clause can expose a comma or closing quote.
         b = a + len(text[a:b].rstrip(DELIMITERS))
     value = text[a:b]
-    if s.kind == "PERSON" and value in {"Hans", "Vi"}:
+    if s.kind == "PERSON" and language == "sv" and (value == "Hans" or value.startswith("Hans ")):
+        before = text[:a].rstrip()
+        if (not before or before.endswith((".", "!", "?"))) and not hans_actor(text, a + 4):
+            raise Reject("ambiguous")
+    if s.kind == "PERSON" and prefix_name(value, language):
         if value == "Hans" and language == "sv" and SWEDISH_POSSESSION.match(text, b):
             # A capitalized owner and a given name can coincide.
             raise Reject("ambiguous")
-        if value == "Hans" or language == "en":
-            return Span(a, b, s.kind)
+        return Span(a, b, s.kind)
     if not any(c.isalnum() for c in value) or set(clean(value).split()) <= FUNCTION_WORDS:
         return None
     if s.kind in {"PERSON", "ORG"} and clean(value) in PREFIXES:
@@ -634,13 +675,18 @@ def name_key(value):
 # An s at the end of a given name is common. Only infer a genitive from a
 # marked name in possessive context and an independent mention of its stem.
 SWEDISH_POSSESSION = re.compile(
-    r" +(?:(?:nya|gamla|första|senaste|andra|tidigare) +)?"
+    r" +(?:(?:nya|gamla|första|senaste|andra|tidigare|egen|eget|egna) +)?"
     r"(?:faktura|bil|brev|mejl|post|förslag|ansvar|krav|svar|hus|lägenhet|"
     r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
     r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
-    r"väska|resväska|ryggsäck|chef|familj|vän|partner|barn|kollega|cykel|hund|katt)\b",
+    r"ombud|advokat|syster|bror|son|dotter|mamma|pappa|granne|ägare|räkning|skuld|"
+    r"skada|erbjudande|kontrakt|väska|resväska|ryggsäck|chef|familj|vän|partner|barn|kollega|cykel|hund|katt)\b",
     re.I,
 )
+
+
+def hans_actor(text, end):
+    return HANS_SUBJECT.match(text[end:]) or PERSON_VERB.match(text[end:])
 
 
 def aliases(view, groups):
@@ -648,6 +694,9 @@ def aliases(view, groups):
     people = defaultdict(set)
     values = set()
     possessives = set()
+    prefixes = PREFIXES - {"hans"}
+    if view.language == "en":
+        prefixes = {x for x in prefixes if not EN_NAME.fullmatch(x)}
     for turn, spans in zip(view.turns, groups, strict=True):
         for span in spans:
             if span.kind != "PERSON":
@@ -686,9 +735,9 @@ def aliases(view, groups):
                     continue
                 # A dotted initial is not evidence for the S. in "U.S.".
                 stem = part.rstrip(".")
-                if len(stem) > 1 and stem not in PREFIXES and not PROTECTED.fullmatch(stem):
+                if len(stem) > 1 and stem not in prefixes and not PROTECTED.fullmatch(stem):
                     people[part].add(actor)
-    known = (values | set(people)) - PREFIXES
+    known = (values | set(people)) - prefixes
     if not known:
         return people
     ordered = sorted(known, key=lambda x: (-len(x), x))
@@ -709,6 +758,14 @@ def aliases(view, groups):
             key = name_key(match["name"])
             if view.language == "sv" and key == "bo" and match["name"].islower():
                 continue
+            if view.language == "sv" and key == "hans":
+                before = turn.text[: match.start()].rstrip()
+                if (
+                    match["name"].islower()
+                    or (not before or before.endswith((".", "!", "?")))
+                    and not hans_actor(turn.text, match.end())
+                ):
+                    continue
             if view.language == "sv" and match["suffix"]:
                 if not SWEDISH_POSSESSION.match(turn.text, match.end()):
                     raise Reject("ambiguous")
@@ -1078,6 +1135,13 @@ _DAMAGE_WORDS = {
 
 
 def grammatical_use(text, span, language):
+    if (
+        language == "es"
+        and span.kind in {"PLACE", "PERSON", "ORG"}
+        and span.source(text) == "Usa"
+        and ES_USE.match(text[span.end :])
+    ):
+        return True
     if span.kind in {"PERSON", "ORG"} and role_subject(text, span, language):
         return True
     if span.kind == "DETAIL" and span.source(text) in _DAMAGE_WORDS[language]:
@@ -1161,10 +1225,9 @@ def owner_names(view, groups):
             # Leave exact brand mentions to the object resolver, which
             # substitutes an established reference or abstains on a conflict.
             if (
-                value not in NON_NAME_KEYS
+                value not in PREFIXES
                 and value not in marks
                 and not any(s.overlaps(v) for v in spans)
-                and not role_subject(text, s, view.language)
                 and not literal_use(ordinary_uses(text, view.language), s)
             ):
                 spans.append(s)

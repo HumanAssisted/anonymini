@@ -52,7 +52,7 @@ class IdentityTests(unittest.TestCase):
 
         source = Path(__file__).resolve().parents[1] / "rust/tests/policy-predictions.jsonl"
         rows = source.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(rows), 76)
+        self.assertEqual(len(rows), 104)
         for i, line in enumerate(rows):
             with self.subTest(i=i):
                 row = json.loads(line)

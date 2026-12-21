@@ -74,3 +74,31 @@
 {"language":"sv","text":"Jag såg Gamla  stan.","mark":"Gamla  stan","kind":"ORG","output":"Jag såg en stadsdel i Stockholm."}
 {"language":"sv","text":"Jag bor i Hässelby  strand.","mark":"Hässelby  strand","kind":"ORG","output":"Jag bor i en stadsdel i Stockholm."}
 {"language":"en","text":"The $4m purchase.","mark":"$4m","kind":"MONEY","output":"The [MONEY_MILLIONS] purchase."}
+{"language":"sv","text":"Hans mångåriga vän kom.","mark":"Hans","kind":"PERSON","reject":"ambiguous"}
+{"language":"sv","text":"Hans gamla bil är såld.","mark":"Hans gamla","kind":"PERSON","reject":"ambiguous"}
+{"language":"sv","text":"Här väntade Hans på oss.","mark":"Hans","kind":"PERSON","output":"Här väntade [PERSON_1] på oss."}
+{"language":"es","text":"¿Vieron a Mira?","mark":"¿Vieron a Mira?","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"He claimed \"I left Mira\".","mark":"\"I left Mira\"","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I said that I left Mira.","mark":"that I left Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Lo dejé a Mira.","mark":"Lo dejé a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Se le vio a Mira.","mark":"Se le vio a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Dijo que encontré a Mira.","mark":"que encontré a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"sv","text":"Lisa kom och jag lämnade Mira.","mark":"och jag lämnade Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Él se llevó esa maleta Samsonite.","mark":"Él se llevó esa maleta Samsonite","kind":"DETAIL","output":"Él se llevó [SUITCASE_1]."}
+{"language":"sv","text":"Vi möts i New  York.","mark":"New  York","kind":"ORG","output":"Vi möts i en större stad i USA."}
+{"language":"en","text":"We met in El Paso.","mark":"El Paso","kind":"PLACE","output":"We met in [PLACE_1]."}
+{"language":"en","text":"I met Han Kim.","mark":"Han Kim","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Min Park.","mark":"Min Park","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Al Smith.","mark":"Al Smith","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Su Chen.","mark":"Su Chen","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"sv","text":"Hastigheten är 500 m/år.","mark":"500 m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"The speed is 500 m/s.","mark":"500","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"The speed is 500m/s.","mark":"500","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"The price was $500 grand total.","mark":"$500","kind":"MONEY","output":"The price was [MONEY_HUNDREDS] grand total."}
+{"language":"en","text":"I owe 500 grand total.","mark":"500","kind":"MONEY","output":"I owe [MONEY_HUNDREDS] grand total."}
+{"language":"es","text":"Vamos a El Paso.","mark":"El Paso","kind":"PLACE","output":"Vamos a [PLACE_1]."}
+{"language":"es","text":"¡Vi a Mira!","mark":"¡Vi a Mira!","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I said that \"I left Mira\".","mark":"that \"I left Mira\"","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Usa el dinero para el alquiler.","mark":"Usa","kind":"PLACE","output":"Usa el dinero para el alquiler."}
+{"language":"en","text":"They agreed that I kept my Samsonite suitcase.","mark":"that I kept my Samsonite suitcase","kind":"DETAIL","output":"They agreed that I kept my [SUITCASE_1]."}
+{"language":"sv","text":"Hans bokning gäller inte.","mark":"Hans bokning","kind":"PERSON","reject":"ambiguous"}

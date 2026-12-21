@@ -125,6 +125,10 @@ pub(crate) fn genitive_place<'a>(p: &Policy, word: &'a str, lang: &str) -> Optio
         .filter(|v| p.city.contains_key(*v) || p.district.contains_key(*v))
 }
 
+pub(crate) fn hans_actor(p: &Policy, tail: &str) -> Checked<bool> {
+    Ok(p.regex["HANS_SUBJECT"].begins(tail)? || p.regex["PERSON_VERB"].begins(tail)?)
+}
+
 fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
     let mut available: Vec<Span> = Vec::new();
     for m in p.regex["PROPER"].all(text)? {
@@ -136,7 +140,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let opener = matches!(lang, "es" | "sv") && p.local("OPENERS", lang)?.full(&value)?;
         let before = text[..s.start].trim_end();
-        if (p.non_names.contains(&value) && !(lang == "en" && value == "vi"))
+        if (p.non_names.contains(&value) && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
             || (opener
                 && text[end..].starts_with(' ')
                 && (before.is_empty() || before.ends_with(['.', '!', '?', '¿', '¡'])))
@@ -184,7 +188,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             lang == "sv" && value == "hans" && p.regex["HANS_SUBJECT"].begins(&text[s.end..])?;
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
-        else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
+        else if rx!(r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}
         else if !(relative_subject || hans || s.source(text).contains(' ') || p.regex["PERSON_VERB"].begins(&text[s.end..])? ||
             rx!(r"\b(?:tell|ask|asked|called|with|by|reach|contact|met|träffade|mötte|email|call|and|or|to|for|named|from|från|och|hos|med|con|a|(?:hi|hej|hola|hello|dear|yours|thanks|regards|sincerely|tack|hälsningar|gracias|saludos),?) +$").has(&before)?){
             continue;
@@ -220,7 +224,10 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             match kind {
                 "ORG" => {
                     for prefix in rx!(r"\S+\s+").all(raw)? {
-                        if !p.non_names.contains(&clean(prefix.as_str().trim())) {
+                        let token = clean(prefix.as_str().trim());
+                        if !p.non_names.contains(&token)
+                            || (lang == "en" && p.regex["EN_NAME"].full(&token)?)
+                        {
                             break;
                         }
                         a = term.start() + prefix.end();
@@ -234,6 +241,11 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                     if b == a || without_possessive(&text[a..b], b) != b {
                         return Err("ambiguous");
                     }
+                }
+                "PLACE"
+                    if lang == "es" && raw == "Usa" && p.regex["ES_USE"].begins(&text[b..])? =>
+                {
+                    continue;
                 }
                 "JOB" if clean(raw) == "manager" => continue,
                 "DURATION"

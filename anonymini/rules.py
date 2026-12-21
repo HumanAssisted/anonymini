@@ -734,7 +734,7 @@ PATTERNS = [
     ),
     (
         "MONEY",
-        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b(?![./-][a-z])",
+        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b(?![./-][^\W\d_])",
     ),
     ("DATE", r"\b(?:in|since|during|from|by|under|sedan|år|desde|en) +(?P<value>(?:19|20)\d{2})\b"),
     # A currency symbol is often omitted when the payment is already clear.
@@ -986,7 +986,7 @@ Vem Vilka Vilken Vilket Man Vad Var Varför Hur Vart Vars Vems Hurdan
 Quién Quien Quiénes Quienes Qué Cuál Cuáles Cómo Dónde Cuándo Cuánto Cuántos
 Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
-Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both All Someone Ours Her Him Myself Another
+Without Sin Utan Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both All Someone Ours Her Him Myself Another
 According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
 Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
 Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
@@ -1000,6 +1000,13 @@ Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Si
 """.split()
 )
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
+# A small set of name parts collides with Swedish or Spanish function
+# words. The English name detector still needs a separate person cue.
+EN_NAME = re.compile(r"hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den")
+ES_USE = re.compile(
+    r" +(?:el|los|la|las|un|una|su|mis?|tus?|este|esta|ese|esa|eso|solo|siempre|también|para)\b",
+    re.I,
+)
 PROPER = re.compile(rf"\b{CAP}\b")
 _POSSESSIVES = {
     "sv": r"min|mitt|mina|dina|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt",
@@ -1009,14 +1016,21 @@ OPENERS = {
     "sv": re.compile(rf"bara|återbetalningen|{_POSSESSIVES['sv']}"),
     "es": re.compile(rf"solo|sólo|se|{_POSSESSIVES['es']}"),
 }
-# A possessive does not belong to the name. It can nevertheless be
-# evidence for the next capitalized word even without a reporting verb.
+# "Min TV" and "Mi Toyota" alone do not establish a new person.
+# Require a predicate, with the name intact, including after negation.
+_OWNER_ACTION = {
+    "sv": r"(?:kom|kommer|stannade|förstod|vägrade|tackade|godkände|ville|accepterade|avböjde|svarade|skrev|frågade|jobbade|väntade|protesterade|klagade|flyttade|deltog|anser|anser sig|menade|tyckte|berättade)",
+    "es": r"(?:no +)?(?:rechazó|negó|aceptó|respondió|contestó|pidió|llegó|insistió|decidió|firmó|participó|reclamó|declaró|discutió|trabajó|abandonó|preguntó|protestó|entendió|estuvo)",
+}
 AFTER_OWNER = {
-    lang: re.compile(rf"(?:^|[.!?¿¡]) *(?i:{words}) +(?P<value>{CAP})\b")
+    lang: re.compile(
+        rf"(?:^|[.!?¿¡]) *(?i:{words}) +(?P<value>{CAP})(?= +(?i:{_OWNER_ACTION[lang]})\b)"
+    )
     for lang, words in _POSSESSIVES.items()
 }
 HANS_SUBJECT = re.compile(
-    r"(?: *[.!?,]*\Z| +(?:och|eller|kom|kommer|tackade|vägrade|accepterade|lovade|godkände|har|är|sa|gav|såg|vill|betalade)\b)",
+    rf"(?: *[.!?]+(?= |\Z)| *,?\Z| +(?:och|eller)(?= +(?-i:[{UPPER}]))|"
+    r" +(?:kom|kommer|tackade|vägrade|accepterade|lovade|godkände|har|är|sa|gav|såg|vill|betalade|väntade|skrev|gick|flyttade|svarade|stannade)\b)",
     re.I,
 )
 
@@ -1096,7 +1110,7 @@ def proper_names(text, found, language):
         opener = language in OPENERS and OPENERS[language].fullmatch(value)
         if (
             value in NON_NAME_KEYS
-            and not (value == "vi" and language == "en")
+            and not (language == "en" and EN_NAME.fullmatch(value))
             or opener
             and text[end:].startswith(" ")
             and (not text[: s.start].strip() or text[: s.start].rstrip()[-1] in ".!?¿¡")
@@ -1127,7 +1141,9 @@ def proper_names(text, found, language):
             yield Span(s.start, s.end, "EVENT")
         elif len(parts) > 1 and parts[-1] in WORKPLACES:
             yield Span(s.start, s.end, "ORG")
-        elif re.search(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $", before):
+        elif re.search(
+            r"\b(?:in|into|near|to the city of|outside|i|nära|en|cerca de|desde) $", before
+        ):
             yield Span(s.start, s.end, "PLACE")
         elif (
             " " in s.source(text)
@@ -1161,9 +1177,19 @@ def deterministic(text, language="en"):
     for kind, pattern in COMPILED:
         for match in pattern.finditer(text):
             a, b = match.span("value" if "value" in pattern.groupindex else 0)
+            if (
+                kind == "PLACE"
+                and language == "es"
+                and text[a:b] == "Usa"
+                and ES_USE.match(text[b:])
+            ):
+                continue
             if kind == "ORG":
                 for prefix in re.finditer(r"\S+\s+", text[a:b]):
-                    if clean(prefix.group().strip()) not in NON_NAME_KEYS:
+                    token = prefix.group().strip()
+                    if clean(token) not in NON_NAME_KEYS or (
+                        language == "en" and EN_NAME.fullmatch(clean(token))
+                    ):
                         break
                     a = match.start() + prefix.end()
             if kind == "PERSON" and text[a:b] in {"the", "a", "an", "el", "la", "ett", "en"}:

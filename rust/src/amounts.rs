@@ -377,6 +377,9 @@ pub(crate) fn offers(
                 .is_some_and(|m| m.start() < s.end - s.start)
                 || p.regex["PARTIAL"].has(&text[..s.start])?
                 || p.regex["TRAILING_SCALE"].begins(&text[s.end..])?
+                || (!hints.contains_key(&s)
+                    && p.regex["UNIT_TAIL"].begins(&text[s.end..])?
+                    && !p.regex["CURRENCY"].has(s.source(text))?)
             {
                 return Err("amount");
             }

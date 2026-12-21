@@ -104,6 +104,11 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
     let mut values = HashSet::new();
     let mut possessives = HashSet::new();
     let sv = view.language == "sv";
+    let alias_allowed = |name: &str| -> Checked<bool> {
+        Ok(name == "hans"
+            || !p.prefixes.contains(name)
+            || (view.language == "en" && p.regex["EN_NAME"].full(name)?))
+    };
     for (turn, spans) in view.turns.iter().zip(groups.iter()) {
         for s in spans.iter().filter(|s| s.kind == "PERSON") {
             let mut name = key(s.source(&turn.text));
@@ -163,7 +168,7 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
                 // A dotted initial is not a standalone name in an abbreviation.
                 let stem = part.trim_end_matches('.');
                 if stem.chars().count() > 1
-                    && !p.prefixes.contains(stem)
+                    && alias_allowed(stem)?
                     && !p.regex["PROTECTED"].full(stem)?
                 {
                     people.entry(part.into()).or_default().insert(actor.into());
@@ -171,12 +176,13 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             }
         }
     }
-    let known = Names::build(
-        values
-            .iter()
-            .chain(people.keys())
-            .filter(|n| !p.prefixes.contains(*n)),
-    );
+    let mut allowed = Vec::new();
+    for name in values.iter().chain(people.keys()) {
+        if alias_allowed(name)? {
+            allowed.push(name);
+        }
+    }
+    let known = Names::build(allowed.into_iter());
     for (turn, spans) in view.turns.iter().zip(groups) {
         let text = &turn.text;
         for m in known.mentions(text, sv) {
@@ -184,6 +190,15 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             let name = key(raw);
             if sv && name == "bo" && raw.chars().all(char::is_lowercase) {
                 continue;
+            }
+            if sv && name == "hans" {
+                let before = text[..m.start].trim_end();
+                if raw.chars().all(char::is_lowercase)
+                    || (before.is_empty() || before.ends_with(['.', '!', '?']))
+                        && !crate::rules::hans_actor(p, &text[m.end..])?
+                {
+                    continue;
+                }
             }
             let candidate = Span::new(m.start, m.end, "PERSON");
             if m.name_end != m.end {

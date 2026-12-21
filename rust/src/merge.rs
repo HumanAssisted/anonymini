@@ -5,7 +5,9 @@ use crate::{
     aliases::direct,
     policy::{Policy, field, rx},
     references::{brands, joined_by_relation, ordinary_reference},
-    rules::{deterministic, literal_use, ordinary_uses, role_subject, without_possessive},
+    rules::{
+        deterministic, hans_actor, literal_use, ordinary_uses, role_subject, without_possessive,
+    },
     schema::{Span, checked, clean, key},
 };
 use std::collections::{HashMap, HashSet};
@@ -25,9 +27,24 @@ fn delimiter(c: char) -> bool {
     EDGE.contains(c) || "()".contains(c)
 }
 
+fn prefix_name(p: &Policy, token: &str, lang: &str) -> Checked<bool> {
+    Ok(token == "Hans"
+        || (lang == "en"
+            && token.starts_with(char::is_uppercase)
+            && p.regex["EN_NAME"].full(&clean(token))?))
+}
+
 fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> {
     let (mut a, mut b) = (s.start, s.end);
     let claim = p.local("CLAIM_INTRO", lang)?;
+    if matches!(
+        s.kind,
+        "PERSON" | "ORG" | "PLACE" | "JOB" | "EVENT" | "DETAIL"
+    ) && let Some(lead) = p.local("CLAIM_LEAD", lang)?.find(&text[a..b])?
+        && claim.begins(&text[a + lead.end()..])?
+    {
+        a += lead.end();
+    }
     if matches!(
         s.kind,
         "PERSON" | "ORG" | "PLACE" | "JOB" | "EVENT" | "DETAIL"
@@ -43,12 +60,24 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
         for part in rx!(r"\S+\s+").all(&text[a..b])? {
             let token = part.as_str().trim().trim_end_matches('.');
-            if (s.kind == "PERSON" && (token == "Hans" || token == "Vi" && lang == "en"))
+            if prefix_name(p, token, lang)?
+                || (matches!(s.kind, "PLACE" | "ORG")
+                    && matches!(token, "El" | "La" | "Las" | "Los" | "De" | "Del" | "Den")
+                    && text[s.start + part.end()..b].starts_with(char::is_uppercase))
                 || !p.prefixes.contains(&clean(token))
             {
                 break;
             }
             a = s.start + part.end();
+        }
+        let pos = b - text[a..b].trim_start_matches(delimiter).len();
+        if pos > s.start
+            && let Some(action) = claim.find(&text[pos..])?
+        {
+            if b <= pos + action.end() {
+                return Ok(None);
+            }
+            return Err("meaning");
         }
     }
     if s.kind == "CONTACT"
@@ -115,16 +144,25 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
         }
         b = a + text[a..b].trim_end_matches(delimiter).len();
     }
-    if s.kind == "PERSON" && matches!(&text[a..b], "Hans" | "Vi") {
+    if s.kind == "PERSON"
+        && lang == "sv"
+        && (&text[a..b] == "Hans" || text[a..b].starts_with("Hans "))
+    {
+        let before = text[..a].trim_end();
+        if (before.is_empty() || before.ends_with(['.', '!', '?']))
+            && !hans_actor(p, &text[a + 4..])?
+        {
+            return Err("ambiguous");
+        }
+    }
+    if s.kind == "PERSON" && prefix_name(p, &text[a..b], lang)? {
         if &text[a..b] == "Hans"
             && lang == "sv"
             && p.regex["SWEDISH_POSSESSION"].begins(&text[b..])?
         {
             return Err("ambiguous");
         }
-        if &text[a..b] == "Hans" || lang == "en" {
-            return Ok(Some(Span::new(a, b, s.kind)));
-        }
+        return Ok(Some(Span::new(a, b, s.kind)));
     }
     let value = clean(&text[a..b]);
     if !value.chars().any(char::is_alphanumeric)
@@ -539,6 +577,13 @@ fn check_actor_changes(
 }
 
 fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
+    if lang == "es"
+        && matches!(s.kind, "PLACE" | "PERSON" | "ORG")
+        && s.source(text) == "Usa"
+        && p.regex["ES_USE"].begins(&text[s.end..])?
+    {
+        return Ok(true);
+    }
     let raw = s.source(text);
     let before = &text[..s.start];
     let after = &text[s.end..];
@@ -632,10 +677,9 @@ fn owner_names(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Checked<()>
             let m = field(&c, "value")?;
             let value = clean(m.as_str());
             let s = Span::new(m.start(), m.end(), "PERSON");
-            if !p.non_names.contains(&value)
+            if !p.prefixes.contains(&value)
                 && !marks.contains(&value)
                 && !spans.iter().any(|v| s.overlaps(v))
-                && !role_subject(p, text, s, lang)?
                 && !literal_use(&ordinary_uses(p, text, lang)?, s)
             {
                 spans.push(s);

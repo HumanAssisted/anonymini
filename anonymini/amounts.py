@@ -96,9 +96,10 @@ SCALE = _alternatives(_SCALES)
 NUMBER = r"(?:\d{1,3}(?:[., ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)"
 # The unit of speed in “m/s” and the words “grand total” are not
 # multipliers. Use the same decision before and after a currency.
-NON_SCALE = r"(?:[km][./-][a-z]|grand +totals?\b)"
+NON_SCALE = r"(?:[km][./-][^\W\d_]|grand +totals?\b)"
 # A detector may stop right before the slash in "500m/s". Check the
 # original text across the proposed end before interpreting a multiplier.
+_UNIT_TAIL = re.compile(r"^ *[km][./-][^\W\d_]", re.I)
 _FALSE_SCALE = re.compile(rf"(?:\b|(?<=\d)){NON_SCALE}", re.I)
 NUMBER_WITH_SCALE = rf"{NUMBER}(?: *(?!{NON_SCALE})(?:{SCALE})(?!\w))?"
 MONEY_WORDS = (
@@ -389,15 +390,20 @@ def offers(view, groups):
             ):
                 raise Reject("amount")
         for s in in_order:
+            raw = s.source(turn.text)
             false_scale = _FALSE_SCALE.search(turn.text[s.start :])
             if (
                 false_scale
                 and false_scale.start() < s.end - s.start
                 or _PARTIAL.search(turn.text[: s.start])
                 or _TRAILING_SCALE.match(turn.text[s.end :])
+                or (
+                    s not in hints
+                    and _UNIT_TAIL.match(turn.text[s.end :])
+                    and not re.search(CURRENCY, raw, re.I)
+                )
             ):
                 raise Reject("amount")
-            raw = s.source(turn.text)
             items[i, s] = amount(f"{raw} {hints[s]}" if s in hints else raw)
     _resolve_units(items)
     grouped = defaultdict(dict)
