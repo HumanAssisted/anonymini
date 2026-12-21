@@ -293,6 +293,7 @@ class ComparisonTests(unittest.TestCase):
         for change in (
             {"name": "secret"},
             {"epoch": "1"},
+            {"limits": {**meta["limits"], "nice": 20.0}},
             {"base": "untrusted"},
             {"recipe": {}},
             {"runtime": {"tokenizers": "secret"}},
@@ -770,6 +771,9 @@ class ComparisonTests(unittest.TestCase):
                 self.assertEqual(item["dialogues"]["gains"], 0)
             target = root / "stress" / (keys[-1] + ".json")
             content = read(target)
+            save(target, dict(content, python=[3, 11, 11]))
+            with self.assertRaisesRegex(ValueError, "mismatched provenance"):
+                compare.comparisons(root, expanded=expanded)
             save(target, dict(content, python=[3, 12, 0]))
             with self.assertRaisesRegex(ValueError, "mismatched provenance"):
                 compare.comparisons(root, expanded=expanded)
@@ -815,6 +819,7 @@ class ComparisonTests(unittest.TestCase):
             {},
             {"free-form": 1},
             {"both_exact": 1},
+            {"groups": 8, "group_pass": 4},
             {"same_right": 2},
             {"same": 0, "same_aligned": 0, "same_right": 0, "link_cases": 0},
             {"same": True},
@@ -838,6 +843,13 @@ class ComparisonTests(unittest.TestCase):
         for field in ("metrics", "withheld"):
             with self.assertRaisesRegex(ValueError, "dialogue"):
                 check_cases({**data, field: {k: [] for k in data[field]}}, rows)
+
+    def test_no_link_opportunities_in_a_safety_only_group(self):
+        from evaluation.compare import check_denominators
+
+        check_denominators(Counter(), [], {})
+        with self.assertRaisesRegex(ValueError, "denominators"):
+            check_denominators(Counter(distinct=1), [], {})
 
     def test_selection_rejects_unaccounted_rows_and_unknown_keys(self):
         from evaluation import compare
@@ -869,6 +881,11 @@ class ComparisonTests(unittest.TestCase):
 
         from copy import deepcopy
 
+        for name in ("coreference", "validation", "generalization", "utility"):
+            bad = deepcopy(valid)
+            bad["language"][name] = {"en": bad[name], "sv": {}, "es": {}}
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "inconsistent"):
+                check_previous(bad)
         for path, value in (
             (("paired_readings", "transfer"), {}),
             (("paired_readings", "transfer", "initial", "pairs"), 11),

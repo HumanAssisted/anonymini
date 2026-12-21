@@ -17,6 +17,7 @@ from research.scale import SEEDS
 from . import pairs, stress
 from .experiment import BLOCK, provenance, read, save, verify_block
 from .field import REASONS
+from .hardware import python_version
 from .score import SUITES
 from .sources import CROSSWALK, SOURCES
 from .validation import check_validation
@@ -288,16 +289,17 @@ def check_previous(results):
     if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
         raise ValueError("invalid earlier validation digest")
     expected = {
-        "dev": (54, 47),
-        "blind": (24, 21),
-        "replication": (30, 24),
-        "confirmation": (36, 30),
-        "challenge": (108, 90),
-        "transfer": (90, 72),
-        "utility": (72, 66),
-        "generalization": (36, 33),
-        "validation": (207, 207),
-        "coreference": (24, None),
+        # (cases, eligible) in English, Swedish and Spanish, respectively.
+        "dev": ((26, 23), (14, 12), (14, 12)),
+        "blind": ((8, 7),) * 3,
+        "replication": ((10, 8),) * 3,
+        "confirmation": ((12, 10),) * 3,
+        "challenge": ((36, 30),) * 3,
+        "transfer": ((30, 24),) * 3,
+        "utility": ((24, 22),) * 3,
+        "generalization": ((12, 11),) * 3,
+        "validation": ((71, 71), (68, 68), (68, 68)),
+        "coreference": ((8, None),) * 3,
     }
     tables = {
         "language": set(expected),
@@ -310,17 +312,17 @@ def check_previous(results):
     ):
         raise ValueError("incomplete earlier evaluation")
     check_readings(results["paired_readings"]["transfer"])
-    for name, (total, eligible) in expected.items():
+    for name, denominators in expected.items():
         row = check_earlier_row(name, results[name])
         languages = results["language"][name]
         if not isinstance(languages, dict) or set(languages) != set(LANGUAGES):
             raise ValueError("incomplete earlier evaluation")
         per_language = {lang: check_earlier_row(name, v) for lang, v in languages.items()}
-        if (
-            row != sum(per_language.values(), Counter())
-            or row["total" if name in SUITES or name == "validation" else "cases"] != total
-            or eligible is not None
-            and row["eligible"] != eligible
+        total_key = "total" if name in SUITES or name == "validation" else "cases"
+        if row != sum(per_language.values(), Counter()) or any(
+            per_language[lang][total_key] != total
+            or (eligible is not None and per_language[lang]["eligible"] != eligible)
+            for lang, (total, eligible) in zip(LANGUAGES, denominators, strict=True)
         ):
             raise ValueError("inconsistent earlier evaluation")
         if name not in SUITES:
@@ -357,7 +359,22 @@ CASE_FIELDS = set(
 
 def check_denominators(part, rows, outcomes):
     """Recover the exact opportunities for linking and preservation from the fixtures."""
-    counts = Counter()
+    counts = Counter(
+        dict.fromkeys(
+            (
+                "same",
+                "distinct",
+                "link_cases",
+                "marked",
+                "unchanged",
+                "untouched",
+                "label_cases",
+                "ambiguous",
+                "ambiguous_exact",
+            ),
+            0,
+        )
+    )
     for r in rows:
         mentions = r["mentions"]
         links = pairs.link_scores(mentions, [])
@@ -448,12 +465,16 @@ def check_cases(result, rows):
             if "task" in r:
                 key = (r["family"], r["language"], r.get("group", r["task"]))
                 bundles[key].append(outcomes[r["id"]])
+        allowed = {}
         if bundles:
             total, passed = (
                 ("groups", "group_pass") if "group" in cases[0] else ("pairs", "both_exact")
             )
-            if part[total] != len(bundles) or part[passed] != sum(map(all, bundles.values())):
-                raise ValueError("inconsistent dialogue group results")
+            allowed = {total: len(bundles), passed: sum(map(all, bundles.values()))}
+        if any(
+            part[k] != allowed.get(k, 0) for k in ("groups", "group_pass", "pairs", "both_exact")
+        ):
+            raise ValueError("inconsistent dialogue group results")
         for sub, total in (
             ("both_exact", "pairs"),
             ("group_pass", "groups"),
@@ -593,10 +614,12 @@ def check_header(header):
         "runtime": runtime(),
         "limits": limits,
     }
+    clean_limits(meta.get("limits"))
     recipe = clean_recipe({"base": impl.base, "experiment": meta})
     if (
         set(meta)
         != hashes | set(fixed) | set(recipe) | {"size", "epoch", "seed", "parameters", "validation"}
+        or any(type(meta["recipe"][k]) is not type(v) for k, v in recipe["recipe"].items())
         or any(
             not isinstance(meta[k], str) or not re.fullmatch("[a-f0-9]{64}", meta[k])
             for k in hashes
@@ -897,6 +920,7 @@ def common_latency(observations):
 
 
 def comparisons(root, *, expanded=False, original=None):
+    python_version()
     if original is not None and not expanded:
         raise ValueError("supply original runs only with the expanded experiment")
     impl = provenance()
@@ -1036,7 +1060,9 @@ def comparisons(root, *, expanded=False, original=None):
             },
             "dialogue_passes": dialogue,
             "validation_macro_f2": [r.header["model"]["validation"]["macro_f2"] for r in current],
-            "validation_exact": [r.pair["earlier"]["validation"]["exact_target"] for r in current],
+            "validation_exact": [
+                r.pair["earlier"]["validation"].get("exact_target", 0) for r in current
+            ],
         }
     contrasts = {}
     for contrast, values in clusters.items():
