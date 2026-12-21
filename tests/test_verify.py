@@ -1,0 +1,302 @@
+"""Public reproduction and local experimental inference safety contracts."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from argparse import Namespace
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from anonymini.pipeline import draft
+from anonymini.schema import MAX_BYTES, Reject
+from research import infer, verify
+
+
+class VerificationTests(unittest.TestCase):
+    def test_stdlib_replay_with_fixed_fiction_and_no_dependencies(self):
+        result = subprocess.run(
+            [sys.executable, "-S", "-m", "research.verify", "--show"],
+            capture_output=True,
+            cwd=verify.ROOT,
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+                "PYTHONCOERCECLOCALE": "0",
+                "PYTHONUTF8": "0",
+                "PYTHONIOENCODING": "ascii",
+            },
+            check=True,
+        )
+        self.assertFalse(result.stderr)
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(
+            rows[-1],
+            {
+                "total": 14,
+                "matched": 14,
+                "method": "rules",
+                "mismatches": [],
+                "dataset_verified": False,
+            },
+        )
+        self.assertEqual(len(rows), 15)
+        self.assertEqual(
+            {row["expected"]["withhold"] for row in rows[:-1] if isinstance(row["expected"], dict)},
+            {"instruction", "recognition"},
+        )
+
+    def test_trained_mode_adds_three_real_validation_targets(self):
+        from research.corpus import paragraphs
+        from research.review import ticket
+
+        valid = {r["id"]: r for r in paragraphs("validation")}
+        codes = []
+        for _, data, _, expectation in verify.examples():
+            if "validation_id" in expectation:
+                row = valid[expectation["validation_id"]]
+                self.assertEqual(row["text"], data["turns"][0]["text"])
+                self.assertEqual(ticket(row)["target"], expectation["turns"][0])
+                codes.append(row["language"])
+        self.assertEqual(sorted(codes), ["en", "es", "sv"])
+        # A fake adapter that never supplies an edit cannot pass.
+        detector = Mock()
+        detector.detect.return_value = []
+        result = verify.replay(detector)
+        self.assertEqual(result["total"], 17)
+        self.assertEqual(set(result["mismatches"]), {f"validation-{s}" for s in codes})
+
+    def test_changes_to_fixtures_and_expected_results_are_detected_before_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research").mkdir()
+            fixture = root / "research/verification.json"
+            shutil.copyfile(verify.ROOT / "research/verification.json", fixture)
+            (root / "examples").mkdir()
+            (root / "examples/ambiguity.json").write_text("unsolicited")
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaisesRegex(ValueError, "fixture"):
+                verify.replay(show=True, root=root)
+            self.assertEqual(output.getvalue(), "")
+            fixture.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "fixture"):
+                verify.replay(root=root)
+
+    def test_mismatch_never_echoes_changed_text_or_unknown_error(self):
+        def broken(view, model):
+            result = draft(view)
+            result["turns"][0]["text"] = "untrusted"
+            return result
+
+        output = io.StringIO()
+        with patch.object(verify, "draft", side_effect=broken), redirect_stdout(output):
+            result = verify.replay(show=True)
+        self.assertEqual(result["matched"], 2)
+        self.assertNotIn("untrusted", output.getvalue())
+        with (
+            patch.object(verify, "draft", side_effect=Reject("untrusted")),
+            self.assertRaises(Reject),
+        ):
+            verify.replay()
+        with patch.object(verify, "draft", side_effect=Reject("model")), self.assertRaises(Reject):
+            verify.replay()
+
+    def test_speaker_ids_are_consistent_distinct_and_fresh(self):
+        def same(view, detector):
+            result = draft(view)
+            for turn in result["turns"]:
+                turn["speaker"] = "Speaker " + "f" * 24
+            return result
+
+        with (
+            patch.object(verify, "draft", side_effect=same),
+            self.assertRaisesRegex(Reject, "metadata"),
+        ):
+            verify.replay()
+
+        def reused(view, detector):
+            result = draft(view)
+            result["turns"][0]["speaker"] = "Speaker " + "d" * 24
+            result["turns"][-1]["speaker"] = "Speaker " + "d" * 24
+            return result
+
+        with (
+            patch.object(verify, "draft", side_effect=reused),
+            self.assertRaisesRegex(ValueError, "reused"),
+        ):
+            verify.replay()
+
+    def test_checks_all_rebuilt_files_without_trusting_downloaded_paths(self):
+        def stage(root, *, supplement):
+            self.assertTrue(supplement)
+            (root / "dataset/data").mkdir(parents=True)
+            (root / "dataset/data/train.jsonl").write_bytes(b"one\n")
+            (root / "dataset/SHA256SUMS").write_bytes(b"checked locally")
+
+        with tempfile.TemporaryDirectory() as tmp, patch("research.pack.stage", side_effect=stage):
+            root = Path(tmp)
+            stage(root, supplement=True)
+            ds = root / "dataset"
+            verify.verify_dataset(ds)
+            for path in (ds / "data/extra.jsonl", ds / "unexpected"):
+                path.write_text("unknown")
+                with self.assertRaisesRegex(ValueError, "layout"):
+                    verify.verify_dataset(ds)
+                path.unlink()
+            original = ds / "data/train.jsonl"
+            target = root / "external"
+            original.rename(target)
+            original.symlink_to(target)
+            with self.assertRaises(ValueError):
+                verify.verify_dataset(ds)
+            original.unlink()
+            target.rename(original)
+            (ds / ".gitattributes").write_text("")
+            verify.verify_dataset(ds)
+            (ds / "data/train.jsonl").write_bytes(b"two\n")
+            with self.assertRaises(ValueError):
+                verify.verify_dataset(ds)
+            (ds / "data/train.jsonl").write_bytes(b"one\n")
+            (ds / "SHA256SUMS").write_text("../../other")
+            with self.assertRaises(ValueError):
+                verify.verify_dataset(ds)
+
+
+class ResearchInferenceTests(unittest.TestCase):
+    def test_bad_arguments_never_reach_loader_or_echo_arguments(self):
+        for module, args in (
+            ("infer", ["--size", "e2b", "--adapter", "canary"]),
+            ("verify", ["--size", "1b", "--size", "e2b", "--adapter", "canary"]),
+            ("verify", ["--expected-sha256", "canary"]),
+            ("verify", ["--dataset", " "]),
+            ("infer", ["--adapter", "", "--expected-sha256", "1" * 64, "--size", "e2b"]),
+            ("infer", ["--adapter", "canary", "--expected-sha256", "0" * 64, "--size", "unknown"]),
+        ):
+            result = subprocess.run(
+                [sys.executable, "-S", "-m", "research." + module, *args],
+                input=b"canary",
+                capture_output=True,
+                cwd=verify.ROOT,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn(b"canary", result.stdout)
+            self.assertFalse(result.stderr)
+
+    def test_ineligible_input_and_oversize_never_load_a_base(self):
+        args = Namespace(text=None, size="e2b", adapter=Path("fake"), expected_sha256="1" * 64)
+        with patch.object(infer, "model_session") as session:
+            for raw, reason in (
+                (b"." * (MAX_BYTES + 1), "size"),
+                ((verify.ROOT / "examples/decline.json").read_bytes(), "instruction"),
+            ):
+                with self.assertRaisesRegex(Reject, reason):
+                    infer.response(args, raw)
+            session.assert_not_called()
+
+    def test_late_fixture_corruption_prevents_any_inference_or_display(self):
+        original = verify.examples
+
+        def corrupt():
+            yield next(original())
+            raise ValueError("canary")
+
+        with (
+            patch.object(verify, "examples", side_effect=corrupt),
+            patch.object(verify, "model_session") as loader,
+            patch.object(verify, "write_result") as output,
+        ):
+            with self.assertRaises(ValueError):
+                verify.verify(
+                    Namespace(
+                        adapter=Path("missing"),
+                        expected_sha256="1" * 64,
+                        size="e2b",
+                        dataset=None,
+                        show=True,
+                    )
+                )
+        output.assert_not_called()
+        loader.assert_not_called()
+
+    def test_pressure_stops_before_the_next_model_call(self):
+        from research.resources import MemoryPressure
+
+        args = Namespace(adapter=Path("test"), expected_sha256="2" * 64, size="e2b", text="en")
+        detector = Mock()
+        detector.detect.return_value = []
+        check = Mock(side_effect=[None, MemoryPressure("test")])
+        with patch.object(infer, "model_session") as session:
+            session.return_value.__enter__.return_value = (detector, check)
+            with self.assertRaises(MemoryPressure):
+                infer.response(args, b"I can read it.\nI have not signed.\n")
+        self.assertEqual(check.call_count, 2)
+        detector.detect.assert_called_once_with("I can read it.")
+
+    def test_validate_context_before_reading_stdin(self):
+        argv = ["infer", "--size", "1b", "--adapter", "test", "--expected-sha256", "0" * 64]
+        for lang, version, error in [
+            ("en", SystemExit("private"), "unavailable"),
+            ("zz", None, "language"),
+        ]:
+            with (
+                patch("sys.argv", argv + ["--text", lang]),
+                patch("sys.stdin") as stdin,
+                patch.object(infer, "python_version", side_effect=version),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(infer.main(), 2)
+                self.assertEqual(json.loads(out.getvalue())["reason"], error)
+                stdin.buffer.read.assert_not_called()
+
+    def test_cli_text_and_closed_pipe(self):
+        detector = Mock()
+        detector.detect.return_value = []
+        args = Namespace(adapter=Path("fake"), expected_sha256="1" * 64, size="1b", text="en")
+        with patch.object(infer, "model_session") as loader:
+            loader.return_value.__enter__.return_value = (detector, lambda: None)
+            value = infer.response(args, b"I can pay $125.\nI did not agree.\n")
+        self.assertEqual(
+            [r["text"] for r in value["turns"]], ["I can pay [MONEY_HUNDREDS].", "I did not agree."]
+        )
+        self.assertEqual(len({r["speaker"] for r in value["turns"]}), 1)
+        with (
+            patch("sys.argv", ["verify"]),
+            patch.object(verify, "write_result", side_effect=BrokenPipeError),
+        ):
+            self.assertEqual(verify.main(), 2)
+        with (
+            patch("sys.argv", ["verify"]),
+            patch.object(verify, "verify", return_value={"mismatches": ["a"]}),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(verify.main(), 1)
+        with (
+            patch(
+                "sys.argv",
+                ["infer", "--size", "e2b", "--adapter", "test", "--expected-sha256", "5" * 64],
+            ),
+            patch("sys.stdin") as stdin,
+            patch.object(infer, "response", side_effect=SystemExit("private")),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            stdin.buffer.read.return_value = b"private"
+            self.assertEqual(infer.main(), 2)
+            self.assertEqual(
+                json.loads(out.getvalue()), {"status": "abstain", "reason": "unavailable"}
+            )
+
+    def test_runtime_failure_cannot_exit_successfully_or_expose_input(self):
+        for failure in (SystemExit("canary"), SystemExit(0), OSError("canary")):
+            out = io.StringIO()
+            with (
+                patch.object(verify, "verify", side_effect=failure),
+                patch("sys.argv", ["verify"]),
+                redirect_stdout(out),
+            ):
+                self.assertEqual(verify.main(), 2)
+            self.assertEqual(json.loads(out.getvalue()), {"status": "verification_failed"})

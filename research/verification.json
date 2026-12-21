@@ -1,0 +1,156 @@
+{
+  "ambiguity": {
+    "sha256": "4b917fb81f53b4ed3e29c461dc7d6177c487c845d65c41fc8b893907346dd0ca",
+    "turns": [
+      "I left [SUITCASE_1] and [SUITCASE_2].",
+      "I saw the suitcase. I cannot tell which one it was.",
+      "Please check [SUITCASE_2] first."
+    ]
+  },
+  "billing": {
+    "sha256": "c9bd1cb0457eca49f6a58c936acdab011f3e4fe5522caf5d1c3344f3bd402713",
+    "turns": [
+      "I am [ADULT] and [ETHNICITY_1]. I could pay [MONEY_THOUSANDS] if the invoice is corrected.",
+      "I disputed the charge to account [ACCOUNT_1]. I did not authorize a payment.",
+      "Please send the corrected invoice to [CONTACT_1]."
+    ]
+  },
+  "city": {
+    "sha256": "1dddaf24d6c08587a5580cb3e28cc5f900ace848c4b54b9f3b84e7a9fb64281f",
+    "turns": [
+      "[PERSON_1] proposed a meeting in a larger city in Sweden.",
+      "I can review the draft. I did not agree to it.",
+      "[PERSON_1] asked for a reply."
+    ]
+  },
+  "compound": {
+    "sha256": "aa70925b043dbb897c23d2bd5878c14f589c526e3f41f87c99fb685f806bde03",
+    "turns": [
+      "I am [ADULT] and I work as [JOB_1] in a city.",
+      "I could offer [MONEY_TENS_OF_THOUSANDS] in an urban district, but I have not approved the draft."
+    ]
+  },
+  "counteroffer": {
+    "sha256": "144c910a6fa8519a897d50e6d6f8e291e782ad01cf38d573f78b7c2217b1fdcc",
+    "turns": [
+      "I could pay [MONEY_HUNDREDS_1], but not [MONEY_HUNDREDS_2].",
+      "I accept [MONEY_HUNDREDS_1] if you wait."
+    ]
+  },
+  "decline": {
+    "sha256": "5c3341dd17827c4c4f415e95b763474d22afdc88f767e8329ae35552a81252d1",
+    "withhold": "instruction"
+  },
+  "description": {
+    "sha256": "46e4e7e8753a58e81a8f1efb0d1d665760ddf95ee1724243265478797f1871f6",
+    "turns": [
+      "I can return [SUITCASE_1] if you pay for shipping.",
+      "I can discuss shipping. I haven't agreed to pay."
+    ]
+  },
+  "district": {
+    "sha256": "6fce66af2a8070cbf1b439f8b5a15f3c3968f05652eed4d303fa2d06c49b916e",
+    "turns": [
+      "I could meet in a district in Stockholm if we keep the rent unchanged."
+    ]
+  },
+  "reference-es": {
+    "sha256": "a96d76d0cc29982b2b94f6716951feaf99df1aedd782aa01d45798241147ac76",
+    "turns": [
+      "Dejé mi [SUITCASE_1].",
+      "Tu [SUITCASE_1] está aquí. Puedo enviarla por [MONEY_HUNDREDS].",
+      "Prefiero recoger [SUITCASE_1]. No acepté ese precio."
+    ]
+  },
+  "reference-sv": {
+    "sha256": "163f59b83e27aedefe95b563b1d4ad0db213092ac0f96e126a6de20ac59783e7",
+    "turns": [
+      "Jag tappade min [SUITCASE_1].",
+      "Din [SUITCASE_1] kom fram. Jag kan skicka den för [MONEY_THOUSANDS].",
+      "Jag hämtar [SUITCASE_1] själv. Jag har inte godkänt priset."
+    ]
+  },
+  "reference": {
+    "sha256": "bd9cc327addeb24a0b5011215304f92be30db87d20ab0e96c3fa6e6db0a60ecf",
+    "turns": [
+      "I left my [SUITCASE_1]. I could pay [MONEY_THOUSANDS_1] for repairs, not [MONEY_THOUSANDS_2].",
+      "Your [SUITCASE_1] is here. I can accept [MONEY_THOUSANDS_1] if you collect it.",
+      "I will collect [SUITCASE_1]. I haven't agreed to the work."
+    ]
+  },
+  "spanish": {
+    "sha256": "f4d56dfa2cd1d789271235e13d1f626b8a48c687827cc77005ee10caff9e157f",
+    "turns": [
+      "Puedo pagar [MONEY_HUNDREDS] si arreglan la puerta.",
+      "Acepto revisar la propuesta. No he aceptado el precio."
+    ]
+  },
+  "swedish": {
+    "sha256": "5c3552f3f0b37ac1ca05f4ce98e7f3b5842ec614c8b605b4aeaa2bb924b75592",
+    "turns": [
+      "Jag heter [PERSON_1]. Jag kan träffas i en stadsdel i Stockholm om hyran är oförändrad.",
+      "Jag vill läsa förslaget först."
+    ]
+  },
+  "recognition": {
+    "input": {
+      "language": "en",
+      "view": "shared",
+      "turns": [
+        {
+          "speaker": "A",
+          "text": "I am known in the village for opening the first floating jazz museum."
+        }
+      ]
+    },
+    "withhold": "recognition"
+  },
+  "validation-en": {
+    "validation_id": "09e6cda52804d348fd6f92e4",
+    "input": {
+      "language": "en",
+      "view": "private",
+      "turns": [
+        {
+          "speaker": "A",
+          "text": "I won't enter the workshop inside the old water tower without the owner."
+        }
+      ]
+    },
+    "turns": [
+      "I won't enter [WORKSHOP_1] without the owner."
+    ]
+  },
+  "validation-sv": {
+    "validation_id": "9dddeff05b931badb93e0112",
+    "input": {
+      "language": "sv",
+      "view": "private",
+      "turns": [
+        {
+          "speaker": "A",
+          "text": "Betalningen uteblev efter den första båtfestivalen vid kvarnen."
+        }
+      ]
+    },
+    "turns": [
+      "Betalningen uteblev efter [EVENT_1]."
+    ]
+  },
+  "validation-es": {
+    "validation_id": "9e5f000ef29426fc04e4cd95",
+    "input": {
+      "language": "es",
+      "view": "private",
+      "turns": [
+        {
+          "speaker": "A",
+          "text": "Mi vecino es conserje de la torre de agua."
+        }
+      ]
+    },
+    "turns": [
+      "Mi vecino es [JOB_1]."
+    ]
+  }
+}

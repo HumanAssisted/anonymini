@@ -1,0 +1,142 @@
+"""One fictional view through a pinned local research adapter. Run from the checkout."""
+
+import io
+import json
+import os
+import re
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+from anonymini.__main__ import _Once, _Parser, _quiet_dependencies, _text_view
+from anonymini.pipeline import draft
+from anonymini.rules import screen_view
+from anonymini.schema import LANGUAGES, MAX_BYTES, Reject, parse, strict_json
+from evaluation.hardware import python_version
+
+
+def directory(text):
+    if not text.strip():
+        raise Reject("arguments")
+    return Path(text)
+
+
+def write_result(result):
+    """A single UTF-8 line even in a C locale. A broken pipe is a delivery failure."""
+    line = json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n"
+    if isinstance(sys.stdout, io.StringIO):
+        sys.stdout.write(line)
+        return
+    raw = memoryview(line.encode())
+    fd = sys.stdout.fileno()
+    while raw:
+        n = os.write(fd, raw)
+        if not n:
+            raise OSError("output closed")
+        raw = raw[n:]
+
+
+def model_arguments(parser):
+    parser.add_argument("--size", action=_Once, choices=("270m", "1b", "e2b"))
+    parser.add_argument("--adapter", type=directory, action=_Once, help="local adapter directory")
+    parser.add_argument("--expected-sha256", action=_Once, help="trusted adapter digest")
+
+
+def validate_arguments(args, *, optional=False):
+    fields = (args.adapter, args.size, args.expected_sha256)
+    if optional and all(v is None for v in fields):
+        return
+    if (
+        not isinstance(args.adapter, Path)
+        or args.size not in ("270m", "1b", "e2b")
+        or not isinstance(args.expected_sha256, str)
+        or not re.fullmatch("[0-9a-f]{64}", args.expected_sha256)
+    ):
+        raise Reject("arguments")
+
+
+@contextmanager
+def model_session(args):
+    """For a standalone CLI process. Do not mutate BLAS settings in an embedding host."""
+    validate_arguments(args)
+    python_version()
+    from .resources import THREADS, check_pressure, single_job
+
+    for name in THREADS:
+        os.environ[name] = "1"
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    with _quiet_dependencies(), single_job():
+        from evaluation.report import pin_replay
+
+        from .expanded import load_experiment
+
+        pin_replay()
+        # Unlike a fit, replay does not reserve any checkpoint space.
+        check_pressure()
+        # The caller chooses a known backbone. Never dispatch on a file's contents.
+        instance, _ = load_experiment(args.size, args.adapter, args.expected_sha256)
+        try:
+            check_pressure()
+            yield instance, check_pressure
+            check_pressure()
+        finally:
+            if args.size == "e2b":
+                instance.close()
+
+
+class Monitored:
+    """Stop between turns on resource pressure, without returning a partial view."""
+
+    def __init__(self, detector, check):
+        self.detector, self.check = detector, check
+
+    def detect(self, text):
+        self.check()
+        return self.detector.detect(text)
+
+
+def input_options(args):
+    python_version()
+    validate_arguments(args)
+    if args.text is not None and args.text not in LANGUAGES:
+        raise Reject("language")
+
+
+def response(args, raw):
+    input_options(args)
+    if len(raw) > MAX_BYTES:
+        raise Reject("size")
+    view = _text_view(raw, args.text) if args.text is not None else parse(strict_json(raw))
+    screen_view(view)
+    with model_session(args) as (detector, check):
+        return draft(view, Monitored(detector, check))
+
+
+def main():
+    parser = _Parser(prog="python -m research.infer", allow_abbrev=False)
+    model_arguments(parser)
+    parser.add_argument(
+        "--text", action=_Once, metavar="en|sv|es", help="one speaker, LF paragraphs"
+    )
+    try:
+        try:
+            args = parser.parse_args()
+        except SystemExit as exc:
+            return 0 if exc.code == 0 else 2
+        input_options(args)
+        result = response(args, sys.stdin.buffer.read(MAX_BYTES + 1))
+    except Reject as exc:
+        result = {"status": "abstain", "reason": str(exc)}
+    except (Exception, SystemExit):
+        result = {"status": "abstain", "reason": "unavailable"}
+    try:
+        write_result(result)
+    except (OSError, UnicodeError, ValueError):
+        return 2
+    return 0 if result["status"] == "review" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,178 @@
+"""Replay public fixtures offline. Only pinned fictional text can be displayed."""
+
+import hashlib
+import os
+import stat
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from anonymini.__main__ import _Once, _Parser
+from anonymini.audit import validate_envelope
+from anonymini.pipeline import draft
+from anonymini.schema import MAX_BYTES, Reject, parse, strict_json
+from evaluation.hardware import python_version
+
+from .infer import directory, model_arguments, model_session, validate_arguments, write_result
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = "4fdbb3ea94110f3cf8c5935ba1fb9b14b56ecb704e6c055c886f07324b82bf99"
+
+
+def checked(path, expected, limit=MAX_BYTES):
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("missing or non-regular fixture")
+        with open(path, "rb", opener=opener) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise ValueError("missing or oversized fixture")
+            data = stream.read(limit + 1)
+    except OSError:
+        raise ValueError("unreadable fixture") from None
+    if hashlib.sha256(data).hexdigest() != expected or len(data) > limit:
+        raise ValueError("fixture changed")
+    return data
+
+
+def examples(root=ROOT):
+    cases = strict_json(checked(root / "research/verification.json", EXAMPLES))
+    for name, expected in cases.items():
+        if "input" in expected:
+            data = expected["input"]
+        else:
+            path = root / "examples" / f"{name}.json"
+            data = strict_json(checked(path, expected["sha256"]))
+        yield name, data, parse(data), expected
+
+
+def replay(detector=None, *, show=False, root=ROOT, check=lambda: None):
+    return _replay(list(examples(root)), detector, show, check)
+
+
+def _replay(cases, detector, show, check):
+    """Compare exact text or an exact refusal, allowing only speaker IDs to vary."""
+    mismatches = []
+    count = 0
+    speakers = set()
+    for name, data, view, expected in cases:
+        if detector is None and "validation_id" in expected:
+            continue
+        check()
+        count += 1
+        try:
+            result = draft(view, detector)
+        except Reject as exc:
+            if str(exc) not in {
+                "age",
+                "ambiguous",
+                "amount",
+                "conflict",
+                "date",
+                "ineligible",
+                "instruction",
+                "meaning",
+                "obfuscated",
+                "recognition",
+                "residual",
+                "unsafe_markup",
+                "unsafe_unicode",
+                "unsupported_detail",
+            }:
+                raise
+            match = str(exc) == expected.get("withhold")
+        else:
+            texts = validate_envelope(view, result)
+            current = {t["speaker"] for t in result["turns"]}
+            if speakers & current:
+                raise ValueError("speaker ID reused")
+            speakers.update(current)
+            match = texts == expected.get("turns")
+        if not match:
+            mismatches.append(name)
+        if show:
+            # Never echo the result on a mismatch or print a value from an unchecked file.
+            target = expected.get("turns") or {"withhold": expected["withhold"]}
+            write_result({"example": name, "input": data, "expected": target, "matched": match})
+    return {"matched": count - len(mismatches), "total": count, "mismatches": mismatches}
+
+
+def verify_dataset(directory):
+    """Independently rebuild every published split and its card. Ignore local Hub metadata."""
+    from .pack import stage
+
+    if not directory.is_dir():
+        raise ValueError("missing dataset")
+    with TemporaryDirectory() as root:
+        output = Path(root) / "expanded"
+        stage(output, supplement=True)
+        dataset = output / "dataset"
+        # A Hub checkout can add its own local version-control and cache metadata.
+        # Only matching payload files are verified. Unknown paths never get opened.
+        for folder in [dataset, *(p for p in dataset.rglob("*") if p.is_dir())]:
+            source = directory / folder.relative_to(dataset)
+            allowed = {p.name for p in folder.iterdir()}
+            if folder == dataset:
+                allowed.update({".cache", ".git", ".gitattributes"})
+            if (
+                source.is_symlink()
+                or not source.is_dir()
+                or any(entry.name not in allowed for entry in source.iterdir())
+            ):
+                raise ValueError("unexpected dataset layout")
+        for expected in dataset.rglob("*"):
+            if expected.is_file():
+                # Only follow known paths from our checkout. Never trust names in a download.
+                checked(
+                    directory / expected.relative_to(dataset),
+                    hashlib.sha256(expected.read_bytes()).hexdigest(),
+                    expected.stat().st_size,
+                )
+
+
+def verify(args):
+    python_version()
+    validate_arguments(args, optional=True)
+    cases = list(examples())
+    if args.dataset is not None:
+        verify_dataset(args.dataset)
+    if args.adapter is None:
+        result = _replay(cases, None, args.show, lambda: None)
+    else:
+        with model_session(args) as (detector, check):
+            result = _replay(cases, detector, args.show, check)
+    result["method"] = args.size or "rules"
+    result["dataset_verified"] = args.dataset is not None
+    return result
+
+
+def main():
+    parser = _Parser(prog="python -m research.verify", allow_abbrev=False)
+    model_arguments(parser)
+    parser.add_argument(
+        "--show", action="store_true", help="show fixed fictional inputs and targets"
+    )
+    parser.add_argument(
+        "--dataset", type=directory, action=_Once, help="check expanded dataset directory"
+    )
+    try:
+        try:
+            args = parser.parse_args()
+        except SystemExit as exc:
+            return 0 if exc.code == 0 else 2
+        result = verify(args)
+    except (Exception, SystemExit):
+        result = {"status": "verification_failed"}
+    try:
+        write_result(result)
+    except (OSError, AttributeError, UnicodeError, ValueError):
+        return 2
+    if "mismatches" not in result:
+        return 2
+    return 1 if result["mismatches"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
