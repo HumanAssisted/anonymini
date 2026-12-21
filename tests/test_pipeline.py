@@ -178,6 +178,25 @@ class IdentityTests(unittest.TestCase):
         for text in ("Polish the table.", "All agreed. Polish the table."):
             self.assertEqual(render(text, detector=Guess()), [text])
 
+    def test_spanish_use_and_country_need_both_sides_of_the_word(self):
+        class Guess:
+            def detect(self, text):
+                start = text.casefold().index("usa")
+                return [Span(start, start + 3, "PLACE")]
+
+        for sample in (
+            "Ella usa el coche de su jefe.",
+            "¿Quién usa el coche?",
+            "Usa la puerta lateral.",
+            "El empleado usa esa clave para buscar el equipaje.",
+        ):
+            self.assertEqual(render(sample, language="es", detector=Guess()), [sample])
+        for country in ("usa", "Usa", "USA"):
+            source = f"En {country} el taller está cerrado."
+            self.assertEqual(
+                render(source, language="es"), ["En [PLACE_1] el taller está cerrado."]
+            )
+
     def test_sweden_context_places_in_each_language(self):
         self.assertTrue(set(CONTEXT_DISTRICTS).isdisjoint(CONTEXT_CITIES))
         for lang, lead, district, city in (

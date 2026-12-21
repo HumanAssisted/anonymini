@@ -2420,6 +2420,7 @@
     "EN_NAME": "hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den",
     "ES_COMPOUND": "^(?:(?:la|el|mi|tu|su|nuestr[oa]|vuestr[oa]|es[ae]|una?) +)?(caja de herramientas|estuche de (?:violín|guitarra|violonchelo)|silla de ruedas|banco de jardín)\\b",
     "ES_USE": "(?i) +(?:el|los|la|las|un|una|su|mis?|tus?|este|esta|ese|esa|eso|solo|siempre|también|para)\\b",
+    "ES_USE_LEAD": "(?i)(?:^|[.!?¡¿] *|\\b(?:él|ella|usted|alguien|nadie|qui[eé]n|(?:el|un) +(?:empleado|cliente|propietario|conductor)|(?:la|una) +(?:empleada|clienta|propietaria|conductora)) +)$",
     "FACT_PREFIX": "(?i)(?:on|in|for|of|at|i|på|under|vid|en|de|por|durante) +",
     "FALSE_SCALE": "(?i)(?:\\b|(?<=\\d))(?:[km][./-][^\\W\\d_]|grand +totals?\\b)",
     "FEATURE": "(?i)\\b(?:clasp|handle|grip|lining|lid|emblem|inlaid|engraved|painted|monogram\\w*|embroider\\w*|(?:skinn|läder|trä|mässings)?handtag(?:et|en)?|locket|spänne(?:t|n(?:a)?)?|fastsy(?:dd\\w*|tt)|broder\\w*|måla\\w*|graver\\w*|asa|cierre|hebilla|tapa|forro|bordad[ao]s?|pintad[ao]s?|grabad[ao]s?)\\b",

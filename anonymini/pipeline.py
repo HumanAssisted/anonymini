@@ -27,7 +27,6 @@ from .rules import (
     COUNTRY_NAMES,
     DISTRICT,
     EN_NAME,
-    ES_USE,
     GROUP,
     HANS_SUBJECT,
     MONTHS,
@@ -44,6 +43,7 @@ from .rules import (
     ordinary_uses,
     role_subject,
     screen_view,
+    spanish_use,
 )
 from .schema import LANGUAGES, Reject, Span, View, checked, clean
 
@@ -1146,8 +1146,7 @@ def grammatical_use(text, span, language):
     if (
         language == "es"
         and span.kind in {"PLACE", "PERSON", "ORG"}
-        and span.source(text) == "Usa"
-        and ES_USE.match(text[span.end :])
+        and spanish_use(text, span.start, span.end)
     ):
         return True
     if span.kind in {"PERSON", "ORG"} and role_subject(text, span, language):

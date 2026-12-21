@@ -732,5 +732,12 @@
   {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Podemos ir a Zaragoza ahora."}]},"output":["Podemos ir a una ciudad grande de España ahora."]},
   {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Vamos a Murcia."}]},"output":["Vamos a una ciudad grande de España."]},
   {"input":{"view":"shared","language":"en","turns":[{"speaker":"A","text":"They recognize me by the blue suitcase with a brass telescope in its handle and my laugh."}]},"reject":"recognition"},
-  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Man känner igen mig på den röda resväskan med en kompass i handtaget och mitt skratt."}]},"reject":"recognition"}
+  {"input":{"view":"shared","language":"sv","turns":[{"speaker":"A","text":"Man känner igen mig på den röda resväskan med en kompass i handtaget och mitt skratt."}]},"reject":"recognition"},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Ella usa el coche de su jefe."}]},"output":["Ella usa el coche de su jefe."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"¿Quién usa el coche?"}]},"output":["¿Quién usa el coche?"]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"Usa la puerta lateral."}]},"output":["Usa la puerta lateral."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"El empleado usa esa clave para buscar el equipaje."}]},"output":["El empleado usa esa clave para buscar el equipaje."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"En usa el taller está cerrado."}]},"output":["En [PLACE_1] el taller está cerrado."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"En Usa el taller está cerrado."}]},"output":["En [PLACE_1] el taller está cerrado."]},
+  {"input":{"view":"shared","language":"es","turns":[{"speaker":"A","text":"En USA el taller está cerrado."}]},"output":["En [PLACE_1] el taller está cerrado."]}
 ]

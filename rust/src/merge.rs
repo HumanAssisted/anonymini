@@ -6,7 +6,8 @@ use crate::{
     policy::{Policy, field, rx},
     references::{brands, joined_by_relation, ordinary_reference},
     rules::{
-        deterministic, hans_actor, literal_use, ordinary_uses, role_subject, without_possessive,
+        deterministic, hans_actor, literal_use, ordinary_uses, role_subject, spanish_use,
+        without_possessive,
     },
     schema::{Span, checked, clean, key},
 };
@@ -579,8 +580,7 @@ fn check_actor_changes(
 fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
     if lang == "es"
         && matches!(s.kind, "PLACE" | "PERSON" | "ORG")
-        && s.source(text) == "Usa"
-        && p.regex["ES_USE"].begins(&text[s.end..])?
+        && spanish_use(p, text, s.start, s.end)?
     {
         return Ok(true);
     }

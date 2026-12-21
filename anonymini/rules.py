@@ -1047,6 +1047,14 @@ NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 # A small set of name parts collides with Swedish or Spanish function
 # words. The English name detector still needs a separate person cue.
 EN_NAME = re.compile(r"hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den")
+# Spanish "usa" is also a verb. Require both its left grammatical
+# context and a following object cue. "en usa el ..." is still a place.
+ES_USE_LEAD = re.compile(
+    r"(?:^|[.!?¡¿] *|\b(?:él|ella|usted|alguien|nadie|qui[eé]n|"
+    r"(?:el|un) +(?:empleado|cliente|propietario|conductor)|"
+    r"(?:la|una) +(?:empleada|clienta|propietaria|conductora)) +)$",
+    re.I,
+)
 ES_USE = re.compile(
     r" +(?:el|los|la|las|un|una|su|mis?|tus?|este|esta|ese|esa|eso|solo|siempre|también|para)\b",
     re.I,
@@ -1211,6 +1219,14 @@ def proper_names(text, found, language):
             yield s
 
 
+def spanish_use(text, start, end):
+    return (
+        text[start:end] in ("usa", "Usa")
+        and ES_USE.match(text[end:]) is not None
+        and ES_USE_LEAD.search(text[:start]) is not None
+    )
+
+
 def deterministic(text, language="en"):
     if language == "en" and FOOD_ACTOR.search(text):
         raise Reject("ambiguous")
@@ -1221,12 +1237,7 @@ def deterministic(text, language="en"):
     for kind, pattern in COMPILED:
         for match in pattern.finditer(text):
             a, b = match.span("value" if "value" in pattern.groupindex else 0)
-            if (
-                kind == "PLACE"
-                and language == "es"
-                and text[a:b] == "Usa"
-                and ES_USE.match(text[b:])
-            ):
+            if kind == "PLACE" and language == "es" and spanish_use(text, a, b):
                 continue
             if kind == "ORG":
                 for prefix in re.finditer(r"\S+\s+", text[a:b]):

@@ -204,6 +204,12 @@ fn add(found: &mut Vec<Span>, s: Span) {
     }
 }
 
+pub(crate) fn spanish_use(p: &Policy, text: &str, a: usize, b: usize) -> Checked<bool> {
+    Ok(matches!(&text[a..b], "Usa" | "usa")
+        && p.regex["ES_USE"].begins(&text[b..])?
+        && p.regex["ES_USE_LEAD"].has(&text[..a])?)
+}
+
 pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Span>> {
     if lang == "en" && p.regex["FOOD_ACTOR"].has(text)? {
         return Err("ambiguous");
@@ -242,9 +248,7 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                         return Err("ambiguous");
                     }
                 }
-                "PLACE"
-                    if lang == "es" && raw == "Usa" && p.regex["ES_USE"].begins(&text[b..])? =>
-                {
+                "PLACE" if lang == "es" && spanish_use(p, text, a, b)? => {
                     continue;
                 }
                 "JOB" if clean(raw) == "manager" => continue,
