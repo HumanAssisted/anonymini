@@ -14,9 +14,10 @@ from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
 
 from .contextual import counts, outputs, revision
+from .decoding import observed
 from .diagnostics import development_model, vacant, write_new
 from .hardware import hardware, python_version
-from .score import request, run
+from .score import request
 
 PATH = Path(__file__).with_suffix(".jsonl")
 PIN = "43d3d70bec117ba6693da9bce2a87a3ad45567cd9954a398b6643124afd2d6e7"
@@ -55,6 +56,7 @@ def variant(row, long):
         "turns": [first + text + last],
         "anchors": [[a for a in (first, *anchors, last) if a.strip()]],
         "probes": probes,
+        "marks": [[(len(first) + a, len(first) + b) for a, b, _ in row["mentions"]]],
         "expect": "rewrite" if probes else "same",
     }
     return request(case), target, case
@@ -92,10 +94,19 @@ def cases():
 
 def assess(row, model, check):
     source, target, case = row
-    results = outputs(source, model, check) if model is not None else {"rules": run(source)}
+    audit = defaultdict(Counter)
+    results = (
+        outputs(source, model, check, marks=case["marks"], audit=audit)
+        if model is not None
+        else {"rules": observed(source, None, case["marks"], audit["rules"])}
+    )
     scores = {}
     for method, (out, reason) in results.items():
         row_counts = counts(out, target, case, False, reason)
+        row_counts.update(audit[method])
+        row_counts["incomplete_without_probe_hit"] = int(
+            row_counts["incomplete"] and not row_counts["exposed"]
+        )
         row_counts.update(clean=int(case["expect"] == "same"), marked=int(bool(case["probes"])))
         if reason:
             row_counts.update({"refusal_" + reason: 1})
@@ -113,7 +124,14 @@ def compare(model=None, check=lambda: None):
         for method, a in before.items():
             b = after[method]
             changes = Counter()
-            for key in ("exact", "exposed", "overedited", "lost_wording", "abstained"):
+            for key in (
+                "exact",
+                "exposed",
+                "incomplete",
+                "overedited",
+                "lost_wording",
+                "abstained",
+            ):
                 changes["new_" + key] = int(b[key] and not a[key])
                 changes["dropped_" + key] = int(a[key] and not b[key])
             changes["both_returned"] = int(a["returned_eligible"] and b["returned_eligible"])
@@ -134,7 +152,7 @@ def implementation(*, rules=False):
         *sorted((root / "anonymini").glob("*.py")),
         *(
             root / "evaluation" / name
-            for name in ("contextual.py", "score.py", "field.py", "diagnostics.py")
+            for name in ("contextual.py", "decoding.py", "score.py", "field.py", "diagnostics.py")
         ),
     ]
     return digest(

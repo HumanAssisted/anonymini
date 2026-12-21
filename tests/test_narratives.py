@@ -22,6 +22,10 @@ class NarrativeTests(unittest.TestCase):
                 self.assertEqual(source.turns[0].text == target[0], group == "clean")
             self.assertIn(short[0].turns[0].text, long[0].turns[0].text)
             self.assertEqual(short[2]["probes"], long[2]["probes"])
+            for request, _, case in (short, long):
+                self.assertEqual(
+                    [request.turns[0].text[a:b] for a, b in case["marks"][0]], case["probes"]
+                )
             targets += len(short[2]["probes"])
         self.assertEqual(len(counts_by_key), 9)
         self.assertEqual(set(counts_by_key.values()), {8})
@@ -70,6 +74,12 @@ class NarrativeTests(unittest.TestCase):
         for length in ("short", "long"):
             self.assertEqual(result["all"][length]["cases"], 72)
             self.assertEqual(result["all"][length]["marked"], 48)
+            values = result["all"][length]
+            self.assertEqual(values["probed_returns"], values["marked_returns"])
+            self.assertEqual(
+                values["returned_marks"],
+                values["covered_marks"] + values["partial_marks"] + values["untouched_marks"],
+            )
             self.assertEqual(result["clean"][length]["clean"], 24)
             self.assertEqual(
                 result["all"][length]["abstained"] + result["all"][length]["returned_eligible"], 72

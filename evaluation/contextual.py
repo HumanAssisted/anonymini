@@ -8,17 +8,18 @@ from pathlib import Path
 
 from anonymini.audit import probe_hits
 from anonymini.schema import Reject, parse
-from research.corpus import digest
+from research.corpus import annotations, digest
 from research.dialogues import LEDGER, view
 from research.dialogues import reviewed as dialogues
 from research.infer import model_arguments, validate_arguments
 from research.resources import runtime_limits
 from research.review import VALIDATION_REVIEW, reviewed, ticket
 
+from .decoding import observed
 from .diagnostics import development_model, vacant, write_new
 from .field import REASONS
 from .hardware import hardware, python_version
-from .score import fixtures, request, run, score
+from .score import fixtures, request, score
 from .utility import examples, labels_by_turn
 from .validation import _utility_probes, assessment
 
@@ -47,7 +48,9 @@ def cases():
                 "turns": [{"speaker": "A", "text": row["text"]}],
             }
         )
-        yield "paragraphs", paragraph, [ticket(row)["target"]], assessment(row), False
+        gold = assessment(row)
+        gold["marks"] = [[(s.start, s.end) for s in annotations(row)]]
+        yield "paragraphs", paragraph, [ticket(row)["target"]], gold, False
     for split, records in dialogues().items():
         for row in records:
             target = [t["target"] for t in row["turns"]]
@@ -62,6 +65,10 @@ def cases():
                     probes.append(phrase)
             source = view(row)
             gold = reference(source, target, probes)
+            gold["marks"] = [
+                [(m["start"], m["end"]) for m in turn["mentions"] if m["action"] == "replace"]
+                for turn in row["turns"]
+            ]
             yield "dialogues_" + split, source, target, gold, ambiguous
     for row in examples():
         source = request(row)
@@ -71,7 +78,7 @@ def cases():
         yield "dev", request(case), None, case, False
 
 
-def outputs(source, model, check):
+def outputs(source, model, check, *, marks=None, audit=None):
     from research import contextual
 
     try:
@@ -81,7 +88,15 @@ def outputs(source, model, check):
             raise
         # An unsafe input is screened before either strategy reaches the tagger.
         return dict.fromkeys(("greedy", "contextual"), (None, str(exc)))
-    return {name: run(source, contextual.Reader(source, spans)) for name, spans in versions.items()}
+    return {
+        name: observed(
+            source,
+            contextual.Reader(source, spans),
+            marks,
+            audit[name] if audit is not None else Counter(),
+        )
+        for name, spans in versions.items()
+    }
 
 
 def counts(out, target, case, ambiguous, reason=None):
@@ -125,10 +140,18 @@ def counts(out, target, case, ambiguous, reason=None):
 def compare(model, check):
     totals = defaultdict(lambda: defaultdict(Counter))
     for name, source, target, case, ambiguous in cases():
-        results = outputs(source, model, check)
+        audit = defaultdict(Counter)
+        marks = case.get("marks") if case else None
+        results = outputs(source, model, check, marks=marks, audit=audit)
         values = {
             k: counts(out, target, case, ambiguous, reason) for k, (out, reason) in results.items()
         }
+        if marks is not None:
+            for key, value in values.items():
+                value.update(audit[key])
+                value["incomplete_without_probe_hit"] = int(
+                    value["incomplete"] and not value["exposed"]
+                )
         before, after = values["greedy"], values["contextual"]
         changes = Counter()
         for key in (
@@ -136,6 +159,7 @@ def compare(model, check):
             "unsafe_return",
             "abstained",
             "exposed",
+            *(("incomplete",) if marks is not None else ()),
             "lost_wording",
             "overedited",
             "labels",
