@@ -166,9 +166,11 @@ impl<'a> Renderer<'a> {
                     days.insert(value.clone(), d);
                 }
                 if s.kind == "PLACE" {
+                    let surface = key(raw);
                     places.insert(place_key(
                         p,
-                        crate::rules::genitive_place(p, &value, &view.language).unwrap_or(&value),
+                        crate::rules::genitive_place(p, &surface, &view.language)
+                            .unwrap_or(&surface),
                     ));
                 }
                 if s.kind == "DETAIL"
@@ -290,6 +292,8 @@ impl<'a> Renderer<'a> {
                 }
             }
             "PLACE" => {
+                // Use the surface spelling before canonicalizing city aliases.
+                value = key(original);
                 let stem = if self.lang == "sv"
                     && value.ends_with('s')
                     && (p.city.contains_key(&value) || p.district.contains_key(&value))
@@ -808,7 +812,7 @@ mod tests {
         }
         let p = policy()?;
         let rows = include_str!("../tests/policy-predictions.jsonl");
-        assert_eq!(rows.lines().count(), 24);
+        assert_eq!(rows.lines().count(), 49);
         for (i, line) in rows.lines().enumerate() {
             let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
             let start = case.text.find(&case.mark).ok_or("offset")?;

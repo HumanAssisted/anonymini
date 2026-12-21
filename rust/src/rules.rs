@@ -134,11 +134,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         if value.ends_with("'s") {
             return Err("ambiguous");
         }
-        let opener = matches!(
-            (lang, value.as_str()),
-            ("sv", "bara" | "återbetalningen" | "ditt" | "din")
-                | ("es", "solo" | "sólo" | "se" | "tu")
-        );
+        let opener = matches!(lang, "es" | "sv") && p.local("OPENERS", lang)?.full(&value)?;
         let before = text[..s.start].trim_end();
         if p.non_names.contains(&value)
             || (opener
@@ -177,6 +173,13 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         let before = clean(&text[..s.start]);
         let value = clean(s.source(text));
         let parts: Vec<_> = value.split_whitespace().collect();
+        if lang == "sv"
+            && parts.len() > 1
+            && matches!(parts[0], "hans" | "sina")
+            && (before.trim().is_empty() || before.trim_end().ends_with(['.', '!', '?']))
+        {
+            return Err("ambiguous");
+        }
         if parts.len()>1 && p.events.contains(parts[parts.len()-1]){s.kind="EVENT";}
         else if parts.len()>1 && p.workplaces.contains(parts[parts.len()-1]){s.kind="ORG";}
         else if rx!(r"\b(?:in|near|to the city of|outside|i|nära|en|cerca de|desde) $").has(&before)? {s.kind="PLACE";}

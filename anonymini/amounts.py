@@ -94,7 +94,10 @@ _WORDS = _word_table()
 CURRENCY = _alternatives(_UNITS_BY_NAME)
 SCALE = _alternatives(_SCALES)
 NUMBER = r"(?:\d{1,3}(?:[., ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)"
-NUMBER_WITH_SCALE = rf"{NUMBER}(?: *(?:{SCALE})(?!\w))?"
+# The unit of speed in “m/s” and the words “grand total” are not
+# multipliers. Use the same decision before and after a currency.
+NON_SCALE = r"(?:m[./-][a-z]|grand +totals?\b)"
+NUMBER_WITH_SCALE = rf"{NUMBER}(?: *(?!{NON_SCALE})(?:{SCALE})(?!\w))?"
 MONEY_WORDS = (
     r"(?:(?:hundred|thousand|million|billion)(?: and)?|"
     r"(?:en +)?(?:miljon(?:er)?|miljard(?:er)?)|"
@@ -116,7 +119,8 @@ NUMERIC_MONEY = (
 # Spanish "un veinte por ciento" has an article before the number.
 WRITTEN_MONEY = (
     rf"\b(?!una? +(?!(?:mil|millón|{CURRENCY})\b))"
-    rf"(?:a +(?=hundred|thousand|million|billion))?{WRITTEN} (?:de +)?(?:{CURRENCY}|grand)(?!\w)"
+    rf"(?:a +(?=hundred|thousand|million|billion))?{WRITTEN}"
+    rf"(?:(?= +grand +totals?\b)| +(?:de +)?(?:{CURRENCY}|grand(?! +totals?\b))(?!\w))"
 )
 _PREFIX = re.compile(rf"(?P<sign>[+−-])?(?:(?P<unit>{CURRENCY}) *(?P<inner>[+−-])?(?=\d|[.,]\d))?")
 _SUFFIX = re.compile(rf"(?: +de)? *(?P<unit>{CURRENCY})$")
@@ -244,7 +248,7 @@ def amount(source: str) -> Amount:
 # A single unit may govern both ends of an interval. Keep the connector.
 # A shared multiplier ("3–5 million") is ambiguous and stays unsupported.
 _SCALE_TERM = rf"(?:{SCALE}|hundreds|thousands|millions|billions)"
-_TRAILING_SCALE = re.compile(rf"^ *(?!m[./-][a-z]|grand +total\b){_SCALE_TERM}\b", re.I)
+_TRAILING_SCALE = re.compile(rf"^ *(?!{NON_SCALE}){_SCALE_TERM}\b", re.I)
 RANGE_CONNECTOR = r"(?: *[-–—] *| +(?:to|or|till|eller|a|o) +)"
 _RANGE = re.compile(
     rf"(?<![\w.,])(?<!\w-)(?P<left>(?:(?P<prefix>{CURRENCY}) *)?{NUMBER})"

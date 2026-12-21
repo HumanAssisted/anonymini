@@ -77,8 +77,15 @@ CONTEXT_CITIES = "Västerås|Örebro|Linköping|Helsingborg|Jönköping|Lund|Nor
 CONTEXT_PLACES = {clean(name) for name in CONTEXT_CITIES + CONTEXT_DISTRICTS}
 CITY.update({clean(name): "sweden" for name in CONTEXT_CITIES})
 DISTRICT.update({clean(name): "Stockholm" for name in CONTEXT_DISTRICTS})
+
+
+def _place_pattern(name):
+    """Allow extra spaces without changing span offsets."""
+    return " +".join(map(re.escape, name.split()))
+
+
 _LOCAL_NAMES = "|".join(
-    re.escape(s) for s in sorted(CONTEXT_DISTRICTS + CONTEXT_CITIES, key=len, reverse=True)
+    _place_pattern(s) for s in sorted(CONTEXT_DISTRICTS + CONTEXT_CITIES, key=len, reverse=True)
 )
 
 
@@ -620,9 +627,9 @@ _ACCOUNT_CODE = rf"(?P<value>(?=[^\W\d_])(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
 _ACCOUNT_VALUE = rf"(?P<value>(?=[\w-]*\d)[\w-]+\b{_CODE_TAIL})"
 _ID_VALUE = _ACCOUNT_VALUE
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
-_KNOWN = "|".join(map(re.escape, PLACE_NAMES))
+_KNOWN = "|".join(map(_place_pattern, PLACE_NAMES))
 _ROUTE_END = rf"(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}|{_KNOWN})"
-_NAMED_DISTRICT = "|".join(re.escape(s) for s in CONTEXT_DISTRICTS if " " in s)
+_NAMED_DISTRICT = "|".join(_place_pattern(s) for s in CONTEXT_DISTRICTS if " " in s)
 # A following title-cased word may be a family or company name. A day
 # or a first-person clause can follow a place without creating a name.
 _LOCAL_END = (
@@ -721,10 +728,10 @@ PATTERNS = [
     ("AGE", r"\bAt +(?P<value>\d{1,3}),(?!\d)"),
     ("AGE", rf"\b{AGE_LEAD} +(?P<value>\d{{1,3}})\b(?![.,]\d| +\d{{3}}\b){NOT_QUANTITY}"),
     ("AGE", rf"\b(?P<value>\d{{1,3}})[ -]{AGE_SUFFIX}\b"),
-    ("MONEY", rf"(?<!\w){NUMBER} +grand\b"),
+    ("MONEY", rf"(?<!\w){NUMBER}(?:(?= +grand +totals?\b)| +grand\b(?! +totals?\b))"),
     (
         "MONEY",
-        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b",
+        rf"\b(?:owe|pay|paid|costs?|price of|salary of|debo|pagar|pagué|betala|betalade) +(?P<value>{NUMBER}[km])\b(?![./-][a-z])",
     ),
     ("DATE", r"\b(?:in|since|during|from|by|under|sedan|år|desde|en) +(?P<value>(?:19|20)\d{2})\b"),
     # A currency symbol is often omitted when the payment is already clear.
@@ -868,7 +875,7 @@ PATTERNS = [
         rf"(?<![\w-])(?P<value>(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}))"
         r"(?= +(?:ligger i Stockholm|är en stadsdel|is a district|is in Stockholm|es un barrio|se encuentra en Estocolmo)\b)",
     ),
-    ("PLACE", r"\b(?:" + "|".join(map(re.escape, PLACE_NAMES)) + r")\b"),
+    ("PLACE", rf"\b(?:{_KNOWN})\b"),
     (
         "ETHNICITY",
         rf"\b(?:{ETHNIC}){_NATIONAL_SUFFIX}\b",
@@ -984,13 +991,17 @@ Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig 
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted
 Keep Remind Then Later Next Finally Otherwise Inform Notify Thank Forward Consult
 Hos Före Under Inför Via Felet Kostnaden Skadan Bristen Problemet Förseningen Priset Åtgärden
-Be Meddela Kontakta Tacka Hälsa Därefter Sedan Annars Slutligen
+Be Meddela Kontakta Tacka Hälsa Därefter Sedan Annars Slutligen Besök Besökte Utforska
 Durante Entonces Luego Finalmente Avise Avisa Consulta Pregunte Dígale Comunica
 Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Sign Agree Approve Deny Confirm
 """.split()
 )
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
 PROPER = re.compile(rf"\b{CAP}\b")
+OPENERS = {
+    "sv": re.compile(r"bara|återbetalningen|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt"),
+    "es": re.compile(r"solo|sólo|se|tu|(?:nuestr|vuestr)[oa]s?"),
+}
 
 
 # A named festival or workplace should not add a fictitious participant.
@@ -1013,19 +1024,21 @@ WORKPLACES = set(
 # following noun supplies a location cue. An existing final s is part of
 # the name (Västerås, Paris). Keep country names out of the city renderer.
 _SV_KNOWN_STEM = "|".join(
-    re.escape(name) for name in PLACE_NAMES if name not in COUNTRY_NAMES and not name.endswith("s")
+    _place_pattern(name)
+    for name in PLACE_NAMES
+    if name not in COUNTRY_NAMES and not name.endswith("s") and name != "lyon"
 )
 _SV_LOCAL_STEM = "|".join(
-    re.escape(name if name.endswith("s") else name + "s")
-    for name in sorted(CONTEXT_PLACES, key=lambda x: (-len(x), x))
+    _place_pattern(name if name.endswith("s") else name + "s")
+    for name in sorted(CONTEXT_PLACES | {"lyon"}, key=lambda x: (-len(x), x))
 )
 SV_AREA_NOUN = re.compile(
     r" +(?:centrum|gator|hamn|kommun|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\b",
     re.I,
 )
 SV_GENITIVE = re.compile(
-    rf"(?<!\w)(?:(?:{_SV_KNOWN_STEM})s|(?=(?-i:[{UPPER}]))(?:{_SV_LOCAL_STEM})"
-    rf"(?={SV_AREA_NOUN.pattern}))(?!\w)",
+    rf"(?<!\w)(?:(?:{_SV_KNOWN_STEM})s|(?=(?-i:[{UPPER}]))"
+    rf"(?:(?:{_NAMED_DISTRICT})s|(?:{_SV_LOCAL_STEM})(?={SV_AREA_NOUN.pattern})))(?!\w)",
     re.I,
 )
 SWEDISH_BUSINESS = re.compile(
@@ -1062,9 +1075,7 @@ def proper_names(text, found, language):
             raise Reject("ambiguous")
         # A capitalized adverb at a sentence boundary may precede a name.
         # Keep these words available for explicit names or known aliases.
-        opener = (language == "sv" and value in {"bara", "återbetalningen", "ditt", "din"}) or (
-            language == "es" and value in {"solo", "sólo", "se", "tu"}
-        )
+        opener = language in OPENERS and OPENERS[language].fullmatch(value)
         if (
             value in NON_NAME_KEYS
             or opener
@@ -1084,6 +1095,15 @@ def proper_names(text, found, language):
             continue
         before = clean(text[: s.start])
         parts = clean(s.source(text)).split()
+        # “Hans” and “Sina” can be both a person's given name and
+        # a possessive. Do not silently expose a possible first name.
+        if (
+            language == "sv"
+            and len(parts) > 1
+            and parts[0] in {"hans", "sina"}
+            and (not before.strip() or before.rstrip()[-1] in ".!?")
+        ):
+            raise Reject("ambiguous")
         if len(parts) > 1 and parts[-1] in ACTIVITIES:
             yield Span(s.start, s.end, "EVENT")
         elif len(parts) > 1 and parts[-1] in WORKPLACES:

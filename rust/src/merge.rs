@@ -6,7 +6,7 @@ use crate::{
     policy::{Policy, field, rx},
     references::{joined_by_relation, ordinary_reference},
     rules::{deterministic, literal_use, ordinary_uses, role_subject, without_possessive},
-    schema::{Span, checked, clean},
+    schema::{Span, checked, clean, key},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -399,10 +399,18 @@ fn corroborate(
                         .split_whitespace()
                         .map(str::to_owned),
                 );
-            } else if matches!(s.kind, "PLACE" | "ORG")
-                && (view.turns.len() > 1 || p.context_places.contains(&value))
-            {
-                roles.entry(value).or_default().insert(s.kind);
+            } else if matches!(s.kind, "PLACE" | "ORG") {
+                let role = if s.kind == "PLACE" {
+                    let surface = key(&value);
+                    crate::rules::genitive_place(p, &surface, &view.language)
+                        .unwrap_or(&surface)
+                        .to_owned()
+                } else {
+                    value
+                };
+                if view.turns.len() > 1 || p.context_places.contains(&role) {
+                    roles.entry(role).or_default().insert(s.kind);
+                }
             }
         }
         for m in p.regex["PROPER"].all(text)? {
@@ -436,6 +444,13 @@ fn corroborate(
         {
             if people.contains(stem) || people.contains(&word) {
                 return Err("ambiguous");
+            }
+            if p.context_places.contains(stem) {
+                for (i, span, _) in &hits {
+                    if p.regex["SWEDISH_POSSESSION"].begins(&view.turns[*i].text[span.end..])? {
+                        return Err("ambiguous");
+                    }
+                }
             }
             word = stem.to_owned();
         }

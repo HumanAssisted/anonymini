@@ -112,7 +112,7 @@ def export():
         (
             rules,
             "POLICY INJECTION DISCLOSURE_REQUEST UNSAFE_STORY REPUTATION GROUPED_PRICE WRITTEN_AGE NOT_YET_ADULT "
-            "MINOR OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE ORIGIN_ROLE ORIGIN_WORD GROUP "
+            "MINOR OBFUSCATED BIRTH_CUE BIRTH_CALENDAR BIRTH_DATE OPENERS ORIGIN_WORD GROUP "
             "TRADE_AT_WORKPLACE RARE TRADES OCCASIONS PROPER PERSON_VERB SWEDISH_BUSINESS SWEDISH_SUBJECT SV_GENITIVE SV_AREA_NOUN "
             "_LANGUAGE_USE _FOOD_USE FOOD_ACTOR",
         ),
@@ -173,7 +173,7 @@ def export():
     filters = {
         amounts.NUMERIC_MONEY: r"[0-9]",
         amounts.WRITTEN_MONEY: _pattern(
-            re.compile(rf"{amounts.MONEY_WORDS} (?:de +)?(?:{amounts.CURRENCY}|grand)", re.I)
+            re.compile(rf"{amounts.MONEY_WORDS} +(?:de +)?(?:{amounts.CURRENCY}|grand)", re.I)
         ),
     }
 

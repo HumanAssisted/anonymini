@@ -22,3 +22,28 @@
 {"language":"en","text":"Your backpack is still wet.","mark":"Your backpack","kind":"ORG","output":"Your backpack is still wet."}
 {"language":"en","text":"I kept the bag with a missing clasp.","mark":"I kept the bag","kind":"PERSON","reject":"meaning"}
 {"language":"en","text":"I left my red chair with a carved pearl compass there too.","mark":"I left my","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Él dejó mi maleta Samsonite.","mark":"Él dejó mi maleta Samsonite","kind":"DETAIL","output":"Él dejó mi [SUITCASE_1]."}
+{"language":"es","text":"Ella guardó la maleta roja.","mark":"Ella guardó la maleta roja","kind":"DETAIL","output":"Ella guardó [SUITCASE_1]."}
+{"language":"es","text":"Me dio mi maleta Samsonite.","mark":"Me dio mi maleta Samsonite","kind":"DETAIL","output":"Me dio mi [SUITCASE_1]."}
+{"language":"es","text":"Vosotros guardasteis mi maleta Samsonite.","mark":"Vosotros guardasteis mi maleta Samsonite","kind":"DETAIL","output":"Vosotros guardasteis mi [SUITCASE_1]."}
+{"language":"es","text":"Ellas nos devolvieron la maleta Samsonite.","mark":"Ellas nos devolvieron la maleta Samsonite","kind":"DETAIL","output":"Ellas nos devolvieron [SUITCASE_1]."}
+{"language":"es","text":"Él me trajo la maleta Samsonite.","mark":"Él me trajo la maleta Samsonite","kind":"DETAIL","output":"Él me trajo [SUITCASE_1]."}
+{"language":"es","text":"Debió a Mira.","mark":"Debió a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Pagas a Mira.","mark":"Pagas a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Negaron a Mira.","mark":"Negaron a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Debí a Mira.","mark":"Debí a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Debes a Mira.","mark":"Debes a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Negaban a Mira.","mark":"Negaban a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Pagaste a Mira.","mark":"Pagaste a Mira","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I left Mira.","mark":"I left Mira","kind":"PERSON","reject":"meaning"}
+{"language":"sv","text":"Skyldigt hus.","mark":"Skyldigt hus","kind":"DETAIL","reject":"meaning"}
+{"language":"sv","text":"Jag såg Mira.","mark":"Jag såg Mira","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Vi Mira.","mark":"Vi Mira","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"$500 grand total.","mark":"$500 grand","kind":"MONEY","reject":"conflict"}
+{"language":"en","text":"$500 m/s.","mark":"$500 m","kind":"MONEY","reject":"conflict"}
+{"language":"en","text":"five hundred grand total.","mark":"five hundred grand","kind":"MONEY","reject":"conflict"}
+{"language":"sv","text":"Hennes Mira ringde.","mark":"Hennes Mira","kind":"PERSON","output":"Hennes [PERSON_1] ringde."}
+{"language":"sv","text":"Hans Mira ringde.","mark":"Hans Mira","kind":"PERSON","reject":"ambiguous"}
+{"language":"sv","text":"Hans ringde.","mark":"Hans","kind":"PERSON","output":"[PERSON_1] ringde."}
+{"language":"sv","text":"Sina ringde.","mark":"Sina","kind":"PERSON","output":"[PERSON_1] ringde."}
+{"language":"en","text":"I left my suitcase.","mark":"I left my suitcase","kind":"PERSON","reject":"meaning"}

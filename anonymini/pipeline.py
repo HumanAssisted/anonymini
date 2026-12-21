@@ -15,6 +15,7 @@ from .descriptions import (
     PRODUCT_HEAD,
     PRODUCT_MODIFIER,
     SELF_DESCRIPTION,
+    UPPER,
     detail_kind,
 )
 from .references import object_links, ordinary_reference, spans_joined_by_relation
@@ -50,11 +51,12 @@ PROTECTED = re.compile(
     r"promis(?:e[sd]?|ing)|lovar|lovat|lovades?|löften?|promet\w*|"
     r"ingen|inget|inga|ingenting|varken|utan|inte|nej|aldrig|vägr\w*|men|om|kanske|förslag\w*|godkän\w*|kan|får|"
     r"föresl(?:å|og|ag)\w*|erbjud\w*|erbjöd\w*|accepter\w*|avböj\w*|bestri[dt]\w*|bestred|återkall\w*|"
-    r"utkast\w*|samtyck\w*|betal\w*|skyldig[a]?|underteckn\w*|signer\w*|lovade|"
+    r"utkast\w*|samtyck\w*|betal\w*|skyldig[at]?|underteckn\w*|signer\w*|lovade|"
     r"propon\w*|propus\w*|propuest[ao]s?|ofre(?:c|zc)\w*|ofert[ao]s?|acuerd\w*|"
     r"acord(?:ar\w*|a(?:mos|steis|ste|ban?|bas|ndo|d[oa]s?)|emos|éis|é|ó)|cons(?:ient|int)\w*|"
-    r"aprob\w*|aprueb\w*|neg(?:ar|ué|ó|ado|ada|amos)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
-    r"pag(?:ar\w*|[oaéó]|amos|aron|ué|ues?|ad[oa]s?)|deb(?:[oe]|en|emos|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
+    r"aprob\w*|aprueb\w*|neg(?:ar\w*|u[ée]\w*|aste(?:is)?|ábamos|a(?:mos|ban?|bas|bais|ndo|d[oa]s?)|ó)|nieg\w*|retir(?:ar\w*|[oaeéó]|[ae]mos|aste|aron|ad[oa]s?)|cancel\w*|revoc\w*|"
+    r"pag(?:ar\w*|[oaéó]|as|an|áis|u[ée]\w*|aste(?:is)?|ábamos|a(?:mos|ban?|bas|bais|ndo|d[oa]s?))|"
+    r"deb(?:[oe]|es|en|emos|éis|í|ió|imos|ieron|iendo|iste(?:is)?|ía\w*|er\w*)|impugn\w*|reclam\w*|salvo|excepto|"
     r"nadie|nada|ning[uú]n[oa]?|jamás|tampoco|nunca|sin|pero|si|quizá|podría|puedo|puede|acept\w*|recha(?:z\w*|c[ée]\w*)|firm\w*|borrador)\b",
     re.I,
 )
@@ -181,8 +183,8 @@ FIXED_PHRASES = {
 FUNCTION_WORDS = set(
     """
 a an the in or and my your his her our their by of i we you it at on is was with through to for from as
-el la los las un una de en por para a al mi tu yo es su lo que con del nuestro nuestra vuestro vuestra
-en ett jag det den för med som min din hans hennes vår vårt deras och mitt ditt vi att du på är hos
+el la los las un una de en por para a al mi tu yo es su lo que con del nuestro nuestra vuestro vuestra nuestros nuestras vuestros vuestras
+en ett jag det den för med som min din hans hennes vår vårt våra deras er ert era sitt och mitt ditt vi att du på är hos
 """.split()
 )
 
@@ -203,12 +205,15 @@ CLAIM_INTRO = re.compile(
     r"^(?:(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
     r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
     r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
-    r"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +)|"
+    rf"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))|"
     r"(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
     r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)(?: +(?:mig|dig|er|oss|dem))? +"
-    r"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår|vårt|deras|er|ert|den|det|en|ett) +)|"
-    r"(?:(?:yo|tú|ella|él|nosotros) +)?(?:dejé|guardé|di|envié|presté|llevé|"
-    r"devolví|perdí|encontré|traje|compré|vi) +(?=(?:mi|tu|su|nuestr[oa]|vuestr[oa]|la|el|un|una) +))",
+    rf"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))|"
+    r"(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|le|nos|os|les) +)?"
+    r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
+    r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
+    r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
+    rf"(?=(?:mi|tu|su|nuestr[oa]|vuestr[oa]|la|el|un|una) +|(?-i:[{UPPER}])))",
     re.I,
 )
 
@@ -549,8 +554,12 @@ def corroborate(view, groups, literals):
             value = clean(s.source(turn.text))
             if s.kind == "PERSON":
                 people.update(value.removesuffix("'s").split())
-            elif s.kind in {"PLACE", "ORG"} and (len(view.turns) > 1 or value in CONTEXT_PLACES):
-                roles[value].add(s.kind)
+            elif s.kind in {"PLACE", "ORG"}:
+                if s.kind == "PLACE":
+                    value = name_key(value)
+                    value = genitive_place(value, view.language) or value
+                if len(view.turns) > 1 or value in CONTEXT_PLACES:
+                    roles[value].add(s.kind)
         for m in PROPER.finditer(turn.text):
             word = clean(m.group()).removesuffix("'s")
             if literals and term_stem(word, view.language) in literals:
@@ -567,8 +576,13 @@ def corroborate(view, groups, literals):
             occurrences[word].append((i, start, stop, middle))
     for word, hits in occurrences.items():
         stem = genitive_place(word, view.language)
-        if stem and "PLACE" in roles[stem] and word not in roles:
-            if stem in people or word in people:
+        if stem and "PLACE" in roles.get(stem, ()) and word not in roles:
+            if (
+                stem in people
+                or word in people
+                or stem in CONTEXT_PLACES
+                and any(SWEDISH_POSSESSION.match(view.turns[i].text, end) for i, _, end, _ in hits)
+            ):
                 raise Reject("ambiguous")
             word = stem
         if word in people or (view.language == "sv" and word + "s" in people):
@@ -784,7 +798,8 @@ class Renderer:
                 if span.kind == "DATE" and (day := calendar_day(value)):
                     self.days[value] = day
                 if span.kind == "PLACE":
-                    self.places.add(place_key(genitive_place(value, view.language) or value))
+                    surface = name_key(value)
+                    self.places.add(place_key(genitive_place(surface, view.language) or surface))
                 if (
                     span.kind == "DETAIL"
                     and PRODUCT_HEAD.match(turn.text[span.end :])
@@ -827,7 +842,9 @@ class Renderer:
             def lookup(key):
                 return FIXED_PHRASES[key][self.index]
 
-            value = place_key(original)
+            # Possession depends on the spelling in the text, not the
+            # canonical alias (“Londres” ends in s even though “London” does not).
+            value = name_key(original)
             stem = genitive_place(value, LANGUAGES[self.index])
             if (
                 LANGUAGES[self.index] == "sv"
@@ -840,6 +857,7 @@ class Renderer:
                 if len(self.places) > 1:
                     raise Reject("ambiguous")
                 return "stadsdelens" if stem in DISTRICT else "stadens"
+            value = place_key(original)
             broaden = bool(self.risks) or len(self.places) > 1
             if value in DISTRICT and self.distinguish_districts:
                 kind = "DISTRICT"

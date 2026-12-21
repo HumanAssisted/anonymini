@@ -274,7 +274,65 @@ impl Policy {
         if policy.kinds != KINDS || policy.seeds.iter().any(|(k, _, _)| *k >= KINDS.len()) {
             return Err("policy");
         }
+        policy.validate_tables()?;
         Ok(policy)
+    }
+
+    // These tables are compiled into the binary. Validate the relationships
+    // used by direct indexing before accepting any text.
+    fn validate_tables(&self) -> Checked<()> {
+        const RULES: &str =
+            "AMBIGUOUS_PREPOSITION ATTACHED_DETAIL BARE_REPLY BIRTH_CALENDAR BIRTH_CUE BIRTH_DATE
+            CLAIM_INTRO CLAUSE CONNECTOR CRAFT CURRENCY DAMAGE_CLAUSE DAMAGE_TAIL
+            DANGLING DISCLOSURE_REQUEST ES_COMPOUND FACT_PREFIX FEATURE FOOD_ACTOR
+            GROUP GROUPED_PRICE GROUPS HAS_ARTICLE HEAD_END IDENTIFIER IDENTIFIER_HEAD
+            IDENTIFIER_TAIL INJECTION LABEL MAY_DATE MINOR MINOR_SHORT MULTIPLIER
+            NAME_INTRO NAME_PART NOT_YET_ADULT NUMERIC OBFUSCATED ORIGIN_WORD ORNAMENT
+            OWNER PARTIAL PARTIAL_DESCRIPTION PERSON_VERB POLICY PRECEDING_OWNER PREFIX
+            PRODUCT_HEAD PRODUCT_MODIFIER PROPER PROTECTED QUOTED RANGE RANGE_LINK RARE
+            RELATIVE_LINK RELATIVE_VERB REPUTATION RESIDUAL ROLE SELF_DESCRIPTION
+            STORY_CUE STORY_REPLACED SUFFIX SURFACE SV_AREA_NOUN SV_COMPOUND
+            SV_DEFINITE SV_GENITIVE SV_PRE_MODIFIER SWEDISH_BUSINESS SWEDISH_POSSESSION
+            SWEDISH_SUBJECT TRADE_AT_WORKPLACE TRAILING_SCALE UNSAFE_STORY WRITTEN_AGE";
+        const LOCALIZED: &str =
+            "AFTER BRANDED BRAND_TAIL COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT
+            FEATURE_CUE FOOD_USE IMPERATIVE LANGUAGE_USE LUGGAGE MODIFIER OCCASIONS
+            OPENERS QUALIFIER REF SECOND_GENDER TRADES";
+        if RULES
+            .split_whitespace()
+            .any(|name| !self.regex.contains_key(name))
+            || LOCALIZED
+                .split_whitespace()
+                .any(|name| !self.localized.contains_key(name))
+            || ["en", "es", "sv"]
+                .iter()
+                .any(|&lang| !self.damage_words.contains_key(lang))
+            || ["area", "broad", "city", "district"]
+                .iter()
+                .any(|&name| !self.phrases.contains_key(name))
+            || ["dollar", "krona"]
+                .iter()
+                .any(|&name| !self.families.contains_key(name))
+            || self
+                .city
+                .values()
+                .any(|region| !self.countries.contains_key(region))
+        {
+            return Err("policy");
+        }
+        for (name, patterns) in &self.localized {
+            let languages: &[&str] = match name.as_str() {
+                "IMPERATIVE" => &["en", "sv"],
+                "MODIFIER" | "SECOND_GENDER" | "OPENERS" => &["es", "sv"],
+                _ => &["en", "es", "sv"],
+            };
+            if patterns.len() != languages.len()
+                || languages.iter().any(|&lang| !patterns.contains_key(lang))
+            {
+                return Err("policy");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -297,7 +355,34 @@ mod tests {
             "Swedish"
         );
         let long = format!("a suitcase Swedish{}end.", " ".repeat(800));
-        assert!(policy()?.regex["ORIGIN_ROLE"].match_at(&long, 2)?.is_none());
+        let origin = policy()?
+            .seeds
+            .iter()
+            .find(|(kind, rule, _)| {
+                KINDS[*kind] == "DETAIL"
+                    && rule.has("Swedish vendor") == Ok(true)
+                    && rule.has("Swedish food") == Ok(false)
+            })
+            .ok_or("missing origin rule")?;
+        assert!(origin.1.match_at(&long, 2)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn reject_incomplete_tables_before_serving_text() -> Checked<()> {
+        let mut p = Policy::parse()?;
+        let pattern = p.regex.remove("PROPER").ok_or("fixture")?;
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.regex.insert("PROPER".into(), pattern);
+        let label = p.countries.remove("sweden").ok_or("fixture")?;
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.countries.insert("sweden".into(), label);
+        p.validate_tables()?;
+        p.localized
+            .get_mut("OPENERS")
+            .ok_or("fixture")?
+            .remove("sv");
+        assert_eq!(p.validate_tables(), Err("policy"));
         Ok(())
     }
 
@@ -334,16 +419,15 @@ mod tests {
         assert!(p.local("SECOND_GENDER", "es")?.has("estuche")?);
         assert!(p.local("MODIFIER", "sv")?.begins(" färgen")?);
         assert!(p.local("MODIFIER", "es")?.begins(" camisa")?);
-        for (name, table) in &p.localized {
-            let langs: &[&str] = match name.as_str() {
-                "IMPERATIVE" => &["en", "sv"],
-                "MODIFIER" | "SECOND_GENDER" => &["es", "sv"],
-                _ => &["en", "es", "sv"],
-            };
-            assert_eq!(table.len(), langs.len(), "wrong size for {name}");
-            for &lang in langs {
-                assert!(table.contains_key(lang), "missing {name} for {lang}");
-            }
+        // Exercise both lazy anchor variants without making startup pay
+        // for forms that typical requests never use.
+        for pattern in p
+            .regex
+            .values()
+            .chain(p.localized.values().flat_map(|table| table.values()))
+        {
+            pattern.entire()?;
+            pattern.at_start()?;
         }
         assert!(p.regex["GROUPS"].full("1,200,300")?);
         assert!(!p.regex["GROUPS"].full("1,200.300")?);
