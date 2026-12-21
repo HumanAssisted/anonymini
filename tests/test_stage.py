@@ -56,7 +56,18 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as base:
             target = Path(base) / "bundle"
             (Path(base) / "private.txt").write_text("canary")
-            stage(target)
+            from unittest.mock import patch
+
+            from evaluation import role_overlap
+
+            with patch.object(role_overlap, "complete", wraps=role_overlap.complete) as screen:
+                stage(target)
+                screen.assert_called_once()
+                _, expanded, validation, items, previous = screen.call_args.args
+                self.assertEqual(
+                    (len(expanded), len(validation), len(items), len(previous["train"])),
+                    (12906, 207, 192, 2880),
+                )
             with self.assertRaises(FileExistsError):
                 stage(target)
             files = {str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()}

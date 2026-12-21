@@ -50,6 +50,57 @@ class TestRoles(unittest.TestCase):
                 self.assertEqual(set(by_age), {f"[AGE_{a}]" for a in roles.AGE_BANDS})
                 self.assertEqual(len(set(by_age.values())), 1)
 
+    def test_earlier_screen_binds_input_only_vocabulary_and_wording(self):
+        from unittest.mock import patch
+
+        from research.corpus import digest
+
+        sample = {
+            "text": "Alpha belongs to this group",
+            "topic": "name",
+            "focus": {"start": 0, "end": 5},
+        }
+        empty = digest([])
+        with patch.object(role_overlap, "EARLIER_FOUR", {"prior": empty}):
+            for other, error in (
+                ("Álpha came late.", "keyword"),
+                ("Who bélongs to this group?", "wording"),
+            ):
+                with self.subTest(other=other), self.assertRaisesRegex(ValueError, error):
+                    role_overlap.earlier_reserved({"prior": iter([sample])}, iter([other]))
+            checked = role_overlap.earlier_reserved({"prior": [sample]}, ["We left the hall."])
+            self.assertEqual(checked["prior"]["distinct_keywords"], 1)
+
+    def test_complete_reuses_validation_even_for_iterators(self):
+        from unittest.mock import patch
+
+        from evaluation import fresh
+
+        split = {"train": iter([1]), "validation": iter([2, 3])}
+
+        def consume(rows, *args):
+            for part in rows.values():
+                list(part)
+            return {}
+
+        with (
+            patch.object(role_overlap, "audit", side_effect=consume),
+            patch.object(privacy, "separate") as check,
+            patch.object(overlap, "evidence", return_value={}),
+            patch.object(role_overlap, "earlier_reserved", return_value={}),
+            patch.object(fresh, "cases", return_value=[]),
+        ):
+            role_overlap.complete(
+                split,
+                [0] * 12906,
+                [0] * 207,
+                [0] * 192,
+                {"train": [0] * 2880, "validation": [0] * 240},
+            )
+            self.assertEqual(check.call_count, 2)
+            for call in check.call_args_list:
+                self.assertEqual(call.kwargs["original_validation"], [0] * 207 + [2, 3])
+
     def test_all_frames_separate_from_prior_inputs(self):
         a = list(corpus.paragraphs("train")) + [x for x, _ in supplement.proposals()]
         b = list(corpus.paragraphs("validation"))

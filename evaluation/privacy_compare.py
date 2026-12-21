@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from anonymini.schema import LANGUAGES, strict_json
+from anonymini.schema import KINDS, LANGUAGES, strict_json
 from research import privacy, reasons, role_training, roles
 from research.corpus import SEED, digest
 from research.infer import CONTINUATIONS, MODELS
@@ -236,9 +236,13 @@ def role_results(r, rules):
             raw["role/" + role], rules, n=n, keep=n if role == "KEEP" else 0
         )
     same_totals({k: totals["all"][k] for k in by_role["ID"]}, by_role.values())
-    fields = "cases returned refused unchanged overedited"
+    # One Spanish control can trigger the age gate before detection.
+    # Preserve the reason for each refusal and all model false labels.
+    reasons = sorted("refused_" + cause for cause in challengers.REASONS)
+    flags = ["raw_flagged_" + kind for kind in KINDS]
+    fields = "cases returned refused unchanged overedited " + " ".join(reasons)
     if not rules:
-        fields += " raw_any_flagged raw_number_flagged raw_refused"
+        fields += " raw_any_flagged raw_number_flagged raw_refused " + " ".join(flags)
     controls = {}
     for lang in GROUPS:
         data = r["quantities"]
@@ -249,9 +253,18 @@ def role_results(r, rules):
             item["cases"] == n == item["returned"] + item["refused"]
             and item["unchanged"] + item["overedited"] == item["returned"]
         )
-        if not rules:
+        require(sum(item[k] for k in reasons) == item["refused"])
+        if rules:
+            require(item["overedited"] == 0)
+        else:
             require(
-                item["raw_number_flagged"] <= item["raw_any_flagged"] <= n - item["raw_refused"]
+                item["overedited"]
+                <= item["raw_number_flagged"]
+                <= item["raw_any_flagged"]
+                <= n - item["raw_refused"]
+                and max(item[k] for k in flags)
+                <= item["raw_any_flagged"]
+                <= sum(item[k] for k in flags)
             )
     same_totals(controls["all"], (controls[k] for k in LANGUAGES))
     return {"roles": totals, "by_role": by_role, "quantities": controls}
@@ -411,7 +424,11 @@ def compare(parents, fits, check, *, suite="all"):
         "contrasts": privacy.lineage(),
         "ownership_sha256": ownership.PIN,
         "retired_sha256": frontier.DATA_SHA,
-        **({"role_edition": roles.lineage(), "suite": "roles"} if suite == "roles" else {}),
+        **(
+            {"role_edition": roles.lineage(), "suite": "roles", "input_audit_sha256": audit_id}
+            if suite == "roles"
+            else {}
+        ),
         "inputs": ids,
         "schedules": designs,
         "runs": runs,

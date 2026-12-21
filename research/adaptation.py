@@ -315,7 +315,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                             "bio_loss": round(bio_loss.item(), 6),
                             (
                                 "weighted_context_loss"
-                                if context_weight
+                                if arm in role_training.ARMS
                                 else "weighted_reason_loss"
                             ): round(
                                 float(auxiliary_loss.detach())

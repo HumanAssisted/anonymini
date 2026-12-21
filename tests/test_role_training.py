@@ -237,6 +237,7 @@ class RoleTraining(unittest.TestCase):
             )
             return report, model.state_dict()
 
+        outcomes = {}
         for arm, objective in zip(
             role_training.ARMS, ("bio_row", "bio_token", "bio_token_plus_context"), strict=True
         ):
@@ -253,6 +254,7 @@ class RoleTraining(unittest.TestCase):
             original, weights = run(lambda: None)
             self.assertEqual(original["loss_objective"], objective)
             self.assertTrue(original["evaluated"])
+            outcomes[arm] = (original["mean_batch_loss"], weights)
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "resume.safetensors"
                 args.on_pressure = path
@@ -275,7 +277,18 @@ class RoleTraining(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "inconsistent role"):
                     run(lambda: None)
 
+        from itertools import combinations
+
+        for (loss_a, a), (loss_b, b) in combinations(outcomes.values(), 2):
+            self.assertNotEqual(loss_a, loss_b)
+            self.assertTrue(any(not torch.equal(a[k], b[k]) for k in a))
+
     def test_training_budgets_and_order_are_fixed(self):
+        import math
+
+        import torch
+
+        from anonymini.model import LABELS
         from research.review import TRAIN_REVIEW
         from research.train import prepare
 
@@ -284,13 +297,37 @@ class RoleTraining(unittest.TestCase):
         prior = privacy.reviewed()["train"]
         items = edge.reviewed_rows()
         expected = Counter({"en": 3840, "sv": 3840, "es": 3840})
-        a, weights, plan = role_training.schedule(base, split["train"], items, prior)
+        val, _ = prepare("validation")
+        a, weights, held, full = role_training.inputs(base, val, "roles_context", lambda: None)
+        self.assertIs(held, val)
+        self.assertEqual(full["objective"], role_training.objective("roles_context"))
+        self.assertEqual(
+            {k: v["folded_four_shared"] for k, v in full["overlap"]["earlier_reserved"].items()},
+            {"objects": 3, "prior": 6, "prior_validation": 1},
+        )
+        plan = {
+            k: v for k, v in full.items() if k not in ("arm", "objective", "overlap", "edition")
+        }
         self.assertEqual(len(a), 1440)
         self.assertEqual(plan["replay"], 8352)
         self.assertEqual(plan["role_batches"], 1056)
+        self.addCleanup(torch.set_num_threads, torch.get_num_threads())
+        torch.set_num_threads(1)
+        sizes = Counter()
         for batch in a:
-            widths = {r["focus_stop"] - r["focus_word"] for r in batch if "role" in r}
-            self.assertLessEqual(len(widths), 1)
+            widths = [r["focus_stop"] - r["focus_word"] for r in batch if "role" in r]
+            self.assertLessEqual(len(set(widths)), 1)
+            sizes[max(widths, default=0)] += 1
+            scores = torch.zeros(
+                (len(batch), max(len(row["labels"]) for row in batch), len(LABELS))
+            )
+            self.assertAlmostEqual(
+                role_training.context_loss(scores, batch).item(),
+                math.log(len(widths) or 1),
+                places=6,
+            )
+        self.assertEqual(sizes[0], 384)
+        self.assertGreater(sizes[3], 0)
         self.assertEqual(len(weights), 11520)
         self.assertEqual(Counter(r["language"] for b in a for r in b), expected)
         self.assertTrue(set(weights).isdisjoint(r["id"] for r in split["validation"]))

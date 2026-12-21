@@ -123,6 +123,110 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.verified_fit(r, parent, fit, designs, lambda: None)
 
+    def test_role_parent_and_three_fits_bind_schedule_training_and_output(self):
+        from evaluation import role_overlap
+        from research import adaptation, edge, privacy, role_training, roles
+        from research.resources import THREADS
+
+        audit = {"prior": 16425}
+        selection = dict.fromkeys(
+            ("train_sha256", "validation_sha256", "validation_review_sha256"), "c" * 64
+        )
+        selection.update(supplement=True, epoch=3, epochs=4, seed=1729)
+        rules = {
+            "size": "rules",
+            "scope": "development",
+            "suite": "roles",
+            "edition": privacy.lineage(),
+            "implementation": "stable",
+            "decoder": None,
+            "adapter_sha256": None,
+            "limits": {"device": "cpu", "threads": dict.fromkeys(THREADS, "1")},
+        }
+        parent = dict(
+            rules,
+            size="mbert",
+            decoder=report.CONTEXT_CONFIG,
+            selection=selection,
+            base="name",
+            base_revision="revision",
+            input_audit_sha256=digest(audit),
+            adapter_sha256="a" * 64,
+            validation={"exact": 19},
+            dialogue_validation={},
+            hardware={},
+            runtime={},
+            python="3.11.9",
+        )
+        fits = []
+        plans = {}
+        for i, (arm, obj) in enumerate(
+            zip(role_training.ARMS, ("bio_row", "bio_token", "bio_token_plus_context"), strict=True)
+        ):
+            design = {
+                "arm": arm,
+                "objective": role_training.objective(arm),
+                "edition": roles.lineage(),
+                "overlap": audit,
+            }
+            plan = {
+                k: parent[k]
+                for k in ("size", "limits", "decoder", "selection", "runtime", "hardware", "python")
+            }
+            plan.update(
+                seed=1729,
+                schedule=design,
+                scope="development-roles-v1",
+                context_edition=privacy.lineage(),
+                parent_sha256=parent["adapter_sha256"],
+            )
+            plans[arm] = plan
+            choice = dict(
+                selection, arm=arm, parent=parent["adapter_sha256"], plan_sha256=digest(plan)
+            )
+            r = dict(parent, selection=choice, adapter_sha256=str(i) * 64)
+            fit = {
+                "plan": plan,
+                "binding": digest(plan),
+                "loss_objective": obj,
+                "adapter_sha256": r["adapter_sha256"],
+                "validation": r["validation"],
+                "dialogue_validation": r["dialogue_validation"],
+            }
+            fits.append((r, fit))
+        with (
+            patch.object(report.challengers, "code", return_value="stable"),
+            patch.object(report.challengers, "validation", return_value=([], [])),
+            patch.object(report, "expected_base", return_value=("name", "revision")),
+            patch.object(report, "results", return_value={}),
+            patch.object(report, "role_results", return_value={}),
+            patch.object(report, "check_validation"),
+            patch.object(edge, "reviewed_rows"),
+            patch.object(privacy, "reviewed"),
+            patch.object(roles, "reviewed"),
+            patch.object(role_overlap, "complete", return_value=audit),
+            patch.object(
+                adaptation,
+                "inputs",
+                side_effect=lambda arm, *args: (None, None, None, plans[arm]["schedule"]),
+            ),
+            patch.object(
+                adaptation, "recipe", side_effect=lambda args, *rest: dict(plans[args.arm])
+            ),
+        ):
+            for trials in ([], fits):
+                result = report.compare([rules, parent], trials, lambda: None, suite="roles")
+                self.assertEqual(result["input_audit_sha256"], digest(audit))
+                self.assertEqual(len(result["runs"]), 2 + len(trials))
+            for r, fit in fits:
+                for row, changed in (
+                    (dict(r, suite="all"), fit),
+                    (dict(r, input_audit_sha256="0" * 64), fit),
+                    (r, dict(fit, loss_objective="other")),
+                ):
+                    with self.assertRaises(ValueError):
+                        report.verified_fit(row, parent, changed, {}, lambda: None)
+
     def test_one_triple_or_two_correct_rows_is_not_a_complete_group(self):
         # Six rows, two of each semantic role, only four exact.
         row = {
@@ -207,10 +311,51 @@ class ComparisonTests(unittest.TestCase):
             "quantities": {
                 "cases": 36,
                 "refused": 36,
-                "languages": {k: {"cases": 12, "refused": 12} for k in report.LANGUAGES},
+                "refused_residual": 35,
+                "refused_age": 1,
+                "languages": {
+                    k: {
+                        "cases": 12,
+                        "refused": 12,
+                        "refused_residual": 12 - int(k == "es"),
+                        "refused_age": int(k == "es"),
+                    }
+                    for k in report.LANGUAGES
+                },
             },
         }
-        self.assertEqual(report.role_results(score, True)["roles"]["all"]["refused"], 432)
+        summary = report.role_results(score, True)
+        self.assertEqual(summary["roles"]["all"]["refused"], 432)
+        self.assertEqual(summary["quantities"]["es"]["refused_age"], 1)
+        model = deepcopy(score)
+        for counter in model["roles"].values():
+            counter.update(raw_refused=counter["rows"], raw_fn=counter["marks"])
+        q = model["quantities"]
+        for item in [q, *q["languages"].values()]:
+            n = item["cases"]
+            item.update(
+                raw_flagged_MONEY=n,
+                raw_any_flagged=n,
+                raw_number_flagged=n,
+                returned=item["refused_residual"],
+                overedited=item["refused_residual"],
+                refused=item["refused_age"],
+                refused_residual=0,
+            )
+        model_summary = report.role_results(model, False)["quantities"]
+        self.assertEqual(model_summary["all"]["raw_flagged_MONEY"], 36)
+        self.assertEqual(model_summary["all"]["overedited"], 35)
+        self.assertEqual(model_summary["es"]["refused_age"], 1)
+        for field, val in (
+            ("raw_flagged_ID", 1),
+            ("raw_flagged_MONEY", 0),
+            ("refused_age", 0),
+            ("raw_number_flagged", 33),
+        ):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                report.role_results(dict(model, quantities=dict(q, **{field: val})), False)
+        with self.assertRaises(ValueError):
+            report.role_results(dict(score, quantities=q), True)
         for section in ("sv/surface", "en", "age", "role/ID"):
             bad = deepcopy(score)
             bad["roles"][section]["refused"] -= 1

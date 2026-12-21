@@ -35,8 +35,7 @@ def write_text(path, value):
 
 def contrast_data(root, base, validation, *, supplement):
     """Additional Hub configurations never change the default detector splits."""
-    from evaluation.overlap import evidence
-    from evaluation.role_overlap import audit
+    from evaluation.role_overlap import complete
 
     from . import edge, privacy, roles
     from .supplement import reviewed_rows as extension
@@ -54,18 +53,9 @@ def contrast_data(root, base, validation, *, supplement):
         or len({privacy.phrase_key(r["text"]) for r in all_rows}) != len(all_rows)
     ):
         raise Reject("contrast_inventory")
-    privacy.separate(
-        context["train"],
-        context["validation"],
-        base=[*base, *objects],
-        original_validation=validation,
-    )
-    # Only the approved synthetic rows below enter the drafts. Evaluation
-    # inputs are consulted locally to reject overlaps and never copied.
-    evidence({**context, "edge": objects})
-    audit(
-        role_rows, [*expanded, *objects, *context["train"]], [*validation, *context["validation"]]
-    )
+    # Apply the same exclusions as training, even to the smaller edition.
+    # No reserved inputs or answers are copied to a draft.
+    complete(role_rows, expanded, validation, objects, context)
     for name, module, splits in (
         ("privacy", privacy, context),
         ("objects", edge, {"train": objects}),
