@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from anonymini.rules import screen_view
-from anonymini.schema import Reject, checked
+from anonymini.schema import LANGUAGES, Reject, checked
 from research.corpus import digest
 from research.pack import offline, require_digest
 from research.resources import runtime_limits, single_job
@@ -15,7 +15,7 @@ from research.resources import runtime_limits, single_job
 from .diagnostics import budget, write_new
 from .field import REASONS, measure, prepare_view
 from .hardware import hardware, python_version
-from .sources import documents, fingerprint
+from .sources import CROSSWALK, documents, fingerprint
 
 # One document may contain several paragraphs. A bounded block may be retried after
 # memory pressure. Sample blocks retain integer counts in input order for paired
@@ -281,6 +281,75 @@ def implementation():
     )
 
 
+def check_part(part, mode, n, *, persisted=True):
+    """Reject unknown data or malformed numeric blocks before merging or resuming."""
+    from .compare import FIELDS, KIND_FIELDS, checked_counts
+
+    fields = {"scores", "refusals", "by_language", "by_kind", "parity", "timing"}
+    if persisted:
+        fields.add("peak_mib")
+    if mode != "batch":
+        fields.add("rows")
+    if (
+        not isinstance(part, dict)
+        or set(part) != fields
+        or any(not isinstance(part[k], dict) for k in fields - {"rows", "peak_mib"})
+        or persisted
+        and (type(part["peak_mib"]) is not int or part["peak_mib"] < 0)
+        or mode != "batch"
+        and (
+            not isinstance(part["rows"], list)
+            or len(part["rows"]) != n
+            or any(
+                not isinstance(row, list)
+                or len(row) != len(ROW)
+                or any(type(v) is not int or v < 0 for v in row)
+                for row in part["rows"]
+            )
+        )
+        or not part["by_kind"].keys() <= CROSSWALK.keys()
+        or not part["by_language"].keys() <= set(LANGUAGES)
+        or "all" not in part["scores"]
+    ):
+        raise ValueError("invalid sample block")
+    for counts in part["scores"].values():
+        checked_counts(counts, FIELDS | {"eligible_paragraphs"})
+    if part["scores"]["all"].get("documents") != n:
+        raise ValueError("invalid sample count")
+    for counts in part["by_kind"].values():
+        c = checked_counts(counts, KIND_FIELDS)
+        if not (
+            c["covered"] <= c["returned"] <= c["targets"]
+            and c["raw_covered"] <= c["raw_targets"] <= c["targets"]
+            and c["raw_typed_matches"] <= min(c["raw_typed"], c["raw_covered"])
+            and c["raw_typed"] <= c["raw_targets"]
+        ):
+            raise ValueError("invalid entity counts")
+    reasons = checked_counts(part["refusals"], REASONS)
+    combined = Counter()
+    for lang, counts in part["by_language"].items():
+        c = checked_counts(counts, REASONS)
+        group = Counter(part["scores"].get(lang, {}))
+        if sum(c.values()) != group["documents"] - group["returned"]:
+            raise ValueError("inconsistent language refusals")
+        combined.update(c)
+    if reasons != combined:
+        raise ValueError("inconsistent language refusals")
+    compared = {"compared", "changed_calls", "changed_traces", "changed_metrics"}
+    expected = {"sample": {"serial_us"}, "paired": {"serial_us", "batch_us"}, "batch": {"batch_us"}}
+    if set(part["timing"]) != expected[mode] or set(part["parity"]) != (
+        compared if mode == "paired" else set()
+    ):
+        raise ValueError("invalid sample mode")
+    checked_counts(part["timing"], expected[mode])
+    stats = checked_counts(part["parity"], compared)
+    if (
+        stats["changed_calls"] > stats["compared"]
+        or max(stats["changed_metrics"], stats["changed_traces"]) > n
+    ):
+        raise ValueError("invalid replay counts")
+
+
 def summarize(parts, mode, rules):
     from .compare import rates
 
@@ -314,6 +383,13 @@ def summarize(parts, mode, rules):
         overall["raw_complete"] + overall["detector_failed"] + overall["supplementary_failed"]
     )
     attempted = overall["detector_calls"] + overall["supplementary_calls"]
+    if sum(by_language.values(), Counter()) != reasons:
+        raise ValueError("inconsistent language refusals")
+    if (
+        attempted + overall["detector_failed"] + overall["supplementary_failed"]
+        > overall["eligible_paragraphs"]
+    ):
+        raise ValueError("unexpected detector activity")
     if rules:
         if completed or attempted:
             raise ValueError("unexpected detector activity")
@@ -482,14 +558,17 @@ def trial(args, model, meta, check, start_revision, docs, audit):
             block = read(path)
             if (
                 not isinstance(block, dict)
+                or set(block) != {"digest", "result"}
                 or not isinstance(block.get("result"), dict)
                 or block.get("digest") != digest([key, block["result"]])
             ):
                 raise ValueError("corrupted block")
             result = block["result"]
+            check_part(result, args.mode, len(part))
         else:
             result = block_results(part, model, args.mode, check)
             result["peak_mib"] = check()
+            check_part(result, args.mode, len(part))
             if implementation() != start_revision:
                 raise ValueError("diagnostic changed")
             write_new(path, {"digest": digest([key, result]), "result": result})

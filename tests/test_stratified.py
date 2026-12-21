@@ -108,6 +108,36 @@ class SampleTests(unittest.TestCase):
             self.assertNotIn("storage", repr(record))
             self.assertEqual(serial["refusals"], record["refusals"])
 
+    def test_replay_block_accounting_and_failed_attempts(self):
+        from evaluation.stratified import SHAPES, block_results, check_part, summarize
+
+        docs = [doc("I need storage space.")]
+        part = block_results(docs, NoSpans(), "paired", check)
+        part["peak_mib"] = 42
+        check_part(part, "paired", 1)
+        with patch.dict(SHAPES, paired=(1, 0, 0, 1, 1)):
+            summarize([part], "paired", False)
+            with (
+                patch.dict(part["by_language"], clear=True),
+                self.assertRaisesRegex(ValueError, "language"),
+            ):
+                summarize([part], "paired", False)
+            with (
+                patch.dict(part["scores"]["all"], detector_calls=1),
+                self.assertRaisesRegex(ValueError, "detector activity"),
+            ):
+                summarize([part], "paired", False)
+        for change in (
+            {"by_language": {"secret": {"size": 1}}},
+            {"by_language": {"en": {"other": 1}}},
+            {"parity": {"compared": 1}},
+            {"peak_mib": True},
+            {"rows": [[1] * 8]},
+            {"note": "unexpected"},
+        ):
+            with self.subTest(key=list(change)), self.assertRaises(ValueError):
+                check_part(part | change, "paired", 1)
+
     def test_screen_runs_before_inference(self):
         from evaluation.stratified import block_results
 

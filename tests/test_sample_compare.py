@@ -39,10 +39,38 @@ class SampleComparisons(unittest.TestCase):
         # If translations had been resampled separately, the interval would widen.
         self.assertEqual(result["effects"]["full"]["ci95_pp"], [0, 0])
         self.assertEqual(result["effects"]["incomplete"]["change_pp"], 50)
+        self.assertEqual(result["slices"]["sv"]["effects"]["full"]["ci95_pp"], [100, 100])
+        self.assertEqual(result["slices"]["en"]["effects"]["full"]["ci95_pp"], [-100, -100])
+        self.assertEqual(result["slices"]["maskera"]["support"]["positive"]["groups"], 2)
+        self.assertTrue(result["support"]["positive"]["few_or_dominant_groups"])
+        self.assertEqual(result["support"]["positive"]["max_group_share"], 0.5)
+        self.assertEqual(result["slices"]["screen_passed"]["effects"], result["effects"])
         self.assertIsNone(result["effects"]["negative_untouched"]["ci95_pp"])
         varied = compare_rows(docs, [refused] * 4, [good, good, exposed, exposed])
         self.assertEqual(varied["transitions"]["all"]["abstain_to_probe_return"], 2)
         self.assertEqual(varied["effects"]["full"]["ci95_pp"], [0, 100])
+
+    def test_negative_controls_and_runtime_contract(self):
+        from evaluation.sample_compare import compare_rows, report, unpack
+
+        with (
+            patch("unicodedata.unidata_version", "15.0.0"),
+            self.assertRaisesRegex(ValueError, "Unicode"),
+        ):
+            report(None, [], {})
+        row = doc("Can we talk?", source="maskera")
+        changed, same, rejected = [
+            unpack([0, 0, 1, 0, returned, 0, 0, 0, kept], row, True)
+            for returned, kept in ((1, 0), (1, 1), (0, 0))
+        ]
+        result = compare_rows([row] * 3, [changed, same, rejected], [same, changed, same])
+        transitions = result["transitions"]["all"]
+        self.assertEqual(transitions["both_negative_returned"], 2)
+        self.assertEqual(transitions["negative_gains"], 1)
+        self.assertEqual(transitions["negative_losses"], 1)
+        self.assertEqual(transitions["negative_untouched_gains"], 2)
+        self.assertEqual(result["singleton_strata"], 1)
+        self.assertIsNone(result["effects"]["incomplete"]["change_pp"])
 
     def test_outcomes_are_bound_to_docs_and_group_totals(self):
         from evaluation.sample_compare import checked_rows, unpack
@@ -60,6 +88,19 @@ class SampleComparisons(unittest.TestCase):
                 unpack(row, docs[0], True)
         with patch.dict(part["by_kind"], private={"targets": 0}), self.assertRaises(ValueError):
             checked_rows(part, docs, [True])
+        with (
+            patch.dict(part["by_kind"]["UNTYPED"], targets=2),
+            self.assertRaisesRegex(ValueError, "entity totals"),
+        ):
+            checked_rows(part, docs, [True])
+        with (
+            patch.dict(part["by_kind"]["UNTYPED"], covered=2),
+            self.assertRaisesRegex(ValueError, "entity counts"),
+        ):
+            checked_rows(part, docs, [True])
+        for key in ("rows", "scores", "by_kind", "by_language", "parity", "timing"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "sample block"):
+                checked_rows(part | {key: None}, docs, [True])
         part["scores"]["all"]["full"] += 1
         with self.assertRaisesRegex(ValueError, "sample totals"):
             checked_rows(part, docs, [True])
@@ -105,6 +146,7 @@ class SampleComparisons(unittest.TestCase):
                     )
                     meta.update(
                         seed=1729,
+                        epoch=3,
                         adapter_sha256=str(i) * 64,
                         limits=runtime_limits(),
                         train_sha256="a" * 64,
@@ -115,6 +157,12 @@ class SampleComparisons(unittest.TestCase):
             result = sample_compare.report(root, docs, {})
             self.assertEqual(len(result["paired"]), len(sample_compare.PAIRS))
             self.assertEqual(result["groups"], 2)
+            info = result["systems"]["e2b-expanded"]
+            self.assertTrue(info["supplement"])
+            self.assertEqual(info["parity"]["compared"], 2)
+            self.assertEqual(info["mode"], "paired")
+            self.assertIn("refusals_by_language", info)
+            self.assertEqual(len(result["sample_compare_sha256"]), 64)
             for bad in (docs[0].text, docs[1].text, "private_key", '"rows"', '"provenance"'):
                 self.assertNotIn(bad, json.dumps(result))
             headers = {
