@@ -13,31 +13,51 @@ const RANK: usize = 8;
 
 type Matrix = Array2<f32>;
 
+type LowRank = (Matrix, Matrix);
+
+pub(super) struct Updates {
+    query: Option<LowRank>,
+    value: Option<LowRank>,
+}
+
+impl Updates {
+    // Validate every adapter projection before opening the larger base file.
+    pub(super) fn load(adapter: &Weights<'_>, index: usize) -> Checked<Self> {
+        let read = |part: &str, out: usize| -> Checked<Option<LowRank>> {
+            if index < 15 {
+                return Ok(None);
+            }
+            let key = format!("encoder.base_model.model.layers.{index}.self_attn.{part}_proj");
+            Ok(Some((
+                adapter.matrix(&format!("{key}.lora_A.default.weight"), RANK, WIDTH)?,
+                adapter.matrix(&format!("{key}.lora_B.default.weight"), out, RANK)?,
+            )))
+        };
+        Ok(Self {
+            query: read("q", HEADS * HEAD)?,
+            value: read("v", HEAD)?,
+        })
+    }
+}
+
 struct Linear {
     weight: Matrix,
-    lora: Option<(Matrix, Matrix)>,
+    lora: Option<LowRank>,
 }
 
 impl Linear {
     fn load(
         base: &Weights<'_>,
-        adapter: &Weights<'_>,
         i: usize,
         part: &str,
         out: usize,
+        lora: Option<LowRank>,
     ) -> Checked<Self> {
-        let key = format!("model.layers.{i}.self_attn.{part}_proj");
-        let weight = base.matrix(&format!("{key}.weight"), out, WIDTH)?;
-        let lora = if i >= 15 && matches!(part, "q" | "v") {
-            let key = format!("encoder.base_model.{key}");
-            Some((
-                adapter.matrix(&format!("{key}.lora_A.default.weight"), RANK, WIDTH)?,
-                adapter.matrix(&format!("{key}.lora_B.default.weight"), out, RANK)?,
-            ))
-        } else {
-            None
-        };
-        Ok(Self { weight, lora })
+        let key = format!("model.layers.{i}.self_attn.{part}_proj.weight");
+        Ok(Self {
+            weight: base.matrix(&key, out, WIDTH)?,
+            lora,
+        })
     }
 
     fn forward(&self, input: &Matrix, output: &mut Matrix) {
@@ -170,14 +190,14 @@ pub(super) struct Block {
 }
 
 impl Block {
-    pub(super) fn load(base: &Weights<'_>, adapter: &Weights<'_>, i: usize) -> Checked<Self> {
+    pub(super) fn load(base: &Weights<'_>, updates: Updates, i: usize) -> Checked<Self> {
         let tensor = |part: &str| format!("model.layers.{i}.{part}.weight");
         let norm = |part: &str| Norm::load(base, &tensor(part), WIDTH);
         Ok(Self {
             input: norm("input_layernorm")?,
-            query: Linear::load(base, adapter, i, "q", HEADS * HEAD)?,
-            key: Linear::load(base, adapter, i, "k", HEAD)?,
-            value: Linear::load(base, adapter, i, "v", HEAD)?,
+            query: Linear::load(base, i, "q", HEADS * HEAD, updates.query)?,
+            key: Linear::load(base, i, "k", HEAD, None)?,
+            value: Linear::load(base, i, "v", HEAD, updates.value)?,
             q_norm: Norm::load(base, &tensor("self_attn.q_norm"), HEAD)?,
             k_norm: Norm::load(base, &tensor("self_attn.k_norm"), HEAD)?,
             output: base.matrix(&tensor("self_attn.o_proj"), WIDTH, HEADS * HEAD)?,

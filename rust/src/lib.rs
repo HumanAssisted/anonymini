@@ -96,6 +96,19 @@ fn draft(p: &policy::Policy, view: &View, model: &model::Tagger) -> Checked<Vec<
     render::render(p, view, &mut groups)
 }
 
+/// Nonblocking snapshot of a loaded worker. No text or model I/O is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SlotStatus {
+    /// The slot was available at the instant of the check.
+    Ready,
+    /// Another request currently holds the slot or the shared BLAS lock.
+    Busy,
+    /// A weight read or integrity check failed, or a mutex was poisoned.
+    /// Stop routing work here. Check the installation and replace this worker.
+    Unavailable,
+}
+
 /// One local CPU inference slot. Load once and reuse in a bounded worker.
 /// Sharing with Arc is safe. Concurrent calls to the same slot abstain with
 /// "busy". Run synchronous calls outside an async executor's core threads.
@@ -146,6 +159,17 @@ impl Anonymizer {
         })
     }
 
+    /// Inspect without waiting, taking a reservation or submitting a test request.
+    /// A ready slot can become busy before the next call. A poisoned global
+    /// OpenBLAS lock requires recycling the host process.
+    pub fn status(&self) -> SlotStatus {
+        match self.model.try_lock() {
+            Err(TryLockError::WouldBlock) => SlotStatus::Busy,
+            Err(TryLockError::Poisoned(_)) => SlotStatus::Unavailable,
+            Ok(model) => model.status(),
+        }
+    }
+
     /// Validate and process one complete typed view. Neither aliases nor
     /// inputs are cached across calls. The output still requires review.
     pub fn review(&self, view: &View) -> Outcome {
@@ -163,6 +187,11 @@ impl Anonymizer {
                 };
             }
         };
+        if model.failed() {
+            return Outcome::Abstain {
+                reason: "base_checkpoint",
+            };
+        }
         outcome(
             rules::screen_view(self.policy, view).and_then(|()| draft(self.policy, view, &model)),
         )
@@ -270,36 +299,37 @@ mod tests {
             ));
         }
         let bad = include_bytes!("../../examples/decline.json");
-        let graph = Architecture::Gemma4E2b;
-        for pin in [
-            "",
-            "invalid",
-            &"A".repeat(64),
-            &"0".repeat(63),
-            &"g".repeat(64),
-        ] {
+        for graph in [Architecture::Gemma4E2b, Architecture::MultilingualBert] {
+            for pin in [
+                "",
+                "invalid",
+                &"A".repeat(64),
+                &"0".repeat(63),
+                &"g".repeat(64),
+            ] {
+                assert!(matches!(
+                    Anonymizer::load_for(graph, missing, missing, pin),
+                    Err(LoadError("incompatible_adapter"))
+                ));
+            }
             assert!(matches!(
-                Anonymizer::load_for(graph, missing, missing, pin),
-                Err(LoadError("incompatible_adapter"))
+                Anonymizer::review_once_for(graph, missing, missing, "", b"{"),
+                Outcome::Abstain { reason: "schema" }
+            ));
+            let declined = schema::parse(bad).unwrap();
+            assert!(matches!(
+                Anonymizer::review_once_view_for(graph, missing, missing, "", &declined),
+                Outcome::Abstain {
+                    reason: "instruction"
+                }
+            ));
+            assert!(matches!(
+                Anonymizer::review_once_for(graph, missing, missing, &"0".repeat(64), view),
+                Outcome::Abstain {
+                    reason: "incompatible_adapter"
+                }
             ));
         }
-        assert!(matches!(
-            Anonymizer::review_once_for(graph, missing, missing, "", b"{"),
-            Outcome::Abstain { reason: "schema" }
-        ));
-        let declined = schema::parse(bad).unwrap();
-        assert!(matches!(
-            Anonymizer::review_once_view_for(graph, missing, missing, "", &declined),
-            Outcome::Abstain {
-                reason: "instruction"
-            }
-        ));
-        assert!(matches!(
-            Anonymizer::review_once_for(graph, missing, missing, &"0".repeat(64), view),
-            Outcome::Abstain {
-                reason: "incompatible_adapter"
-            }
-        ));
         let outcome = Anonymizer::review_once(missing, missing, bad);
         assert_eq!(
             serde_json::to_string(&outcome).unwrap(),
@@ -315,6 +345,7 @@ mod tests {
         let adapter = std::env::var_os("ANONYMINI_ADAPTER").unwrap();
         let runner = Anonymizer::load(&base, &adapter).unwrap();
         let raw = include_bytes!("../../examples/city.json");
+        assert_eq!(runner.status(), SlotStatus::Ready);
         let first = runner.review_json(raw);
         let second = runner.review(&schema::parse(raw).unwrap());
         let (Outcome::Review { turns: a }, Outcome::Review { turns: b }) = (first, second) else {
@@ -339,6 +370,7 @@ mod tests {
         ));
         {
             let _held = runner.model.lock().unwrap();
+            assert_eq!(runner.status(), SlotStatus::Busy);
             for lost in ["\u{fffc}", "\u{fffd}"] {
                 view.turns[1].text = lost.into();
                 assert!(matches!(
@@ -358,6 +390,7 @@ mod tests {
                 assert!(matches!(result, Outcome::Abstain { reason: "busy" }));
             });
         }
+        assert_eq!(runner.status(), SlotStatus::Ready);
         assert!(matches!(runner.review_json(raw), Outcome::Review { .. }));
         assert!(matches!(
             Anonymizer::load_pinned(&base, &adapter, &"0".repeat(64)),
@@ -370,6 +403,7 @@ mod tests {
             });
             assert!(failure.join().is_err());
         });
+        assert_eq!(runner.status(), SlotStatus::Unavailable);
         assert!(matches!(
             runner.review_json(raw),
             Outcome::Abstain {

@@ -172,8 +172,12 @@ pub(super) struct Lookup {
     failed: AtomicBool,
 }
 impl Lookup {
+    pub(super) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
     pub(super) fn gather(&self, ids: &[u32]) -> Checked<(Array2<f32>, Array2<f32>)> {
-        if self.failed.load(Ordering::Acquire) {
+        if self.failed() {
             return Err(ERROR);
         }
         let pair = self
@@ -212,15 +216,17 @@ fn unused_projections() -> HashMap<String, Vec<usize>> {
 }
 
 /// The integrity pass touches the entire checkpoint, including the unused
-/// vision and audio weights. Limit cache pollution on this descriptor only.
-/// Restore ordinary caching for row reads. Errors drop the private descriptor.
-fn sequential_scan(file: &File, enabled: bool) -> Checked<()> {
+/// vision and audio weights. Hint on this descriptor only. Linux before
+/// 6.3 can ignore NOREUSE. Some filesystems and sandboxes reject advice.
+/// Such failures may affect performance. Actual reads and verification
+/// still fail closed. Never evict another process's shared cache pages.
+fn sequential_scan(file: &File, enabled: bool) {
     #[cfg(target_os = "macos")]
-    rustix::fs::fcntl_nocache(file, enabled).map_err(|_| ERROR)?;
+    let _ = rustix::fs::fcntl_nocache(file, enabled);
     #[cfg(target_os = "linux")]
     {
         use rustix::fs::{Advice, fadvise};
-        fadvise(
+        let _ = fadvise(
             file,
             0,
             None,
@@ -229,12 +235,10 @@ fn sequential_scan(file: &File, enabled: bool) -> Checked<()> {
             } else {
                 Advice::Normal
             },
-        )
-        .map_err(|_| ERROR)?;
+        );
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = (file, enabled);
-    Ok(())
 }
 
 impl Pool {
@@ -244,7 +248,7 @@ impl Pool {
         if n != size {
             return Err(ERROR);
         }
-        sequential_scan(&file, true)?;
+        sequential_scan(&file, true);
         let mut reader = Stream {
             source: BufReader::with_capacity(CHUNK, file),
             sha: Sha256::new(),
@@ -302,7 +306,7 @@ impl Pool {
         {
             return Err(ERROR);
         }
-        sequential_scan(reader.source.get_ref(), false)?;
+        sequential_scan(reader.source.get_ref(), false);
         let lookup = Lookup {
             file: reader.source.into_inner(),
             tokens: tokens.ok_or(ERROR)?,
@@ -372,11 +376,21 @@ mod tests {
     use std::io::{Cursor, Seek, SeekFrom, Write};
 
     #[test]
-    fn sequential_hint_can_be_restored_on_the_same_descriptor() -> Checked<()> {
+    fn cache_hints_never_replace_file_verification() {
         let lookup = fixture(32);
-        sequential_scan(&lookup.file, true)?;
-        sequential_scan(&lookup.file, false)?;
-        Ok(())
+        sequential_scan(&lookup.file, true);
+        sequential_scan(&lookup.file, false);
+        assert!(lookup.gather(&[0]).is_ok());
+        #[cfg(target_os = "linux")]
+        {
+            // fadvise on a pipe returns ESPIPE.
+            let (read, _) = std::io::pipe().unwrap();
+            let fd: std::os::fd::OwnedFd = read.into();
+            let stream = File::from(fd);
+            assert!(rustix::fs::fadvise(&stream, 0, None, rustix::fs::Advice::NoReuse).is_err());
+            sequential_scan(&stream, true);
+            sequential_scan(&stream, false);
+        }
     }
 
     #[test]
@@ -435,9 +449,11 @@ mod tests {
         );
         assert!(lookup.layers.gather(&lookup.file, &[2], 1.).is_err());
         assert!(lookup.gather(&[0, 1]).is_ok());
+        assert!(!lookup.failed());
         writer.seek(SeekFrom::Start(4)).unwrap();
         writer.write_all(&[0, 0]).unwrap();
         assert_eq!(lookup.gather(&[0]), Err(ERROR));
+        assert!(lookup.failed());
         writer.seek(SeekFrom::Start(4)).unwrap();
         writer.write_all(&data[4..]).unwrap();
         assert_eq!(lookup.gather(&[0]), Err(ERROR));

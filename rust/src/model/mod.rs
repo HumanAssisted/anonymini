@@ -99,7 +99,6 @@ fn word_shape(text: &str, start: usize, end: usize) -> [bool; 5] {
 fn align(text: &str, pieces: &[(usize, usize)]) -> Checked<Vec<Word>> {
     let mut chars = text.char_indices().peekable();
     let mut words = Vec::new();
-    let mut j = 0;
     while let Some((start, ch)) = chars.next() {
         if ch.is_whitespace() {
             continue;
@@ -108,21 +107,28 @@ fn align(text: &str, pieces: &[(usize, usize)]) -> Checked<Vec<Word>> {
             while chars.next_if(|(_, c)| is_word(*c)).is_some() {}
         }
         let end = chars.peek().map_or(text.len(), |p| p.0);
-        while j < pieces.len() && pieces[j].1 < end {
-            j += 1;
-        }
-        if j >= pieces.len() || pieces[j].0 >= end {
-            return Err("alignment");
+        if words.len() >= MAX_TOKENS {
+            return Err("size");
         }
         words.push(Word {
             start,
             end,
-            column: j,
+            column: 0,
             shape: word_shape(text, start, end),
         });
     }
-    if words.is_empty() || words.len() > MAX_TOKENS {
+    if words.is_empty() {
         return Err("size");
+    }
+    let mut j = 0;
+    for word in &mut words {
+        while j < pieces.len() && pieces[j].1 < word.end {
+            j += 1;
+        }
+        if j >= pieces.len() || pieces[j].0 >= word.end {
+            return Err("alignment");
+        }
+        word.column = j;
     }
     Ok(words)
 }
@@ -207,6 +213,26 @@ impl Small {
 }
 
 impl Tagger {
+    pub(crate) fn failed(&self) -> bool {
+        matches!(&self.encoder, Encoder::E2b(graph) if graph.failed())
+    }
+
+    pub(crate) fn status(&self) -> crate::SlotStatus {
+        use crate::SlotStatus;
+        if self.failed() {
+            return SlotStatus::Unavailable;
+        }
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        if let Err(reason) = reserve_blas() {
+            return if reason == "busy" {
+                SlotStatus::Busy
+            } else {
+                SlotStatus::Unavailable
+            };
+        }
+        SlotStatus::Ready
+    }
+
     pub(crate) fn for_architecture(
         architecture: crate::Architecture,
         base: &Path,
@@ -256,16 +282,24 @@ impl Tagger {
         let params =
             Weights::new(&adapter_bytes, Dtype::F32, 24).map_err(|_| "incompatible_adapter")?;
         let classifier = Classifier::load(&params, WIDTH).map_err(|_| "incompatible_adapter")?;
+        let updates = (0..LAYERS)
+            .map(|i| gemma::Updates::load(&params, i))
+            .collect::<Checked<Vec<_>>>()
+            .map_err(|_| "incompatible_adapter")?;
+        drop(params);
+        drop(adapter_bytes);
         if !base.join("tokenizer.json").is_file() {
             return Err("base_checkpoint");
         }
         let data = weights::base(base)?;
         let (blocks, norm, offset) = {
             let base = Weights::new(&data, Dtype::BF16, 236).map_err(|_| "base_checkpoint")?;
-            let blocks = (0..LAYERS)
-                .map(|i| Block::load(&base, &params, i))
+            let blocks = updates
+                .into_iter()
+                .enumerate()
+                .map(|(i, layer)| Block::load(&base, layer, i))
                 .collect::<Checked<Vec<_>>>()
-                .map_err(|_| "incompatible_adapter")?;
+                .map_err(|_| "base_checkpoint")?;
             let norm =
                 Norm::load(&base, "model.norm.weight", WIDTH).map_err(|_| "base_checkpoint")?;
             (
@@ -276,8 +310,6 @@ impl Tagger {
             )
         };
         // Finish large checkpoint conversions before building the tokenizer.
-        drop(params);
-        drop(adapter_bytes);
         let embedding = weights::embeddings(data, offset);
         let tokenizer = weights::tokenizer(base).map_err(|_| "base_checkpoint")?;
         Ok(Self {
@@ -492,6 +524,11 @@ mod tests {
         assert_eq!(words[1].start, 5);
         assert_eq!(words[2].column, words[3].column);
         assert!(words[2].shape[2]);
+        assert!(matches!(align("short", &[]), Err("alignment")));
+        assert!(matches!(
+            align(&"a ".repeat(MAX_TOKENS + 1), &[]),
+            Err("size")
+        ));
     }
 
     #[test]

@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
-description = "Bounded local review drafts with pinned Gemma word taggers"
+description = "Bounded local review drafts with pinned Gemma or multilingual BERT taggers"
 repository = "https://github.com/HumanAssisted/anonymini"
 publish = false
 

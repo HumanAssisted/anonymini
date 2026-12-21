@@ -294,6 +294,10 @@ pub(super) struct Model {
 }
 
 impl Model {
+    pub(super) fn failed(&self) -> bool {
+        self.lookup.failed()
+    }
+
     pub(super) fn load(base: &Path, updates: Updates) -> Checked<Self> {
         let (lookup, mut pool) = Pool::load(&base.join("model.safetensors"))?;
         let mut blocks = Vec::with_capacity(LAYERS);

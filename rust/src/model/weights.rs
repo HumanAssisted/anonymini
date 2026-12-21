@@ -239,5 +239,22 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
         let params = Weights::new(&checked, Dtype::F32, 24).unwrap();
         assert!(super::super::Classifier::load(&params, super::super::WIDTH).is_ok());
+        for layer in 0..super::super::LAYERS {
+            assert!(super::super::gemma::Updates::load(&params, layer).is_ok());
+        }
+        let mut broken = checked;
+        let key = b"self_attn.v_proj.lora_A.default.weight";
+        let pos = broken.windows(key.len()).position(|w| w == key).unwrap();
+        broken[pos] = b'x';
+        let wrong = crate::hex(&Sha256::digest(&broken));
+        let dir = tmp_dir();
+        let path = dir.join("adapter.safetensors");
+        std::fs::write(&path, &broken).unwrap();
+        assert!(matches!(
+            super::super::Tagger::load(&dir, &dir, &wrong),
+            Err("incompatible_adapter")
+        ));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

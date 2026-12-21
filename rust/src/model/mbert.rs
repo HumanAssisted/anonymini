@@ -18,7 +18,7 @@ const VOCAB: usize = 119_547;
 const LAYERS: usize = 12;
 const ADAPTED: usize = 9;
 const TAP: usize = 7;
-const HIDDEN: usize = 3072;
+const HIDDEN: usize = 4 * WIDTH;
 const HEAD: usize = 64;
 const RANK: usize = 8;
 const MAX_POSITION: usize = 512;
@@ -101,11 +101,12 @@ impl Norm {
         })
     }
     fn apply(&self, x: &mut Matrix) {
+        let width = self.weight.len() as f64;
         for mut row in x.outer_iter_mut() {
             // Keep reduction error small across the twelve residual blocks.
-            let mean = row.iter().copied().map(f64::from).sum::<f64>() / WIDTH as f64;
+            let mean = row.iter().copied().map(f64::from).sum::<f64>() / width;
             row -= mean as f32;
-            let variance = row.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / WIDTH as f64;
+            let variance = row.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / width;
             row *= (variance + 1e-12).sqrt().recip() as f32;
             row *= &self.weight;
             row += &self.bias;
@@ -141,14 +142,14 @@ struct Workspace {
     scores: Matrix,
 }
 impl Workspace {
-    fn new(rows: usize) -> Self {
-        let hidden = || Matrix::zeros((rows, WIDTH));
+    fn new(rows: usize, width: usize) -> Self {
+        let hidden = || Matrix::zeros((rows, width));
         Self {
             query: hidden(),
             key: hidden(),
             value: hidden(),
             out: hidden(),
-            intermediate: Matrix::zeros((rows, HIDDEN)),
+            intermediate: Matrix::zeros((rows, 4 * width)),
             scores: Matrix::zeros((rows, rows)),
         }
     }
@@ -190,7 +191,7 @@ fn attend(
         let mut q = query.slice_axis_mut(Axis(0), rows);
         let k = key.slice_axis(Axis(0), rows);
         let v = value.slice_axis(Axis(0), rows);
-        for start in (0..WIDTH).step_by(HEAD) {
+        for start in (0..q.ncols()).step_by(HEAD) {
             let cols = Slice::from(start..start + HEAD);
             let mut out = q.slice_axis_mut(Axis(1), cols);
             let keys = k.slice_axis(Axis(1), cols);
@@ -324,14 +325,17 @@ impl Model {
         {
             return Err("alignment");
         }
-        let mut state = Matrix::zeros((ids.len(), WIDTH));
+        // The loader enforces WIDTH. Using the checked embedding width here
+        // lets the miniature regression exercise this same forward path.
+        let width = self.positions.ncols();
+        let mut state = Matrix::zeros((ids.len(), width));
         for p in paragraphs {
             for (position, index) in p.clone().enumerate() {
-                let start = ids[index] as usize * WIDTH * 4;
+                let start = ids[index] as usize * width * 4;
                 let mut row = state.row_mut(index);
                 for (target, bytes) in row
                     .iter_mut()
-                    .zip(self.words[start..start + 4 * WIDTH].as_chunks::<4>().0)
+                    .zip(self.words[start..start + 4 * width].as_chunks::<4>().0)
                 {
                     *target = f32::from_le_bytes(*bytes);
                 }
@@ -341,7 +345,7 @@ impl Model {
         }
         self.norm.apply(&mut state);
         let mut mid = None;
-        let mut work = Workspace::new(ids.len());
+        let mut work = Workspace::new(ids.len(), width);
         for (index, block) in self.blocks.iter().enumerate() {
             block.forward(&mut state, paragraphs, &mut work);
             if index + 1 == TAP {
@@ -357,7 +361,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bidirectional_attention_is_limited_to_one_paragraph_and_head() {
+    fn bidirectional_attention_is_limited_to_one_paragraph_and_head() -> Checked<()> {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        let _guard = super::super::reserve_blas()?;
         let mut q = Matrix::zeros((4, WIDTH));
         let k = q.clone();
         let mut v = q.clone();
@@ -371,6 +378,87 @@ mod tests {
         assert_eq!(q[[2, 0]], 8.);
         assert_eq!(q[[3, 0]], 8.);
         assert_eq!(q[[3, HEAD]], 0.);
+        Ok(())
+    }
+
+    // One 64-dimensional head per layer keeps this offline check small.
+    fn norm() -> Norm {
+        Norm {
+            weight: Array1::ones(HEAD),
+            bias: Array1::zeros(HEAD),
+        }
+    }
+
+    fn matrix(rows: usize, cols: usize, seed: usize) -> Matrix {
+        Matrix::from_shape_fn((rows, cols), |(i, j)| {
+            (((i * 7 + j * 3 + i * j + seed) % 29) as f32 - 14.) / 256.
+        })
+    }
+
+    fn block(index: usize) -> Block {
+        let linear = |out, input| Linear {
+            weight: matrix(out, input, index),
+            bias: Array1::from_elem(out, 0.001),
+        };
+        let low = || LowRank {
+            down: matrix(RANK, HEAD, index),
+            up: matrix(HEAD, RANK, index + 1),
+        };
+        Block {
+            query: linear(HEAD, HEAD),
+            key: linear(HEAD, HEAD),
+            value: linear(HEAD, HEAD),
+            attention: linear(HEAD, HEAD),
+            first: norm(),
+            up: linear(4 * HEAD, HEAD),
+            down: linear(HEAD, 4 * HEAD),
+            last: norm(),
+            update: (index >= ADAPTED).then(|| Updates {
+                query: low(),
+                value: low(),
+            }),
+        }
+    }
+
+    #[test]
+    fn encoder_resets_positions_and_applies_only_late_updates() -> Checked<()> {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(all(target_os = "linux", feature = "openblas"))]
+        let _guard = super::super::reserve_blas()?;
+        assert_eq!((LAYERS, TAP, ADAPTED), (12, 7, 9));
+        let mut model = Model {
+            words: matrix(110, HEAD, 3)
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect(),
+            positions: matrix(8, HEAD, 0),
+            token_type: Array1::zeros(HEAD),
+            norm: norm(),
+            blocks: (0..LAYERS).map(block).collect(),
+        };
+        let ids = [101, 3, 102, 101, 5, 8, 102];
+        let sections = [0..3, 3..7];
+        let (mid, last) = model.forward(&ids, &sections)?;
+        for rows in sections.clone() {
+            let input = &ids[rows.clone()];
+            let range = 0..input.len();
+            let (a, b) = model.forward(input, std::slice::from_ref(&range))?;
+            for (batch, one) in [(&mid, a), (&last, b)] {
+                let slice = batch.slice_axis(Axis(0), Slice::from(rows.clone()));
+                assert!((&slice - &one).iter().all(|v| v.abs() < 0.0005));
+            }
+        }
+        for layer in &mut model.blocks[ADAPTED..] {
+            assert!(layer.update.take().is_some());
+        }
+        let (same, base) = model.forward(&ids, &sections)?;
+        assert_eq!(same, mid);
+        assert!((&base - &last).iter().any(|x| x.abs() > 0.0001));
+        model.blocks.truncate(TAP);
+        let (_, early) = model.forward(&ids, &sections)?;
+        assert_eq!(early, mid);
+        assert_eq!(model.forward(&ids, &[0..2, 2..7]), Err("alignment"));
+        Ok(())
     }
 
     #[test]
