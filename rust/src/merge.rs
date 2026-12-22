@@ -61,7 +61,15 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
     if matches!(s.kind, "PERSON" | "PLACE" | "ORG") {
         for part in rx!(r"\S+\s+").all(&text[a..b])? {
             let token = part.as_str().trim().trim_end_matches('.');
-            if (s.kind == "PERSON" && prefix_name(p, token, lang)?)
+            if (s.kind == "PERSON"
+                && (prefix_name(p, token, lang)?
+                    || p.regex["FAMILY_LEAD"].begins(&text[a..b])?
+                    || lang == "en"
+                        && token.starts_with(char::is_uppercase)
+                        && p.regex["EN_DUAL"].full(token)?
+                        && !(matches!(token, "May" | "Will")
+                            && p.regex["EN_QUERY"].has(&text[..s.start + part.end()])?
+                            && p.regex["EN_REQUEST"].begins(&text[b..])?)))
                 || (matches!(s.kind, "PLACE" | "ORG")
                     && matches!(token, "El" | "La" | "Las" | "Los" | "De" | "Del" | "Den")
                     && text[s.start + part.end()..b].starts_with(char::is_uppercase))
@@ -153,6 +161,24 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
         if p.regex["CLAUSE_START"].has(before)? && !hans_actor(p, &text[a + 4..])? {
             return Err("ambiguous");
         }
+    }
+    if s.kind == "PERSON"
+        && lang == "en"
+        && text[a..b].starts_with(char::is_uppercase)
+        && p.regex["EN_DUAL"].full(&text[a..b])?
+    {
+        let before = clean(&text[..a]);
+        let after = clean(&text[b..]);
+        if p.regex["EN_CALENDAR"].has(&before)?
+            || p.regex["EN_MONTH_USE"].begins(&text[b..])?
+            || matches!(&text[a..b], "May" | "Will")
+                && rx!(r"^ +(?:i|we|you|they|he|she|it)\b").has(&after)?
+            || rx!(r"^ +(?:or|and) +(?:april|may|june|august)\b").has(&after)?
+                && rx!(r"\b(?:was|is|for) +$").has(&before)?
+        {
+            return Ok(None);
+        }
+        return Ok(Some(Span::new(a, b, s.kind)));
     }
     if s.kind == "PERSON" && prefix_name(p, &text[a..b], lang)? {
         if &text[a..b] == "Hans"

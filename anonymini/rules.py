@@ -18,6 +18,7 @@ from .amounts import (
 from .descriptions import (
     BY_NOUN,
     CAP,
+    DOUBLE_JOIN,
     NAME,
     NAME_JOIN,
     PERSON_VERB,
@@ -852,7 +853,7 @@ DURATION_ID = re.compile(rf"(?:{_ACCOUNT_CUE}|{_ID_CUE})$", re.I)
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
-_CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}} (?:de )?(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
+_CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}}(?: (?:de )?|(?:st|nd|rd|th)? +of +)(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
 # An explicit code wins even when it happens to look like a date.
 _EXPLICIT = rf"(?:(?: number| no\.?| nr)(?: is| är| es)?{_SEPARATOR}|(?: is| är| es)? *[#:][ :#-]*)"
 _NOT_TIME = rf"(?!(?:\d{{1,2}}{RANGE_CONNECTOR})?(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
@@ -907,7 +908,7 @@ EN_HOLDER = re.compile(
 ACTOR_CUE = {
     "en": re.compile(r"\b(?:ran|bumped|run|bump) +into +$"),
     "sv": re.compile(
-        r"\b(?:(?:träffade|mötte) +en|tillhör(?:de)? +(?:den|det|de)(?: +[^\W\d_]+ +eller)?) +$"
+        r"\b(?:(?:träffade|mötte) +en|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
     ),
     "es": re.compile(r"\b(?:dijo|preguntó|respondió|contestó|escribió) +$"),
 }
@@ -1082,7 +1083,7 @@ PATTERNS = [
     ),
     (
         "PERSON",
-        rf"\b(?:returned|borrowed|bought|taken|damaged|packed|delivered|collected) +by +(?P<value>(?-i:{NAME}))\b",
+        rf"\b(?:returned|borrowed|bought|taken|damaged|packed|delivered|collected) +by +(?P<value>(?-i:(?:{NAME_JOIN} +)?{NAME}))\b",
     ),
     # A named public event and a compound surname can share a connector.
     # Capture the complete title before considering possible name parts.
@@ -1124,7 +1125,7 @@ PATTERNS = [
     ),
     (
         "PERSON",
-        rf"\b(?:my name is|jag heter|heter|me llamo|mr\.?|mrs\.?|ms\.?|dr\.?|herr|fru|señor[a]?) +(?P<value>(?-i:{NAME}))\b",
+        rf"\b(?:my name is|jag heter|heter|me llamo|mr\.?|mrs\.?|ms\.?|dr\.?|herr|fru|señor[a]?) +(?P<value>(?-i:(?:{NAME_JOIN} +)?{NAME}))\b",
     ),
     (
         "PERSON",
@@ -1417,23 +1418,38 @@ ES_USE = re.compile(
 ES_USE_ACTOR = re.compile(rf" +(?:(?:no|nunca) +)?(?-i:usa){ES_USE.pattern}", re.I)
 ES_USE_PRONOUN = re.compile(r"\b(?:lo|la|los|las) +$", re.I)
 PROPER = re.compile(rf"\b{CAP}\b")
+FAMILY_LEAD = re.compile(rf"{DOUBLE_JOIN} +{CAP}\b")
 NAME_GAP = re.compile(rf" +(?:{NAME_JOIN} +)?")
 # A calendar word may be a given name. Require a clear person use.
 # A name containing a consent cue such as May still goes through PROTECTED.
 EN_DUAL = re.compile(r"April|May|June|August|Will", re.I)
 EN_CALENDAR = re.compile(
-    r"\b(?:in|during|throughout|last|next|early|late|month +of|beginning +of|end +of|\d{1,2}) +$"
+    r"\b(?:in|during|throughout|last|next|early|late|month +of|beginning +of|end +of|"
+    r"\d{1,2}(?:(?:st|nd|rd|th)? +of)?) +"
+    r"(?:(?:january|february|march|april|may|june|july|august|september|october|november|december) +(?:and|or|through|to) +)?$"
 )
+# Require a capitalized first addressee. 'I met in April and June'
+# contains two months, while 'I met April and June' can name two people.
 EN_ADDRESS = re.compile(
-    r"\b(?:met|asked|named|told|thanked|spoke +(?:to|with)|invited|emailed|called|contacted)"
-    r" +(?:(?:[^\W\d_]+ +){1,2}(?:and|or) +)?$"
+    rf"\b(?:saw +(?-i:{CAP}(?: +{CAP})?) +(?:and|or) +|"
+    r"(?:met|asked|named|told|thanked|spoke +(?:to|with)|invited|emailed|called|contacted|"
+    r"tell|invite|contact|call|ask|email|notify|remind|thank)"
+    rf""" +(?:(?:["“”«‘'] *)?(?-i:{CAP}(?: +{CAP})?)["“”»’']? +(?:and|or) +)?)"""
+    r"""(?:["“”«‘'] *)?$""",
+    re.I,
+)
+EN_TRANSFER = re.compile(r"\b(?:sent|gave|handed|showed|promised|forwarded|offered|owed) +$", re.I)
+EN_RECIPIENT = re.compile(r" +(?:an?|the|this|that|my|our|your|her|his|their|another) +", re.I)
+EN_MONTH_USE = re.compile(
+    r" +(?:as +(?:a|the|our) +(?:new +|better +)?(?:date|month|deadline)|(?:was|is|looks) +(?:a +)?(?:better|hot|cold|too +(?:late|early)))\b",
+    re.I,
 )
 EN_REPORTS = re.compile(
     rf"(?: +{CAP})? +(?:agreed|said|says|asked|disputes|confirmed|declined|called|paid|signed|refused|promised|offered|emailed|invited|thanked|responded|replied|wrote|objected)\b"
 )
-EN_QUERY = re.compile(rf"{_BOUNDARY}(?:Will|Can|Could|May|Did|Would|Should) +$")
+EN_QUERY = re.compile(rf"""{_BOUNDARY}(?:Will|Can|Could|May|Did|Would|Should) +(?:["“”«‘'] *)?$""")
 EN_REQUEST = re.compile(
-    r" +(?:sign|pay|accept|agree|reply|return|answer|confirm|call|send|respond|come|bring|meet|join)\b"
+    r"""["“”»’']? +(?:sign|pay|accept|agree|reply|return|answer|confirm|call|send|respond|come|bring|meet|join|help|attend|explain|visit|testify|wait|deliver|collect|review|verify|participate|receive|approve|refuse)\b"""
 )
 _POSSESSIVES = {
     "sv": r"min|mitt|mina|dina|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt",
@@ -1441,7 +1457,7 @@ _POSSESSIVES = {
 }
 OPENERS = {
     "en": re.compile(r"despite|unlike|except|perhaps|although|unless|besides"),
-    "sv": re.compile(rf"bara|tillhör(?:de)?|återbetalningen|{_POSSESSIVES['sv']}"),
+    "sv": re.compile(rf"bara|från|tillhör(?:de)?|återbetalningen|{_POSSESSIVES['sv']}"),
     "es": re.compile(rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}"),
 }
 # "Min TV" and "Mi Toyota" alone do not establish a new person.
@@ -1544,10 +1560,12 @@ def proper_names(text, found, language):
             language == "en"
             and EN_DUAL.fullmatch(s.source(text))
             and (
-                EN_ADDRESS.search(clean(text[: s.start]))
+                EN_ADDRESS.search(text[: s.start])
                 or EN_REPORTS.match(text[end:])
+                or (EN_QUERY.search(text[: s.start]) and EN_REQUEST.match(text[end:]))
+                or (EN_TRANSFER.search(text[: s.start]) and EN_RECIPIENT.match(text[end:]))
                 or (
-                    re.search(r"\bsaw +$", clean(text[: s.start]))
+                    re.search(r"\b(?:saw|from) +$", clean(text[: s.start]))
                     and PROPER.match(text[end:].lstrip(" "))
                 )
             )
@@ -1556,6 +1574,7 @@ def proper_names(text, found, language):
             m.start() in verbs
             or value in NON_NAME_KEYS
             and not dual
+            and not (s.source(text) == "De" and FAMILY_LEAD.match(text, s.start))
             and not (language == "en" and EN_NAME.fullmatch(value))
             or opener
             and text[end:].startswith(" ")
@@ -1572,9 +1591,11 @@ def proper_names(text, found, language):
             if (
                 NAME_GAP.fullmatch(gap)
                 or tail == "Van"
-                and gap.strip(" ") in {"den", "der"}
+                and gap.strip(" ") in {"den", "der", "de", "Den", "Der", "De"}
                 or tail == "Von"
-                and gap.strip(" ") == "der"
+                and gap.strip(" ") in {"der", "Der"}
+                or tail == "De"
+                and gap.strip(" ") in {"la", "las", "los", "La", "Las", "Los"}
             ):
                 s = Span(available.pop().start, end, "PERSON")
         available.append(s)
@@ -1624,7 +1645,11 @@ def proper_names(text, found, language):
                 language == "en"
                 and (
                     EN_DUAL.fullmatch(s.source(text))
-                    and (EN_ADDRESS.search(before) or EN_REPORTS.match(text[s.end :]))
+                    and (
+                        EN_ADDRESS.search(prior)
+                        or EN_REPORTS.match(text[s.end :])
+                        or (EN_TRANSFER.search(prior) and EN_RECIPIENT.match(text[s.end :]))
+                    )
                     or EN_QUERY.search(prior)
                     and EN_REQUEST.match(text[s.end :])
                 )

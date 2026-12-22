@@ -132,13 +132,21 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
     // Build compound surname aliases before visiting partial mentions.
     let mut families = HashSet::new();
     for name in &values {
-        if let Some(found) = p.regex["FAMILY_NAME"].exact(name)? {
+        let actor = name
+            .strip_suffix('s')
+            .filter(|stem| possessives.contains(name) && values.contains(*stem))
+            .unwrap_or(name);
+        if let Some(found) = p.regex["FAMILY_NAME"].exact(actor)? {
             let family = crate::policy::field(&found, "family")?.as_str();
+            let family = family
+                .strip_suffix('s')
+                .filter(|stem| possessives.contains(actor) && values.contains(*stem))
+                .unwrap_or(family);
             families.insert(family.to_owned());
             people
                 .entry(family.into())
                 .or_default()
-                .insert(name.clone());
+                .insert(actor.to_owned());
         }
     }
     let mut mentions = values.clone();
@@ -152,6 +160,14 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
     let mut stems = HashSet::new();
     let mut genitives = Vec::new();
     for name in &values {
+        if possessives.contains(name)
+            && let Some(stem) = name.strip_suffix('s')
+            && families.contains(stem)
+        {
+            let owners = people.get(stem).ok_or("ambiguous")?.clone();
+            people.entry(name.clone()).or_default().extend(owners);
+            continue;
+        }
         if families.contains(name) {
             continue;
         }
@@ -229,9 +245,9 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             if view.language == "en" && raw.chars().all(char::is_lowercase) {
                 let prior = clean(&text[..m.start]);
                 if (name == "al" && rx!(r"\bet +$").has(&prior)?)
-                    || (name == "min" && rx!(r"\b(?:a|one|per|few|\d+) +$").has(&prior)?)
+                    || (name == "min" && rx!(r"\b(?:a|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|per|few|\d+) +$").has(&prior)?)
                     || (matches!(name.as_str(), "den" | "page" | "bill" | "rose")
-                        && rx!(r"\b(?:the|this|that|a|my|our|your|his|her|their) +$")
+                        && rx!(r"\b(?:the|this|that|a|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$")
                             .has(&prior)?)
                 {
                     continue;

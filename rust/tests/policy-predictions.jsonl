@@ -192,3 +192,21 @@
 {"language":"en","text":"I saw April Rose.","mark":"April Rose","kind":"PERSON","output":"I saw [PERSON_1]."}
 {"language":"es","text":"Ana no pagó.","mark":"Ana no pagó","kind":"PERSON","reject":"meaning"}
 {"language":"es","text":"Rosa nunca pagó.","mark":"Rosa nunca pagó","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"From April Rose.","mark":"April Rose","kind":"PERSON","output":"From [PERSON_1]."}
+{"language":"en","text":"From May Reed.","mark":"May Reed","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I sent June the receipt.","mark":"June","kind":"PERSON","output":"I sent [PERSON_1] the receipt."}
+{"language":"en","text":"I invited the guests in April.","mark":"April","kind":"PERSON","output":"I invited the guests in April."}
+{"language":"en","text":"I met in April and June.","mark":"June","kind":"PERSON","output":"I met in April and June."}
+{"language":"en","text":"May I ask?","mark":"May","kind":"PERSON","output":"May I ask?"}
+{"language":"en","text":"Will you approve?","mark":"Will","kind":"PERSON","output":"Will you approve?"}
+{"language":"en","text":"They said de la Vega received it.","mark":"de la Vega","kind":"PERSON","output":"They said [PERSON_1] received it."}
+{"language":"es","text":"Por favor, avisa a De la Peña.","mark":"De la Peña","kind":"PERSON","output":"Por favor, avisa a [PERSON_1]."}
+{"language":"sv","text":"Från De la Vega.","mark":"De la Vega","kind":"PERSON","output":"Från [PERSON_1]."}
+{"language":"en","text":"Did August agree?","mark":"August","kind":"PERSON","output":"Did [PERSON_1] agree?"}
+{"language":"en","text":"I sent Will a reminder.","mark":"Will","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"It was May or June.","mark":"May","kind":"PERSON","output":"It was May or June."}
+{"language":"en","text":"In August we have a break.","mark":"August","kind":"PERSON","output":"In August we have a break."}
+{"language":"en","text":"I want April as the new date.","mark":"April","kind":"PERSON","output":"I want April as the new date."}
+{"language":"en","text":"May I pay?","mark":"May I","kind":"PERSON","output":"May I pay?"}
+{"language":"en","text":"Will Alice sign?","mark":"Will Alice","kind":"PERSON","output":"Will [PERSON_1] sign?"}
+{"language":"en","text":"I saw Will Jones.","mark":"Will Jones","kind":"PERSON","reject":"meaning"}

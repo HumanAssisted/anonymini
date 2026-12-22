@@ -36,7 +36,11 @@ from .rules import (
     EN_CALENDAR,
     EN_DUAL,
     EN_HOLDER,
+    EN_MONTH_USE,
     EN_NAME,
+    EN_QUERY,
+    EN_REQUEST,
+    FAMILY_LEAD,
     GROUP,
     HANS_OWNERS,
     HANS_SUBJECT,
@@ -301,7 +305,23 @@ def refine(text, s, language=None):
     if s.kind in {"PERSON", "PLACE", "ORG"}:
         for part in re.finditer(r"\S+\s+", text[a:b]):
             token = part.group().strip().rstrip(".")
-            if (s.kind == "PERSON" and prefix_name(token, language)) or (
+            if (
+                s.kind == "PERSON"
+                and (
+                    prefix_name(token, language)
+                    or FAMILY_LEAD.match(text, a, b)
+                    or (
+                        language == "en"
+                        and token[:1].isupper()
+                        and EN_DUAL.fullmatch(token)
+                        and not (
+                            token in {"May", "Will"}
+                            and EN_QUERY.search(text[: s.start + part.end()])
+                            and EN_REQUEST.match(text, b)
+                        )
+                    )
+                )
+            ) or (
                 s.kind in {"PLACE", "ORG"}
                 and token in {"El", "La", "Las", "Los", "De", "Del", "Den"}
                 and text[s.start + part.end() : b][:1].isupper()
@@ -382,6 +402,19 @@ def refine(text, s, language=None):
         before = text[:a].rstrip()
         if CLAUSE_START.search(before) and not hans_actor(text, a + 4):
             raise Reject("ambiguous")
+    if s.kind == "PERSON" and language == "en" and value[:1].isupper() and EN_DUAL.fullmatch(value):
+        if (
+            EN_CALENDAR.search(clean(text[:a]))
+            or EN_MONTH_USE.match(text, b)
+            or (
+                value in {"May", "Will"}
+                and re.match(r" +(?:i|we|you|they|he|she|it)\b", clean(text[b:]))
+            )
+            or re.match(r" +(?:or|and) +(?:april|may|june|august)\b", clean(text[b:]))
+            and re.search(r"\b(?:was|is|for) +$", clean(text[:a]))
+        ):
+            return None
+        return Span(a, b, s.kind)
     if s.kind == "PERSON" and prefix_name(value, language):
         if value == "Hans" and language == "sv" and SWEDISH_POSSESSION.match(text, b):
             # A capitalized owner and a given name can coincide.
@@ -457,7 +490,7 @@ def refine(text, s, language=None):
 # A day before "may" needs a year to distinguish it from "15 may refuse".
 # Do not relax the auxiliary-verb guard on ambiguous bare phrases.
 MAY_DATE = re.compile(
-    r"(?:may +(?:\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:,? +\d{4})?)|\d{1,2} +may +\d{4})"
+    r"(?:may +(?:\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:,? +\d{4})?)|\d{1,2} +may +\d{4}|\d{1,2}(?:st|nd|rd|th)? +of +may(?: +\d{4})?)"
 )
 
 
@@ -772,16 +805,24 @@ def aliases(view, groups):
 
     families = set()
     for name in values:
-        if matched := FAMILY_NAME.fullmatch(name):
+        # Bind compound surnames to the same actor as the full name
+        # before a Swedish possessive can create a second identity.
+        actor = name[:-1] if name in possessives and name[:-1] in values else name
+        if matched := FAMILY_NAME.fullmatch(actor):
             family = matched["family"]
+            if actor in possessives and family[:-1] in values:
+                family = family[:-1]
             families.add(family)
-            people[family].add(name)
+            people[family].add(actor)
     mentions = set(values)
     if view.language == "sv":
         mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
     stems = set()
     genitives = {}
     for name in values:
+        if name in possessives and name[:-1] in families:
+            people[name].update(people[name[:-1]])
+            continue
         if name in families:
             continue
         parts = name.split()
@@ -842,10 +883,19 @@ def aliases(view, groups):
                 prior = clean(turn.text[: match.start()])
                 if (
                     (key == "al" and re.search(r"\bet +$", prior))
-                    or (key == "min" and re.search(r"\b(?:a|one|per|few|\d+) +$", prior))
+                    or (
+                        key == "min"
+                        and re.search(
+                            r"\b(?:a|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|per|few|\d+) +$",
+                            prior,
+                        )
+                    )
                     or (
                         key in {"den", "page", "bill", "rose"}
-                        and re.search(r"\b(?:the|this|that|a|my|our|your|his|her|their) +$", prior)
+                        and re.search(
+                            r"\b(?:the|this|that|a|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$",
+                            prior,
+                        )
                     )
                 ):
                     continue

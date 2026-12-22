@@ -9,7 +9,8 @@ UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰ
 CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
 # Accept surname particles as parts of the same name. Keeping the
 # connector inside a single slot also covers title-cased "Van Den".
-NAME_JOIN = r"(?:[Vv]an +(?:[Dd]en|[Dd]er|[Dd]e)|[Vv]on +[Dd]er|[Dd]e +(?:[Ll]a|[Ll]as|[Ll]os)|de|van|von|del)"
+DOUBLE_JOIN = r"(?:[Vv]an +(?:[Dd]en|[Dd]er|[Dd]e)|[Vv]on +[Dd]er|[Dd]e +(?:[Ll]a|[Ll]as|[Ll]os))"
+NAME_JOIN = rf"(?:{DOUBLE_JOIN}|de|van|von|del)"
 NAME = rf"{CAP}(?: +(?:{NAME_JOIN} +)?{CAP}){{0,2}}"
 
 # Only public, ordinary categories may reach a placeholder. Rare artifacts
@@ -328,7 +329,7 @@ PERSON_VERB = re.compile(
     r"propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|puede)\b",
     re.I,
 )
-_ACTOR = rf"(?-i:(?:[{UPPER}]\. +{CAP}|{CAP} +[{UPPER}]\.|{NAME}))"
+_ACTOR = rf"(?-i:(?:[{UPPER}]\. +{CAP}|{CAP} +[{UPPER}]\.|(?:{NAME_JOIN} +)?{NAME}))"
 RELATIVE_LINK = re.compile(r" +(?:(?:that|which|som|que) +)?", re.I)
 RELATIVE_VERB = re.compile(
     rf"(?: +(?:and|och|y) +{_ACTOR})?"

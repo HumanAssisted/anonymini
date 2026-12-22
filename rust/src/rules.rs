@@ -171,13 +171,18 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         let before = text[..s.start].trim_end();
         let dual = lang == "en"
             && p.regex["EN_DUAL"].full(s.source(text))?
-            && (p.regex["EN_ADDRESS"].has(&clean(&text[..s.start]))?
+            && (p.regex["EN_ADDRESS"].has(&text[..s.start])?
                 || p.regex["EN_REPORTS"].begins(&text[end..])?
-                || rx!(r"\bsaw +$").has(&clean(&text[..s.start]))?
+                || p.regex["EN_QUERY"].has(&text[..s.start])?
+                    && p.regex["EN_REQUEST"].begins(&text[end..])?
+                || p.regex["EN_TRANSFER"].has(&text[..s.start])?
+                    && p.regex["EN_RECIPIENT"].begins(&text[end..])?
+                || rx!(r"\b(?:saw|from) +$").has(&clean(&text[..s.start]))?
                     && p.regex["PROPER"].begins(text[end..].trim_start_matches(' '))?);
         if verbs.contains(&s.start)
             || (p.non_names.contains(&value)
                 && !dual
+                && !(s.source(text) == "De" && p.regex["FAMILY_LEAD"].begins(&text[s.start..])?)
                 && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
             || (opener && text[end..].starts_with(' ') && p.regex["CLAUSE_START"].has(before)?)
             || rx!(r"(?:n't|'ve|'re|'d|'ll|'m)$").has(&value)?
@@ -191,7 +196,9 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             if p.regex["NAME_GAP"].full(gap)?
                 || matches!(
                     (tail, gap.trim_matches(' ')),
-                    (Some("Van"), "den" | "der") | (Some("Von"), "der")
+                    (Some("Van"), "den" | "der" | "de" | "Den" | "Der" | "De")
+                        | (Some("Von"), "der" | "Der")
+                        | (Some("De"), "la" | "los" | "las" | "La" | "Los" | "Las")
                 )
             {
                 s.start = previous.start;
@@ -249,7 +256,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             s.kind="PLACE";
         } else if !(relative_subject || hans || actors.contains(&s.start)
                 || (lang=="en" && (
-                    p.regex["EN_DUAL"].full(s.source(text))? && (p.regex["EN_ADDRESS"].has(&before)? || p.regex["EN_REPORTS"].begins(tail)?)
+                    p.regex["EN_DUAL"].full(s.source(text))? && (p.regex["EN_ADDRESS"].has(prior)? || p.regex["EN_REPORTS"].begins(tail)? || p.regex["EN_TRANSFER"].has(prior)? && p.regex["EN_RECIPIENT"].begins(tail)?)
                     || p.regex["EN_QUERY"].has(prior)? && p.regex["EN_REQUEST"].begins(tail)?))
                 || p.local("ACTOR_CUE",lang)?.has(&lead)?
                 || p.local("ACTOR_TAIL",lang)?.begins(tail)?
