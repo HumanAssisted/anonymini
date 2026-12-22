@@ -277,6 +277,25 @@ class Development(unittest.TestCase):
                 self.fail("stale training plan reached the scorer")
             load.assert_called_once()
 
+    def test_development_preflight_is_not_skipped_by_any_suite(self):
+        for suite in ("standard", "pairs", "retired", "all", "roles", "bindings", "disputes"):
+            args = Namespace(size="mbert", plan_sha256="a" * 64, output=Path("result"), suite=suite)
+            with (
+                self.subTest(suite=suite),
+                patch.object(bench, "single_job"),
+                patch.object(bench, "budget"),
+                patch("research.pack.offline"),
+                patch("evaluation.report.pin_replay"),
+                patch.object(
+                    bench, "preflight_binding_fit", side_effect=ValueError("stale")
+                ) as first,
+                patch("research.infer.load_pinned") as load,
+            ):
+                with self.assertRaisesRegex(ValueError, "stale"), bench.participant(args):
+                    self.fail("stale training plan reached the scorer")
+                first.assert_called_once_with(args, replay=False)
+                load.assert_not_called()
+
     def test_rules_offline_before_scoring_and_bounded_on_exit(self):
         with (
             patch("evaluation.diagnostics.single_job"),

@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from evaluation import fresh, fresh_stats, frontier, role_replay
-from research import roles
+from research import bindings, disputes, roles
 
 
 class Replay(unittest.TestCase):
@@ -135,6 +135,61 @@ class Replay(unittest.TestCase):
             ]:
                 with self.assertRaises(ValueError):
                     replay(*broken)
+            bad_reference = dict(counts, all=dict(counts["all"]))
+            bad_reference["all"]["pairs"] = float(counts["all"]["pairs"])
+            neon = comparison["systems"]["neon"]
+            with self.assertRaises(ValueError):
+                replay(
+                    files,
+                    development,
+                    dict(
+                        comparison,
+                        systems={**comparison["systems"], "neon": dict(neon, counts=bad_reference)},
+                    ),
+                    answers,
+                )
+
+            def participant(arm, index):
+                meta = dict(
+                    candidate, adapter_sha256=str(index) * 64, plan_sha256=hex(9 + index)[2:] * 64
+                )
+                name = "mbert/" + arm
+                path = Path(tmp) / arm
+                path.write_text(
+                    json.dumps({"system": name, "binding": binding, "meta": meta, "cases": outputs})
+                )
+                return name, dict(meta, implementation=binding["learned"]), path
+
+            variants = [
+                participant(arm, j)
+                for j, arm in enumerate(("roles_token", "bindings_token", "disputes_token"), 1)
+            ]
+            expanded = dict(
+                development,
+                binding_edition=bindings.lineage(),
+                dispute_edition=disputes.lineage(),
+                runs={**development["runs"], **{k: v for k, v, _ in variants}},
+            )
+            paths = [files[0], *(p for _, _, p in variants)]
+            for suite in ("bindings", "disputes"):
+                trial = dict(expanded, suite=suite)
+                end = 4 if suite == "disputes" else 3
+                result = replay(paths[:end], trial, comparison, answers)
+                self.assertIn("mbert/bindings_token vs mbert/roles_token", result["paired"])
+                if suite == "disputes":
+                    for baseline in ("roles_token", "bindings_token"):
+                        self.assertIn("mbert/disputes_token vs mbert/" + baseline, result["paired"])
+                    with self.assertRaises(ValueError):
+                        replay(paths, dict(trial, dispute_edition={}), comparison, answers)
+                    with self.assertRaises(ValueError):
+                        replay([paths[0], paths[1], paths[3]], trial, comparison, answers)
+                else:
+                    with self.assertRaises(ValueError):
+                        replay(paths, trial, comparison, answers)
+                with self.assertRaises(ValueError):
+                    replay(paths[:end], dict(trial, binding_edition={}), comparison, answers)
+                with self.assertRaises(ValueError):
+                    replay([paths[0], *paths[2:end]], trial, comparison, answers)
             comparison["systems"]["mbert"] = {"meta": dict(base, adapter_sha256="f" * 64)}
             with self.assertRaises(ValueError):
                 replay(files, development, comparison, answers)

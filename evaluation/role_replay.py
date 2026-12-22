@@ -10,8 +10,9 @@ from pathlib import Path
 
 from anonymini.__main__ import _Once
 from anonymini.schema import strict_json
-from research import bindings, disputes, roles
-from research.infer import MODELS
+from research import binding_training, bindings, disputes, roles
+from research.corpus import digest
+from research.infer import CONTINUATIONS, MODELS
 
 from . import fresh, fresh_stats, frontier
 from .diagnostics import vacant, write_new
@@ -65,7 +66,10 @@ def analysis(paths, development, comparison, answers):
     rows = fresh.cases()
     response = frontier.reference_answers(rows, answers)
     reference = {c.id: frontier.grade(c, *response[c.id]) for c in rows}
-    require(aggregate(rows, reference) == record.get("counts"))
+    require(
+        isinstance(record.get("counts"), dict)
+        and digest(aggregate(rows, reference)) == digest(record["counts"])
+    )
     observations = {}
     systems = {}
     margins = {}
@@ -75,7 +79,7 @@ def analysis(paths, development, comparison, answers):
         require(isinstance(run, dict) and isinstance(run.get("system"), str))
         key = run["system"]
         size, slash, arm = key.partition("/")
-        require(size in MODELS and key not in observations)
+        require(size in (CONTINUATIONS if slash else MODELS) and key not in observations)
         if slash:
             require(arm in arms(suite))
         expected = section(current, key)
@@ -100,10 +104,19 @@ def analysis(paths, development, comparison, answers):
         }
     children = [k for k in observations if "/" in k]
     require(children and all(k.split("/")[0] in observations for k in children))
+    controls = {}
+    for key in children:
+        parent, arm = key.split("/")
+        required = [parent]
+        if arm in binding_training.ALL_ARMS:
+            required.append(parent + "/roles_token")
+            if arm != "bindings_token":
+                required.append(parent + "/bindings_token")
+        require(all(k in observations for k in required))
+        controls[key] = required
     for key, scores in observations.items():
-        if "/" in key:
-            parent = key.split("/")[0]
-            margins[key + " vs " + parent] = paired(rows, scores, observations[parent])
+        for control in controls.get(key, ()):
+            margins[key + " vs " + control] = paired(rows, scores, observations[control])
         margins[key + " vs neon"] = paired(rows, scores, reference)
     require(inputs == fresh.fingerprint())
     return {

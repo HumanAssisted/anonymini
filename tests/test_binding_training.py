@@ -510,6 +510,33 @@ class Training(unittest.TestCase):
 
                 manifest(args, plan)
                 self.assertEqual(challengers.preflight_binding_fit(args)["arm"], arm)
+                args.output = root / "score"
+
+                def must_stop(suite, reason, args=args):
+                    args.suite = suite
+                    with (
+                        patch.object(challengers, "single_job"),
+                        patch.object(challengers, "budget"),
+                        patch("research.pack.offline"),
+                        patch("evaluation.report.pin_replay"),
+                        patch("research.infer.load_pinned") as load,
+                        self.assertRaisesRegex(ValueError, reason),
+                        challengers.participant(args),
+                    ):
+                        self.fail("incompatible continuation reached scoring")
+                    load.assert_not_called()
+
+                must_stop("all", "suite")
+                if paired:
+                    must_stop("roles", "suite")
+                for field in ("limits", "runtime", "hardware", "python"):
+                    manifest(args, plan | {field: {"changed": True}})
+                    must_stop("disputes", "environment")
+                    self.assertEqual(
+                        challengers.preflight_binding_fit(args, replay=True)["arm"], arm
+                    )
+                manifest(args, plan)
+                args.suite = "disputes"
                 if arm in study.DISPUTE_ARMS:
                     args.suite = "bindings"
                     with self.assertRaisesRegex(ValueError, "disputes suite"):
@@ -531,6 +558,8 @@ class Training(unittest.TestCase):
                 manifest(args, plan)
                 with self.assertRaisesRegex(ValueError, "retrain matched controls"):
                     challengers.preflight_binding_fit(args)
+                if arm == "roles_token":
+                    must_stop("roles", "retrain matched controls")
 
     def test_inputs_use_only_training_splits_and_bind_both_audits(self):
         from evaluation import binding_overlap, dispute_overlap, role_overlap

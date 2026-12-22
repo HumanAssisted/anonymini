@@ -443,10 +443,14 @@ def preflight_binding_fit(args, *, replay=False):
         and getattr(args, "suite", None) != "disputes"
     ):
         raise ValueError("dispute continuations require the disputes suite")
-    if choice["arm"] not in adaptation.CONTEXT_ARMS:
-        if replay:
-            return choice
-        raise ValueError("binding suite requires a role or binding continuation")
+    suite = getattr(args, "suite", None)
+    if not replay and suite in ("all", "roles", "bindings", "disputes"):
+        from .privacy_compare import arms
+
+        if choice["arm"] not in arms(suite):
+            raise ValueError("incompatible continuation suite")
+    if replay and choice["arm"] not in adaptation.CONTEXT_ARMS:
+        return choice
     plan = meta["experiment"]["adaptation"]
     current = adaptation.recipe(
         argparse.Namespace(size=args.size, arm=choice["arm"], expected_sha256=choice["parent"]),
@@ -458,6 +462,11 @@ def preflight_binding_fit(args, *, replay=False):
     for key in ("adapter_lr", "head_lr", "ordinary_weight", "max_grad_norm"):
         if type(plan.get(key)) is not type(current[key]) or plan[key] != current[key]:
             raise ValueError("unrecognized continuation hyperparameters")
+    if not replay and any(
+        k not in plan or digest(plan[k]) != digest(current[k])
+        for k in ("limits", "python", "hardware", "runtime")
+    ):
+        raise ValueError("incompatible continuation environment")
     return choice
 
 
@@ -488,17 +497,13 @@ def participant(args):
         # The archived conversation replay does not select a development
         # suite. Verify its local continuation before opening the base too.
         suite = getattr(args, "suite", None)
-        before = (
-            preflight_binding_fit(args, replay=suite is None)
-            if suite in (None, "bindings", "disputes")
-            else None
-        )
+        before = preflight_binding_fit(args, replay=suite is None)
         check()
         model, meta = load_pinned(args)
         try:
             check()
             choice = continuation_binding(meta, args.plan_sha256, args.size)
-            if before is not None and choice != before:
+            if choice != before:
                 raise ValueError("changed continuation manifest")
             yield model, choice, check
             check()

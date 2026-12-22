@@ -296,7 +296,7 @@ class RoleTraining(unittest.TestCase):
 
         outcomes = {}
         for arm, objective in zip(
-            (*role_training.ARMS, *binding_training.ARMS),
+            (*role_training.ARMS, *binding_training.ALL_ARMS),
             (
                 "bio_row",
                 "bio_token",
@@ -305,11 +305,32 @@ class RoleTraining(unittest.TestCase):
                 "bio_token_plus_context",
                 "bio_token",
                 "bio_token_plus_focus",
+                "bio_token",
             ),
             strict=True,
         ):
             steps = 200 if arm == "bindings_rate" else 10
-            if arm in binding_training.ARMS:
+            if arm in binding_training.DISPUTE_ARMS:
+                # The natural pairs use ordinary BIO updates without
+                # auxiliary per-focus word ranges.
+                batch = [
+                    {
+                        "id": "i",
+                        "text": "Soy xilógrafo",
+                        "labels": [0, LABELS.index("B-JOB")],
+                        "pair": "same",
+                        "focuses": [{"start": 4, "end": 13, "kind": "JOB"}],
+                    },
+                    {
+                        "id": "k",
+                        "text": "Buscamos xilógrafo",
+                        "labels": [0, 0],
+                        "pair": "same",
+                        "focuses": [{"start": 9, "end": 18, "kind": "KEEP"}],
+                    },
+                ]
+                settings = {"arm": arm, "objective": binding_training.objective(arm)}
+            elif arm in binding_training.ARMS:
                 identifier = LABELS.index("B-ID")
                 batch = [
                     {
