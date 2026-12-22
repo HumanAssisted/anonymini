@@ -750,7 +750,12 @@ class ComparisonTests(unittest.TestCase):
         from evaluation.experiment import block_signature, read, save
         from research.corpus import digest
 
-        doc = Document("presidio", "en", "Can Mira call?", "g", (Mark(4, 8, "PERSON"),))
+        # Model-only coverage is needed here. "Can Mira call?" now has a
+        # deterministic actor cue, so an empty detector also protects the name.
+        passage = "The note mentions Mira."
+        start = passage.index("Mira")
+        person = Span(start, start + len("Mira"), "PERSON")
+        doc = Document("presidio", "en", passage, "g", (Mark(person.start, person.end, "PERSON"),))
         negative = Document("presidio", "en", "Ready now.", "g", ())
         fixtures = [
             {"id": "a", "language": "en", "target": ["ok"], "mentions": []},
@@ -802,13 +807,16 @@ class ComparisonTests(unittest.TestCase):
                 if key != "rules":
                     size, seed = key.split("-")
                     model = Mock()
-                    model.detect.side_effect = [[] if size == "e2b" else [Span(4, 8, "PERSON")], []]
+                    model.detect.side_effect = [[] if size == "e2b" else [person], []]
                     header = self.header(size, int(seed), supplement=directory == root and expanded)
                 else:
                     header = self.header("rules")
                 meta = header["model"]
                 save(path / "run.json", header)
                 rows = [["presidio", "en", 0, *measure(d, model)] for d in (doc, negative)]
+                if key != "rules":
+                    self.assertEqual(rows[0][3]["positive_returned"], 1)
+                    self.assertEqual(rows[0][3]["full_no_probe"], int(size != "e2b"))
                 if key == "rules":
                     # Initial screening passed but the rules withheld the draft
                     # before returning text. This cannot serve as a latency control.
