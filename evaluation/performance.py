@@ -281,6 +281,28 @@ def record_interval(intervals, report):
     intervals.append((boot, start, end, reference))
 
 
+def weight_protocol(architecture):
+    if architecture not in PINS:
+        raise ValueError("unknown benchmark architecture")
+    resident = {"python": "resident", "rust": "resident"}
+    return {
+        "comparison_scope": "streamed Python vs resident Rust decoder on this host"
+        if architecture == "e2b"
+        else "matched resident encoders on this host"
+        if architecture == "mbert"
+        else "matched resident decoders on this host",
+        "weight_access": (
+            {
+                "python": "streamed_prefix_and_embedding_rows",
+                "rust": "resident_decoder_streamed_embedding_rows",
+            }
+            if architecture == "e2b"
+            else resident
+        ),
+        "matched_weight_access": architecture != "e2b",
+    }
+
+
 def trial(reference, native, implementation):
     python = validate(reference, native=False)
     rust = validate(native, native=True)
@@ -300,7 +322,13 @@ def trial(reference, native, implementation):
         or encoded(native["differences"]) != encoded(differences)
     ):
         raise ValueError("inconsistent comparison")
-    comparable = not differences and python["within_cpu_budget"] and rust["within_cpu_budget"]
+    access = weight_protocol(native["architecture"])
+    comparable = (
+        access["matched_weight_access"]
+        and not differences
+        and python["within_cpu_budget"]
+        and rust["within_cpu_budget"]
+    )
     comparisons = {}
     for group in ("single_turn", "multiple_turn", "review_only", "abstain_only"):
         if group.endswith("_turn") and python.get(group, {}).get("count") != rust.get(
@@ -318,19 +346,7 @@ def trial(reference, native, implementation):
     )
     return {
         **{k: native[k] for k in PROTOCOL if k != "python"},
-        "comparison_scope": "streamed Python vs resident Rust decoder on this host"
-        if native["architecture"] == "e2b"
-        else "matched resident encoders on this host"
-        if native["architecture"] == "mbert"
-        else "matched resident decoders on this host",
-        "weight_access": (
-            {
-                "python": "streamed_prefix_and_embedding_rows",
-                "rust": "resident_decoder_streamed_embedding_rows",
-            }
-            if native["architecture"] == "e2b"
-            else {"python": "resident", "rust": "resident"}
-        ),
+        **access,
         "fixtures": size,
         "mismatched_fixtures": sum(transitions.values()),
         "transitions": dict(transitions),

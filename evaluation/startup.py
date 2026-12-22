@@ -5,6 +5,7 @@ binaries and the same fixed inputs on one machine. Prime each backend once.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import platform
@@ -16,7 +17,7 @@ import time
 import tomllib
 import unicodedata
 from collections import defaultdict
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from anonymini.schema import MAX_BYTES, strict_json
@@ -41,6 +42,7 @@ from .native import (
     single_core_usage,
     summary,
 )
+from .performance import weight_protocol
 
 FIXTURES = {"city": "review", "district": "review", "token_limit": "size", "decline": "instruction"}
 
@@ -103,6 +105,12 @@ def invoke(command, raw, expected):
     return elapsed, result
 
 
+def _interrupt(_signum, _frame):
+    # subprocess.run kills and reaps its CLI on an exception. Never leave
+    # a model worker behind if the parent can only signal the wrapper.
+    raise SystemExit(143)
+
+
 def sample():
     # Measure just one subprocess in this interpreter, so RUSAGE_CHILDREN
     # tracks the actual CLI peak independently of any preceding CLI.
@@ -110,11 +118,61 @@ def sample():
     # research.infer takes the checkout lock itself. A cold Rust process
     # needs this helper to take it instead. The 270M pair has a parent lock.
     slot = single_job() if "--size" in command and command[0] != sys.executable else nullcontext()
-    with slot:
-        duration, result = invoke(command, sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+    previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        with slot:
+            duration, result = invoke(command, sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     peak = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
     print(json.dumps([duration, result, peak, usage.ru_utime + usage.ru_stime]))
+
+
+def _stop_measurement(child):
+    """Stop only the isolated group belonging to this measurement.
+
+    We observed intermittent EPERM on Darwin at 10 ms from launch. Keep
+    the leader unreaped while retrying so its process ID cannot be reused.
+    On persistent denial ask the wrapper to unwind its nested CLI first.
+    """
+    if child.returncode is not None:
+        return
+    for attempt in range(5):
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+            break
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            if sys.platform == "darwin" and attempt < 4:
+                time.sleep(0.01 * (2**attempt))
+                continue
+            with suppress(ProcessLookupError):
+                child.terminate()
+            try:
+                child.wait(timeout=1.0)
+                return
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    child.kill()
+            break
+    child.wait(timeout=5.0)
+
+
+def measurement_environment():
+    """The supervisor monitors swap throughout both fresh CLI runs.
+
+    With a live macOS baseline in the parent, keep the child on the strict
+    memory-pressure policy. A warning aborts that CLI, and the timed interval
+    does not include a second three-second stabilization wait for Python.
+    """
+    from research import resources
+
+    env = os.environ.copy()
+    if sys.platform == "darwin" and monitoring() and resources._initial_swapouts is not None:
+        env.pop("ANONYMINI_MONITOR_SWAP", None)
+    return env
 
 
 def supervise(command, raw, volume, *, timeout=150.0):
@@ -125,7 +183,8 @@ def supervise(command, raw, volume, *, timeout=150.0):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        start_new_session=True,
+        process_group=0,
+        env=measurement_environment(),
     ) as child:
         try:
             data = raw
@@ -138,12 +197,11 @@ def supervise(command, raw, volume, *, timeout=150.0):
                     break
                 except subprocess.TimeoutExpired:
                     data = None
+                    if time.monotonic() >= deadline:
+                        raise ValueError("CLI measurement timeout") from None
                     check_resources(volume)
         except BaseException:
-            # Only the private measurement process group started above.
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+            _stop_measurement(child)
             raise
         return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
 
@@ -211,7 +269,10 @@ def measure(runner, adapter, output, passes, *, architecture="270m"):
     pin, commands = cli_pair(runner, adapter, architecture)
     code = startup_sources()
     runner_sha = digest(runner.read_bytes())
-    build = build_info(runner)
+    # The 270M parent owns the experiment lock for its whole series.
+    # Larger CLIs own it per process. Protect the initial probe as well.
+    with single_job() if architecture != "270m" else nullcontext():
+        build = build_info(runner)
     trials = {}
     for fixture, expected in FIXTURES.items():
         raw = fixture_bytes(fixture)
@@ -257,6 +318,9 @@ def measure(runner, adapter, output, passes, *, architecture="270m"):
         raise ValueError("benchmark implementation changed")
     report = {
         "build": build,
+        **weight_protocol(architecture),
+        "startup_scope": "fresh CLI through exit, swap checks in supervisor",
+        "job_lock": "parent" if architecture == "270m" else "per_cli",
         "priming_passes": 1,
         "monitor_swap": monitoring(),
         "libraries": runtime_versions(),
@@ -281,6 +345,17 @@ def measure(runner, adapter, output, passes, *, architecture="270m"):
     print(json.dumps(trials))
 
 
+@contextmanager
+def measurement_series():
+    """Prevent two cold series from interleaving between individual CLI locks."""
+    with Path(__file__).open("rb") as session:
+        try:
+            fcntl.flock(session, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("A cold CLI benchmark is already running.") from None
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("runner", "base", "adapter", "output"):
@@ -299,14 +374,15 @@ def main():
         **{BASE_VARIABLES[args.size]: str(args.base)},
     )
     os.environ.update(dict.fromkeys(THREADS, "1"))
-    with single_job():
-        output_directory(args.output)
-        if args.size == "270m":
-            measure(args.runner, args.adapter, args.output, args.passes)
-            return
-    # Preserve the parent's nice level and a single swap baseline across
-    # the series. Each research CLI takes its own lock and fails if the slot is busy.
-    measure(args.runner, args.adapter, args.output, args.passes, architecture=args.size)
+    with measurement_series():
+        with single_job():
+            output_directory(args.output)
+            if args.size == "270m":
+                measure(args.runner, args.adapter, args.output, args.passes)
+                return
+        # A research CLI takes the checkout lock itself. Abort if another
+        # job acquired it between calls. Never nest a new load inside one.
+        measure(args.runner, args.adapter, args.output, args.passes, architecture=args.size)
 
 
 if __name__ == "__main__":

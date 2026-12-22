@@ -364,9 +364,9 @@ def worker(adapter, *, architecture="270m"):
         )
     if architecture != "270m":
         supervised_startup()
-    start = time.perf_counter_ns()
+    start = time.monotonic_ns()
     model = load_reference(adapter, architecture)
-    header = {"backend": "python", "load_ns": time.perf_counter_ns() - start}
+    header = {"backend": "python", "load_ns": time.monotonic_ns() - start}
     if architecture != "270m":
         header.update(architecture=architecture, adapter_sha256=PINS[architecture])
     try:
@@ -382,9 +382,9 @@ def serve(model, header):
         if not line.endswith(b"\n") or len(line) > FRAME_LIMIT + 1:
             raise SystemExit(2)
         raw = line[:-1]
-        start = time.perf_counter_ns()
+        start = time.monotonic_ns()
         response = encoded(review_wire(raw, model))
-        elapsed = time.perf_counter_ns() - start
+        elapsed = time.monotonic_ns() - start
         sys.stdout.buffer.write(str(elapsed).encode() + b"\t" + response + b"\n")
         sys.stdout.buffer.flush()
 
@@ -438,6 +438,12 @@ def fingerprint():
             "evaluation/sources.json",
             "research/resources.py",
             "research/gemma4.py",
+            "research/mbert.py",
+            "research/infer.py",
+            "research/expanded.py",
+            "research/scale.py",
+            "research/pack.py",
+            "research/train.py",
             "rust/build.rs",
             "rust/Cargo.toml",
             "rust/Cargo.lock",
@@ -686,6 +692,8 @@ def exchange(request, response, frame, root, *, timeout=300):
             if data:
                 try:
                     count = os.write(request.fileno(), data)
+                except BrokenPipeError:
+                    raise ValueError("invalid worker response") from None
                 except BlockingIOError:
                     continue
                 if not count:
@@ -784,7 +792,7 @@ def measure(args):
     # Paired runs share one boot on one host. This clock is unaffected
     # by wall-time corrections between adjacent measurements.
     process_start = time.monotonic_ns()
-    cold = time.perf_counter_ns()
+    cold = time.monotonic_ns()
     environment = worker_environment(architecture != "270m" and not args.runner)
     if not args.runner and getattr(args, "base", None):
         environment[BASE_VARIABLES[architecture]] = str(args.base)
@@ -800,7 +808,7 @@ def measure(args):
     reader.start()
     try:
         intro = worker_intro(child.stdout, args.output.parent)
-        ready_ns = time.perf_counter_ns() - cold
+        ready_ns = time.monotonic_ns() - cold
         check_resources(args.output.parent)
         backend = worker_header(intro, bool(args.runner), ready_ns, architecture=architecture)
         rss_samples.append(rss_mib(child.pid))
@@ -825,9 +833,9 @@ def measure(args):
                     )
                 ):
                     raise ValueError("fixture order changed")
-                start = time.perf_counter_ns()
+                start = time.monotonic_ns()
                 response = exchange(child.stdin, child.stdout, raw + b"\n", args.output.parent)
-                duration = time.perf_counter_ns() - start
+                duration = time.monotonic_ns() - start
                 active_ns += duration
                 if not response.endswith(b"\n") or b"\t" not in response:
                     raise ValueError("benchmark worker failed")
@@ -869,10 +877,10 @@ def measure(args):
                     )
             rss_samples.append(rss_mib(child.pid))
         check_resources(args.output.parent)
-        end_start = time.perf_counter_ns()
+        end_start = time.monotonic_ns()
         child.stdin.close()
         usage = wait_usage(child)
-        active_ns += time.perf_counter_ns() - end_start
+        active_ns += time.monotonic_ns() - end_start
         elapsed_ns = time.monotonic_ns() - process_start
         reader.join(timeout=5)
         if child.returncode or reader.is_alive() or diagnostic.is_set() or child.stdout.read(1):

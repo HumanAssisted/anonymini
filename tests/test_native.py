@@ -214,6 +214,8 @@ class NativeTests(unittest.TestCase):
             runner.write_bytes(b"test")
             startup.measure(runner, Path("adapter"), output, 2)
             data = strict_json(output.read_bytes())
+        self.assertTrue(data["matched_weight_access"])
+        self.assertEqual(data["job_lock"], "parent")
         self.assertEqual(data["priming_passes"], 1)
         self.assertEqual(data["first"], ["python", "rust"])
         self.assertEqual(len(calls), 6 * len(startup.FIXTURES))
@@ -293,6 +295,107 @@ class NativeTests(unittest.TestCase):
                 startup.ROOT,
                 timeout=0.01,
             )
+
+    def test_cold_timeout_retries_only_its_own_unreaped_group_on_macos(self):
+        from unittest.mock import Mock, call, patch
+
+        from evaluation import startup
+
+        for platform, failures, expected in (
+            ("darwin", [PermissionError(), PermissionError(), None], 3),
+            ("darwin", [ProcessLookupError()], 1),
+            ("darwin", [PermissionError()] * 5, 5),
+            ("linux", [PermissionError()], 1),
+        ):
+            child = Mock(pid=12345, returncode=None)
+            with (
+                self.subTest(platform=platform, attempts=expected),
+                patch.object(startup.sys, "platform", platform),
+                patch.object(startup.time, "sleep") as pause,
+                patch.object(startup.os, "killpg", side_effect=failures) as stop,
+            ):
+                startup._stop_measurement(child)
+                if isinstance(failures[-1], PermissionError):
+                    child.terminate.assert_called_once_with()
+                    child.wait.assert_called_once_with(timeout=1.0)
+                else:
+                    child.terminate.assert_not_called()
+                    child.wait.assert_called_once_with(timeout=5.0)
+                self.assertEqual(
+                    stop.call_args_list, [call(child.pid, startup.signal.SIGKILL)] * expected
+                )
+                self.assertEqual(pause.call_count, expected - 1)
+                child.returncode = 0
+                startup._stop_measurement(child)
+                self.assertEqual(stop.call_count, expected)
+
+    def test_supervisor_reaps_nested_cli_even_if_group_signal_is_denied(self):
+        import fcntl
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from evaluation import startup
+
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "worker"
+            worker = (
+                "import sys,fcntl,time; f=open(sys.argv[1],'x'); "
+                "fcntl.flock(f,fcntl.LOCK_EX); f.write('started'); f.flush(); time.sleep(6)"
+            )
+            with (
+                patch.object(startup.os, "killpg", side_effect=PermissionError),
+                patch.object(startup, "check_resources"),
+                self.assertRaisesRegex(ValueError, "CLI measurement timeout"),
+            ):
+                startup.supervise(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-S",
+                        "-c",
+                        "from evaluation.startup import sample;sample()",
+                        "review",
+                        sys.executable,
+                        "-B",
+                        "-S",
+                        "-c",
+                        worker,
+                        str(marker),
+                    ],
+                    b"{}",
+                    Path(temp),
+                    timeout=1.5,
+                )
+            self.assertEqual(marker.read_text(), "started")
+            with marker.open("rb") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_timing_slot_and_monitored_cold_process(self):
+        import os
+        from unittest.mock import patch
+
+        from evaluation import startup
+        from research import resources
+
+        with (
+            startup.measurement_series(),
+            self.assertRaisesRegex(SystemExit, "already running"),
+            startup.measurement_series(),
+        ):
+            self.fail("A second series cannot interleave")
+        with (
+            patch.dict(os.environ, ANONYMINI_MONITOR_SWAP="1"),
+            patch.object(startup.sys, "platform", "darwin"),
+            patch.object(resources, "_initial_swapouts", None),
+        ):
+            self.assertEqual(startup.measurement_environment()["ANONYMINI_MONITOR_SWAP"], "1")
+            resources._initial_swapouts = 0
+            self.assertNotIn("ANONYMINI_MONITOR_SWAP", startup.measurement_environment())
+            self.assertEqual(os.environ["ANONYMINI_MONITOR_SWAP"], "1")
+            with patch.object(startup.sys, "platform", "linux"):
+                self.assertEqual(startup.measurement_environment()["ANONYMINI_MONITOR_SWAP"], "1")
 
     def test_cold_rust_takes_lock_and_research_cli_owns_its_lock(self):
         import io
@@ -390,6 +493,35 @@ class NativeTests(unittest.TestCase):
         e2b = dict(valid, architecture="e2b", adapter_sha256=E2B_ADAPTER)
         del e2b["default_sha256"]
         self.assertEqual(worker_header(e2b, True, 101, architecture="e2b"), "portable")
+        from evaluation.native import PINS, fingerprint
+
+        for path in (
+            "research/mbert.py",
+            "research/infer.py",
+            "research/pack.py",
+            "research/expanded.py",
+            "research/scale.py",
+        ):
+            self.assertIn(path, fingerprint())
+        mbert = dict(e2b, architecture="mbert", adapter_sha256=PINS["mbert"])
+        self.assertEqual(worker_header(mbert, True, 101, architecture="mbert"), "portable")
+        self.assertEqual(
+            worker_header(
+                {
+                    "backend": "python",
+                    "load_ns": 10,
+                    "architecture": "mbert",
+                    "adapter_sha256": PINS["mbert"],
+                },
+                False,
+                11,
+                architecture="mbert",
+            ),
+            "python",
+        )
+        for invalid in (dict(mbert, adapter_sha256=E2B_ADAPTER), dict(mbert, architecture="e2b")):
+            with self.assertRaisesRegex(ValueError, "worker startup"):
+                worker_header(invalid, True, 101, architecture="mbert")
         self.assertEqual(
             worker_header(
                 {
@@ -496,6 +628,20 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(large["architecture"], "e2b")
         self.assertNotEqual(large["weight_access"]["python"], large["weight_access"]["rust"])
         self.assertIn("resident Rust", large["comparison_scope"])
+        self.assertFalse(large["matched_weight_access"])
+        self.assertIsNone(large["median_ratio_python_over_rust"])
+        self.assertIsNone(large["throughput_ratio_rust_over_python"])
+        self.assertEqual(large["subgroup_median_ratio_python_over_rust"], {})
+        from evaluation.native import PINS
+
+        small = trial(
+            dict(python, architecture="mbert", adapter_sha256=PINS["mbert"]),
+            dict(native, architecture="mbert", adapter_sha256=PINS["mbert"]),
+            {},
+        )
+        self.assertTrue(small["matched_weight_access"])
+        self.assertIn("encoders", small["comparison_scope"])
+        self.assertIsNotNone(small["median_ratio_python_over_rust"])
         padded = trial(python, dict(native, worker_active_s=0.5), {})
         self.assertFalse(padded["rust"]["within_cpu_budget"])
         self.assertIsNone(padded["median_ratio_python_over_rust"])
@@ -820,6 +966,11 @@ class NativeTests(unittest.TestCase):
             os.fdopen(write, "wb", buffering=0) as writer,
             patch.object(native, "check_resources", side_effect=MemoryPressure("stop")),
         ):
+            with (
+                patch.object(native.os, "write", side_effect=BrokenPipeError),
+                self.assertRaisesRegex(ValueError, "invalid worker"),
+            ):
+                native.exchange(req, res, b"cancelled\n", ".")
             writer.write(b"42\t{}\n")
             self.assertEqual(native.exchange(req, res, b"one\n", "."), b"42\t{}\n")
             self.assertEqual(peer.readline(), b"one\n")
