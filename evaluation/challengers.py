@@ -427,7 +427,7 @@ def continuation_binding(meta, expected, size):
     }
 
 
-def preflight_binding_fit(args):
+def preflight_binding_fit(args, *, replay=False):
     """Fail before allocating a model if a matched continuation cannot be compared."""
     from anonymini.model import _read
     from research import adaptation
@@ -439,10 +439,13 @@ def preflight_binding_fit(args):
     choice = continuation_binding(meta, args.plan_sha256, args.size)
     if (
         choice["arm"] in binding_training.DISPUTE_ARMS
+        and not replay
         and getattr(args, "suite", None) != "disputes"
     ):
         raise ValueError("dispute continuations require the disputes suite")
     if choice["arm"] not in adaptation.CONTEXT_ARMS:
+        if replay:
+            return choice
         raise ValueError("binding suite requires a role or binding continuation")
     plan = meta["experiment"]["adaptation"]
     current = adaptation.recipe(
@@ -482,7 +485,14 @@ def participant(args):
         check()
         offline()
         pin_replay()
-        before = preflight_binding_fit(args) if args.suite in {"bindings", "disputes"} else None
+        # The archived conversation replay does not select a development
+        # suite. Verify its local continuation before opening the base too.
+        suite = getattr(args, "suite", None)
+        before = (
+            preflight_binding_fit(args, replay=suite is None)
+            if suite in (None, "bindings", "disputes")
+            else None
+        )
         check()
         model, meta = load_pinned(args)
         try:

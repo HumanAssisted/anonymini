@@ -84,6 +84,15 @@ def pin(value):
     return value
 
 
+def section(record, *keys):
+    """Only accept named objects on the path to a required result."""
+    require(isinstance(record, dict))
+    for key in keys:
+        record = record.get(key)
+        require(isinstance(record, dict))
+    return record
+
+
 def select(row, fields):
     require(isinstance(row, dict))
     counts = {k: row.get(k, 0) for k in fields.split()}
@@ -132,23 +141,27 @@ def contrasts(raw, rules, n):
             and p["raw_refused"] <= p["refused"]
             and p["raw_tp"] + p["raw_fn"] == p["marks"]
             and max(0, p["raw_exact"] - n) <= p["both_raw_exact"] <= p["raw_exact"] // 2
-            and p["raw_exact"] <= p["raw_scored"]
+            and p["raw_exact"] <= min(p["raw_scored"], p["raw_tp"] + p["controls"])
         )
     return p
 
 
 def results(r, rules):
     scores = {}
-    old = r["retired"]
-    require(old["scope"] == "development-after-disclosure" and old["suite"] == frontier.DATA_SHA)
+    old = section(r, "retired")
+    require(
+        old.get("scope") == "development-after-disclosure" and old.get("suite") == frontier.DATA_SHA
+    )
     for lang in GROUPS:
         n = 3 if lang == "all" else 1
-        p = contrasts(r["pairs"][lang], rules, 40 * n)
+        p = contrasts(section(r, "pairs", lang), rules, 40 * n)
         require(
             (p["marks"], p["links"], p["keep"], p["controls"]) == (104 * n, 4 * n, 32 * n, 14 * n)
         )
-        d = select(r["dialogue_validation"][lang]["rules" if rules else "greedy"], DIALOGUE)
-        o = select(r["ownership"][lang]["rules" if rules else "learned"], OWNERSHIP)
+        d = select(
+            section(r, "dialogue_validation", lang, "rules" if rules else "greedy"), DIALOGUE
+        )
+        o = select(section(r, "ownership", lang, "rules" if rules else "learned"), OWNERSHIP)
         for item, cases, links, unclear in ((d, 8, 5, 2), (o, 24, 20, 4)):
             require(
                 item["exact"] <= item["returned"]
@@ -186,7 +199,7 @@ def results(r, rules):
             and o["both_follow_right"] <= o["resolvable_pairs"] == 10 * n
             and 2 * o["both_follow_right"] <= o["follow_link_right"] <= o["follow_cases"] == 20 * n
         )
-        t = select(old["counts"][lang], RETIRED)
+        t = select(section(old, "counts", lang), RETIRED)
         require(
             t["cases"] == 80 * n
             and t["eligible"] == 74 * n
@@ -206,7 +219,7 @@ def results(r, rules):
         scores[lang] = {"contrasts": p, "dialogues": d, "ownership": o, "retired": t}
     for name, total in scores["all"].items():
         same_totals(total, (scores[lang][name] for lang in LANGUAGES))
-    topics = {k: contrasts(r["pairs"][k], rules, 12) for k in privacy.TOPICS}
+    topics = {k: contrasts(section(r, "pairs", k), rules, 12) for k in privacy.TOPICS}
     require(topics.keys() == TOPIC_TOTALS.keys())
     for k, v in topics.items():
         require((v["marks"], v["links"], v["keep"], v["controls"]) == TOPIC_TOTALS[k])
@@ -372,9 +385,16 @@ def arms(suite):
 def verified_fit(r, parent, fit, designs, check):
     from research import adaptation
 
-    size = r["size"]
-    choice = r["selection"]
-    arm = choice["arm"]
+    choice = section(r, "selection")
+    size = r.get("size")
+    arm = choice.get("arm")
+    require(isinstance(size, str) and isinstance(arm, str))
+    fit_plan = section(fit, "plan")
+    selection = section(parent, "selection")
+    required = {"base", "base_revision", "adapter_sha256", "validation", "dialogue_validation"}
+    require(required <= fit.keys() and required <= r.keys() and "adapter_sha256" in parent)
+    for key in ("adapter_sha256", "validation", "dialogue_validation"):
+        require(fit[key] is not None and r[key] is not None)
     expected_arms = arms(r.get("suite"))
     require(arm in expected_arms and size in CONTINUATIONS)
     require(
@@ -383,28 +403,27 @@ def verified_fit(r, parent, fit, designs, check):
             isinstance(fit.get(k), str) and fit[k] == r.get(k) == parent.get(k)
             for k in ("base", "base_revision")
         )
-        and choice["parent"] == parent["adapter_sha256"]
-        and choice["plan_sha256"] == fit["binding"] == digest(fit["plan"])
+        and choice.get("parent") == parent["adapter_sha256"]
+        and choice.get("plan_sha256") == fit.get("binding") == digest(fit_plan)
         and r["adapter_sha256"] == fit["adapter_sha256"]
         and r["validation"] == fit["validation"]
         and r["dialogue_validation"] == fit["dialogue_validation"]
     )
     # Rebuild the training order with the versioned data, once per arm.
-    selection = parent["selection"]
     if arm not in designs:
         designs[arm] = adaptation.inputs(arm, selection, check)[3]
     args = argparse.Namespace(size=size, arm=arm, expected_sha256=choice["parent"])
     if arm in binding_training.DISPUTE_ARMS:
         require(
             digest(designs[arm]["dispute_overlap"])
-            == r["dispute_audit_sha256"]
-            == parent["dispute_audit_sha256"]
+            == r.get("dispute_audit_sha256")
+            == parent.get("dispute_audit_sha256")
         )
     if arm in binding_training.ALL_ARMS:
         require(
             digest(designs[arm]["binding_overlap"])
-            == r["binding_audit_sha256"]
-            == parent["binding_audit_sha256"]
+            == r.get("binding_audit_sha256")
+            == parent.get("binding_audit_sha256")
         )
     if arm in adaptation.CONTEXT_ARMS:
         objective = {
@@ -419,8 +438,8 @@ def verified_fit(r, parent, fit, designs, check):
         }[arm]
         require(
             digest(designs[arm]["overlap"])
-            == r["input_audit_sha256"]
-            == parent["input_audit_sha256"]
+            == r.get("input_audit_sha256")
+            == parent.get("input_audit_sha256")
         )
     else:
         objective = "bio_plus_weighted_reason" if arm.endswith("_reason") else "bio"
@@ -429,7 +448,7 @@ def verified_fit(r, parent, fit, designs, check):
     # Fit and comparison may happen on different machines. The fit and
     # reloaded score must agree. Do not export environment data.
     for k in ("limits", "python", "hardware", "runtime"):
-        require(fit["plan"][k] == r[k])
+        require(k in r and k in fit_plan and fit_plan[k] == r[k])
         plan[k] = r[k]
     require(digest(plan) == fit["binding"])
     require(
@@ -442,14 +461,16 @@ def verified_fit(r, parent, fit, designs, check):
 
 def selection_id(choice):
     require(
-        choice["supplement"] is True
-        and choice["epochs"] == 4
-        and choice["seed"] == SEED
-        and type(choice["epoch"]) is int
+        isinstance(choice, dict)
+        and choice.get("supplement") is True
+        and choice.get("epochs") == 4
+        and choice.get("seed") == SEED
+        and type(choice.get("epoch")) is int
         and 1 <= choice["epoch"] <= 4
     )
     return {
-        k: pin(choice[k]) for k in ("validation_sha256", "train_sha256", "validation_review_sha256")
+        k: pin(choice.get(k))
+        for k in ("validation_sha256", "train_sha256", "validation_review_sha256")
     }
 
 
@@ -515,12 +536,13 @@ def compare(parents, fits, check, *, suite="all"):
             require(digest(verified) == digest(stats))
             record["disputes"] = verified
         key = size
+        require("adapter_sha256" in r)
         if rules:
             require(fit is None and r["adapter_sha256"] is None)
         else:
             name, base = expected_base(size)
-            require(r["base"] == name and r["base_revision"] == base)
-            choice = r["selection"]
+            require(r.get("base") == name and r.get("base_revision") == base)
+            choice = section(r, "selection")
             source = selection_id(choice)
             if ids is None:
                 train, val = challengers.validation(choice, check)
@@ -546,13 +568,13 @@ def compare(parents, fits, check, *, suite="all"):
                             )
                 ids = source
             if with_roles:
-                require(r["input_audit_sha256"] == audit_id)
+                require(r.get("input_audit_sha256") == audit_id)
             if added is not None:
-                require(r["binding_audit_sha256"] == binding_id)
+                require(r.get("binding_audit_sha256") == binding_id)
             if current is not None:
                 require(r.get("dispute_audit_sha256") == dispute_id)
             require(source == ids)
-            check_validation(r["validation"])
+            check_validation(section(r, "validation"))
             record.update(
                 validation=r["validation"],
                 adapter_sha256=pin(r["adapter_sha256"]),

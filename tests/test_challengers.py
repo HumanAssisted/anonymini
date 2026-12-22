@@ -257,6 +257,26 @@ class Development(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "development continuation"):
                     bench.continuation_binding(meta, "b" * 64, "270m")
 
+    def test_conversation_replay_preflights_without_a_development_suite(self):
+        args = Namespace(size="mbert", plan_sha256="a" * 64, output=Path("result"))
+        choice = {"arm": "disputes_token"}
+        with (
+            patch.object(bench, "single_job"),
+            patch.object(bench, "budget"),
+            patch("research.pack.offline"),
+            patch("evaluation.report.pin_replay"),
+            patch.object(bench, "preflight_binding_fit", return_value=choice) as first,
+            patch.object(bench, "continuation_binding", return_value=choice),
+            patch("research.infer.load_pinned", return_value=("example", {})) as load,
+        ):
+            with bench.participant(args) as (m, selection, _):
+                self.assertEqual((m, selection), ("example", choice))
+            first.assert_called_once_with(args, replay=True)
+            first.side_effect = ValueError("stale")
+            with self.assertRaisesRegex(ValueError, "stale"), bench.participant(args):
+                self.fail("stale training plan reached the scorer")
+            load.assert_called_once()
+
     def test_rules_offline_before_scoring_and_bounded_on_exit(self):
         with (
             patch("evaluation.diagnostics.single_job"),

@@ -86,6 +86,10 @@ class ComparisonTests(unittest.TestCase):
             "exact": 7,
         }
         report.contrasts(dict(record, both_exact=1), True, 10)
+        raw = dict(record, both_exact=1, marks=20, raw_scored=20, raw_fn=20, raw_exact=1)
+        with self.assertRaises(ValueError):
+            report.contrasts(raw, False, 10)
+        report.contrasts(dict(raw, raw_tp=1, raw_fn=19), False, 10)
         with self.assertRaises(ValueError):
             report.contrasts(record, True, 10)
         with self.assertRaises(ValueError):
@@ -218,6 +222,30 @@ class ComparisonTests(unittest.TestCase):
                 data.write_text(raw)
                 with self.assertRaises(ValueError):
                     report.read(data)
+
+    def test_missing_results_and_incomplete_selections_fail_with_the_same_error(self):
+        for r in (
+            None,
+            {},
+            {"retired": []},
+            {
+                "retired": {
+                    "scope": "development-after-disclosure",
+                    "suite": report.frontier.DATA_SHA,
+                },
+                "pairs": None,
+            },
+        ):
+            with self.assertRaises(ValueError):
+                report.results(r, False)
+        for selection in (
+            None,
+            {},
+            [],
+            {"supplement": True, "epochs": 4, "seed": 1729, "epoch": 3},
+        ):
+            with self.assertRaises(ValueError):
+                report.selection_id(selection)
 
     def test_language_or_topic_discrepancies_reject_even_when_exact_counts_agree(self):
         report.same_totals({"exact": 1, "refused": 1}, [{"exact": 1}, {"refused": 1}])
@@ -501,7 +529,33 @@ class ComparisonTests(unittest.TestCase):
                 for key in ("peak_mib", "python", "limits"):
                     for run in result["runs"].values():
                         self.assertEqual(run[key], rules[key])
-                for field in ("scope", "suite", "edition", "decoder", "implementation"):
+                for field in (
+                    "base",
+                    "base_revision",
+                    "selection",
+                    "validation",
+                    "adapter_sha256",
+                    "input_audit_sha256",
+                    "binding_audit_sha256",
+                    "dispute_audit_sha256",
+                ):
+                    if field not in parent:
+                        continue
+                    with self.assertRaises(ValueError):
+                        report.compare(
+                            [rules, {k: v for k, v in parent.items() if k != field}],
+                            [],
+                            lambda: None,
+                            suite=suite,
+                        )
+                for field in (
+                    "scope",
+                    "suite",
+                    "edition",
+                    "decoder",
+                    "implementation",
+                    "adapter_sha256",
+                ):
                     with self.assertRaises(ValueError):
                         report.compare(
                             [{k: v for k, v in rules.items() if k != field}, parent],

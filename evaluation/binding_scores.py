@@ -1,6 +1,7 @@
 """Measure role assignment using the original text only. Never retain detector output."""
 
 import random
+import re
 from collections import Counter, defaultdict
 
 from anonymini.audit import probe_hits
@@ -89,7 +90,13 @@ def measure(row, model):
         # literal word. Count those errors independently from missed clues.
         allowed = target.replace("[ETHNICITY_1]", "[ORIGIN_1]")
         correct = output == allowed and not (changed or exposed or covered["incomplete"])
-        wrong_type = any(s.overlaps(gold[0]) and tag != "[ORIGIN_1]" for s, tag in edits[0])
+        # A false positive on the earlier, ordinary word may consume the
+        # first ordinal. Count it as a utility error, regardless of order.
+        wrong_type = any(
+            s.overlaps(gold[0])
+            and (not isinstance(tag, str) or not re.fullmatch(r"\[ORIGIN_[1-9][0-9]*\]", tag))
+            for s, tag in edits[0]
+        )
         stats.update(
             origin_generalized=int(correct),
             wrong_type_return=int(wrong_type),
@@ -263,7 +270,7 @@ def summary(rows, counts, rules):
             totals[label].update(pooled)
             possible_counts[label].update(ceilings)
         if r["scope"] == "detector_only":
-            for k in ("group_exact", "exact", "raw_exchanged"):
+            for k in ("group_exact", "exact", "raw_exchanged", "group_returned"):
                 c.pop(k, None)
         for label in (
             r["scope"],

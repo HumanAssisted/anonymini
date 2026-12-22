@@ -92,6 +92,25 @@ class Replay(unittest.TestCase):
             self.assertNotIn("turns", json.dumps(actual))
             self.assertEqual(actual["scope"], "exploratory-role-replay")
             self.assertEqual(actual["archived_binding"], comparison["binding"])
+            for bad in (
+                dict(binding, other="untrusted"),
+                dict(binding, learned="not a digest"),
+                dict(binding, rules=None),
+                {k: v for k, v in binding.items() if k != "rules"},
+            ):
+                with self.assertRaises(ValueError):
+                    replay(files, development, dict(comparison, binding=bad), answers)
+            for bad in (
+                {k: v for k, v in comparison.items() if k != "primary"},
+                dict(comparison, systems=None),
+                dict(comparison, systems={"neon": None}),
+                dict(comparison, systems={"neon": comparison["systems"]["neon"], "mbert": {}}),
+            ):
+                with self.assertRaises(ValueError):
+                    replay(files, development, bad, answers)
+            for bad in (None, {}, {"mbert": {}}):
+                with self.assertRaises(ValueError):
+                    replay(files, dict(development, runs=bad), comparison, answers)
             invalid = Path(tmp) / "bad"
             invalid.write_text("[]")
             with self.assertRaises(ValueError):

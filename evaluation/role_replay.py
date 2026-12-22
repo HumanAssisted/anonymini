@@ -10,13 +10,13 @@ from pathlib import Path
 
 from anonymini.__main__ import _Once
 from anonymini.schema import strict_json
-from research import role_training, roles
+from research import bindings, disputes, roles
 from research.infer import MODELS
 
 from . import fresh, fresh_stats, frontier
 from .diagnostics import vacant, write_new
 from .fresh_stats import aggregate, checked, paired, require
-from .privacy_compare import read_payload
+from .privacy_compare import arms, pin, read_payload, section
 
 
 def read(path):
@@ -33,27 +33,39 @@ def pinned(path, expected):
 
 def analysis(paths, development, comparison, answers):
     require(isinstance(comparison, dict) and isinstance(development, dict))
-    require(isinstance(comparison.get("binding"), dict))
+    archived = section(comparison, "binding")
     inputs = fresh.fingerprint()
+    require(archived.keys() == inputs.keys())
+    for value in archived.values():
+        pin(value)
+    suite = development.get("suite")
+    require(suite in ("roles", "bindings", "disputes"))
+    if suite in ("bindings", "disputes"):
+        require(development.get("binding_edition") == bindings.lineage())
+    if suite == "disputes":
+        require(development.get("dispute_edition") == disputes.lineage())
+    current = section(development, "runs")
     require(
-        comparison["primary"] == fresh.PRIMARY
-        and comparison["seed"] == development["seed"] == fresh_stats.SEED
-        and comparison["draws"] == fresh_stats.DRAWS
-        and comparison["clusters"] == fresh.TOPICS
-        and comparison["analysis_sha256"] == frontier.sha(Path(fresh_stats.__file__).read_bytes())
-        and comparison["verdict"] in ("criterion_met", "criterion_not_met")
-        and development["scope"] == "development-only"
-        and development["suite"] == "roles"
-        and development["role_edition"] == roles.lineage()
-        and all(comparison["binding"][k] == inputs[k] for k in ("protocol", "prompt", "data"))
+        comparison.get("primary") == fresh.PRIMARY
+        and comparison.get("seed") == development.get("seed") == fresh_stats.SEED
+        and comparison.get("draws") == fresh_stats.DRAWS
+        and comparison.get("clusters") == fresh.TOPICS
+        and comparison.get("analysis_sha256")
+        == frontier.sha(Path(fresh_stats.__file__).read_bytes())
+        and comparison.get("verdict") in ("criterion_met", "criterion_not_met")
+        and development.get("scope") == "development-only"
+        and development.get("role_edition") == roles.lineage()
+        and all(archived[k] == inputs[k] for k in ("protocol", "prompt", "data"))
     )
-    originals = comparison["systems"]
-    record = originals["neon"]
-    require(record["meta"] == {"model": frontier.MODEL, "reference_sha256": frontier.sha(answers)})
+    originals = section(comparison, "systems")
+    record = section(originals, "neon")
+    require(
+        record.get("meta") == {"model": frontier.MODEL, "reference_sha256": frontier.sha(answers)}
+    )
     rows = fresh.cases()
     response = frontier.reference_answers(rows, answers)
     reference = {c.id: frontier.grade(c, *response[c.id]) for c in rows}
-    require(aggregate(rows, reference) == record["counts"])
+    require(aggregate(rows, reference) == record.get("counts"))
     observations = {}
     systems = {}
     margins = {}
@@ -65,11 +77,21 @@ def analysis(paths, development, comparison, answers):
         size, slash, arm = key.partition("/")
         require(size in MODELS and key not in observations)
         if slash:
-            require(arm in role_training.ARMS)
+            require(arm in arms(suite))
+        expected = section(current, key)
+        parent = pin(section(originals, size, "meta").get("adapter_sha256"))
+        require(parent == section(current, size).get("adapter_sha256"))
+        pin(expected.get("adapter_sha256"))
+        if slash:
+            pin(expected.get("plan_sha256"))
+            require(expected.get("parent") == parent)
+        require(expected.get("implementation") == inputs["learned"])
         require(
-            originals[size]["meta"]["adapter_sha256"] == development["runs"][size]["adapter_sha256"]
+            all(isinstance(expected.get(k), str) and expected[k] for k in ("base", "base_revision"))
         )
-        scores = checked(run, rows, inputs, development["runs"])
+        section(run, "meta")
+        section(run, "cases")
+        scores = checked(run, rows, inputs, current)
         observations[key] = scores
         systems[key] = {
             "sha256": frontier.sha(raw),
@@ -86,7 +108,8 @@ def analysis(paths, development, comparison, answers):
     require(inputs == fresh.fingerprint())
     return {
         "scope": "exploratory-role-replay",
-        "archived_binding": comparison["binding"],
+        "suite": suite,
+        "archived_binding": dict(archived),
         "binding": inputs,
         "analysis_sha256": frontier.sha(Path(__file__).read_bytes()),
         "reference_sha256": frontier.sha(answers),

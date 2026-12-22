@@ -33,7 +33,9 @@ class Scores(unittest.TestCase):
         self.assertEqual(res["counts"]["pipeline"]["group_exact"], 120)
         self.assertEqual(res["counts"]["detector_only"]["marks"], 96)
         # Representability is a policy decision. Any change needs explicit review.
-        self.assertEqual(res["counts"]["detector_only"]["exact"], 0)
+        for name in ("detector_only", "detector_only/en", "identity", "en/identity"):
+            for key in ("exact", "group_exact", "raw_exchanged", "group_returned"):
+                self.assertNotIn(key, res["counts"][name])
         self.assertEqual(res["counts"]["detector_only"]["refused"], 64)
         self.assertEqual(res["counts"]["detector_only"]["origin_generalized"], 32)
         self.assertEqual(res["counts"]["detector_only"]["wrong_type_return"], 0)
@@ -185,6 +187,24 @@ class Scores(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 score.paired(self.rows, bad, right)
+
+    def test_two_origin_edits_in_either_order_are_the_same_utility_error(self):
+        model = Mock()
+        seen = Counter()
+        for row in self.rows:
+            if row["topic"] != "identity" or row["language"] != "en":
+                continue
+            values = {row["text"][f["start"] : f["end"]] for f in row["focuses"]}
+            if values != {"Slovak", "Romanian"}:
+                continue
+            model.detect.return_value = [
+                Span(f["start"], f["end"], "ETHNICITY") for f in row["focuses"]
+            ]
+            c = score.measure(row, model)
+            self.assertEqual((c["changed_keep"], c["other_return"], c["returned"]), (1, 1, 1))
+            self.assertEqual((c["wrong_type_return"], c["origin_generalized"]), (0, 0))
+            seen[row["focuses"][0]["kind"]] += 1
+        self.assertEqual(seen, {"KEEP": 8, "ETHNICITY": 8})
 
     def test_wrong_demographic_replacement_does_not_pass_by_hiding_the_term(self):
         example = next(row for row in self.rows if row["topic"] == "identity")
