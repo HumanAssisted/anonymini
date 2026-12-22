@@ -55,12 +55,15 @@ pub(super) fn verified(path: &Path, max_bytes: usize, digest: &str) -> Checked<V
     Ok(data)
 }
 
-pub(super) fn tokenizer(base: &Path) -> Checked<Tokenizer> {
-    pinned_tokenizer(base, 33_384_570, TOKEN_HASH)
+pub(super) fn small_tokenizer_bytes(base: &Path) -> Checked<Vec<u8>> {
+    verified(&base.join("tokenizer.json"), 33_384_570, TOKEN_HASH)
 }
 
 pub(super) fn pinned_tokenizer(base: &Path, limit: usize, pin: &str) -> Checked<Tokenizer> {
-    let data = verified(&base.join("tokenizer.json"), limit, pin)?;
+    parse_tokenizer(verified(&base.join("tokenizer.json"), limit, pin)?)
+}
+
+pub(super) fn parse_tokenizer(data: Vec<u8>) -> Checked<Tokenizer> {
     let mut tokenizer = Tokenizer::from_bytes(data).map_err(|_| ERROR)?;
     // BPE otherwise retains pieces of earlier requests. Clone just once on
     // startup because Tokenizer exposes no mutable model accessor.

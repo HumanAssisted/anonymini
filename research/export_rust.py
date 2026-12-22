@@ -106,16 +106,32 @@ def _sets(mapping):
 
 
 def _filter(source):
-    # The native parser also compiles every probe and fast skip with regex,
-    # which rejects all backreferences and lookaround. Flag drift at export.
-    if any(token in source for token in ("(?=", "(?!", "(?<=", "(?<!", "(?P=", "(?(")) or re.search(
-        r"\\(?:[1-9]|[kg]<)", source
+    # Rust compiles every filter with regex. Catch common unsupported
+    # constructs and zero-length searches during generation as well.
+    if (
+        any(
+            token in source for token in ("(?=", "(?!", "(?<=", "(?<!", "(?P=", "(?(", "(?>", "(?#")
+        )
+        or re.search(r"\\(?:[1-9]|[kg][<{])", source)
+        or re.search(r"(?:[?+*]|\{\d+(?:,\d*)?\})\+", re.sub(r"\\.", "", source))
     ):
         raise ValueError("non-regular filter")
+    try:
+        nullable = re.compile(source.replace(r"\z", r"\Z")).search("") is not None
+    except re.error as err:
+        raise ValueError("non-regular filter") from err
+    if nullable:
+        raise ValueError("non-regular or empty filter")
     return source
 
 
 def export():
+    # --policy-only still depends on the host Unicode database. Allow
+    # newer interpreters only when their generated class exactly agrees.
+    if hashlib.sha256(descriptions.UPPER.encode("utf-8")).hexdigest() != (
+        "091e35e27b717b0ce9ff83343e33435acb1a4fd74e3fa5e62662650e414bc6a7"
+    ):
+        raise ValueError("Latin capital table differs from the Unicode 14 reference")
     regex = {}
     localized = {}
     for module, names in [
@@ -256,7 +272,7 @@ def main():
     parser.add_argument(
         "--policy-only",
         action="store_true",
-        help="skip regeneration of the two Unicode admission tables",
+        help="skip both Unicode admission tables, use --check alone for a complete audit",
     )
     args = parser.parse_args()
     files = [(DESTINATION, export())]

@@ -293,24 +293,23 @@ pub(super) fn causal_softmax(scores: &mut Matrix, scale: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn four_heads_reset_positions_and_isolate_paragraphs() {
-        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        let matrix = |rows, cols, seed| {
-            Matrix::from_shape_fn((rows, cols), |(r, c)| {
-                (((r * 13 + c * 7 + r * c + seed) % 43) as f32 - 21.) / 512.
-            })
-        };
+    fn matrix(rows: usize, cols: usize, seed: usize) -> Matrix {
+        Matrix::from_shape_fn((rows, cols), |(r, c)| {
+            (((r * 13 + c * 7 + r * c + seed) % 43) as f32 - 21.) / 512.
+        })
+    }
+
+    fn layer_with(q: bool, v: bool) -> Block {
         let linear = |out, seed, update: bool| Linear {
             weight: matrix(out, WIDTH, seed),
             lora: update.then(|| (matrix(RANK, WIDTH, seed + 1), matrix(out, RANK, seed + 2))),
         };
         let norm = |size| Norm::direct(Array1::ones(size));
-        let mut layer = Block {
+        Block {
             input: norm(WIDTH),
-            query: linear(HEADS * HEAD, 1usize, true),
+            query: linear(HEADS * HEAD, 1usize, q),
             key: linear(HEAD, 5, false),
-            value: linear(HEAD, 9, true),
+            value: linear(HEAD, 9, v),
             q_norm: norm(HEAD),
             k_norm: norm(HEAD),
             output: matrix(WIDTH, HEADS * HEAD, 12),
@@ -320,7 +319,77 @@ mod tests {
             up: matrix(HIDDEN, WIDTH, 19),
             down: matrix(WIDTH, HIDDEN, 21),
             post_mlp: norm(WIDTH),
+        }
+    }
+
+    #[test]
+    fn full_stack_preserves_tap_and_uses_every_late_projection() -> Checked<()> {
+        use crate::model::{LAYERS, Small, TAP};
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // Share four fixture blocks across all 18 layer positions. This
+        // exercises the real stack without allocating 18 sets of weights.
+        let model = Small {
+            embedding: matrix(6, WIDTH, 25)
+                .iter()
+                .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes())
+                .collect(),
+            local: Rotary::new(10000.),
+            global: Rotary::new(1000000.),
+            norm: Norm::direct(Array1::ones(WIDTH)),
+            blocks: Vec::new(),
         };
+        let base = layer_with(false, false);
+        let adapted = layer_with(true, true);
+        let ids = [2, 1, 2, 3, 4];
+        let parts = [0..2, 2..5];
+        let run = |replacement: Option<(usize, &Block)>| {
+            model.forward_layers(
+                &ids,
+                &parts,
+                (0..LAYERS).map(|i| match replacement {
+                    Some((index, layer)) if index == i => layer,
+                    _ if i < 15 => &base,
+                    _ => &adapted,
+                }),
+            )
+        };
+        assert_eq!((TAP, LAYERS), (10, 18));
+        let (mid, last) = run(None)?;
+        let (early, normalized) =
+            model.forward_layers(&ids, &parts, std::iter::repeat_n(&base, TAP))?;
+        assert_eq!(early, mid);
+        let mut expected = mid.clone();
+        model.norm.apply(&mut expected);
+        assert_eq!(normalized, expected);
+        // Independently step the tail, with a global rotary at 11 and 17.
+        let mut expected = mid.clone();
+        let mut work = Workspace::new(ids.len());
+        for index in 10..18 {
+            let block = if index < 15 { &base } else { &adapted };
+            let rotation = if matches!(index, 11 | 17) {
+                &model.global
+            } else {
+                &model.local
+            };
+            block.forward(&mut expected, rotation, &parts, &mut work);
+        }
+        model.norm.apply(&mut expected);
+        assert_eq!(last, expected);
+        for q in [false, true] {
+            let partial = layer_with(q, !q);
+            for index in 15..18 {
+                let (tap, changed) = run(Some((index, &partial)))?;
+                assert_eq!(tap, mid);
+                assert!((&changed - &last).iter().any(|v| v.abs() > 1e-6));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn four_heads_reset_positions_and_isolate_paragraphs() {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut layer = layer_with(true, true);
         let input = matrix(7, WIDTH, 26);
         let sections = [0..3, 3..7];
         for theta in [10_000., 1_000_000.] {

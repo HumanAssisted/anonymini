@@ -280,7 +280,13 @@ impl Anonymizer {
                 reason: "unavailable",
             };
         }
+        if self.model.failed() {
+            return Outcome::Abstain {
+                reason: "base_checkpoint",
+            };
+        }
         outcome(self.slot.run(|| {
+            // A different request can poison the lookup before reservation.
             if self.model.failed() {
                 return Err("base_checkpoint");
             }

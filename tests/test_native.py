@@ -1240,7 +1240,9 @@ class NativeTests(unittest.TestCase):
         from anonymini.descriptions import CAPITAL
         from anonymini.schema import safe_char
 
-        for i in range(0x2000):
+        for i in range(0x110000):
+            if 0x1F100 <= i <= 0x1F1FF:  # screened before detection
+                continue
             letter = chr(i)
             if safe_char(letter) and unicodedata.is_normalized("NFKC", letter):
                 self.assertEqual(bool(CAPITAL.fullmatch(letter)), letter.isupper(), hex(i))
@@ -1256,10 +1258,32 @@ class NativeTests(unittest.TestCase):
             r"(a)\1",
             r"(?P<x>a)(?P=x)",
             r"(a)\k<1>",
+            r"(a)\g{1}",
+            "(?>a)",
+            "(?#comment)a",
+            "a++",
+            "a{1,3}+",
+            "a*+",
+            "a?+",
+            "x*",
+            "a|",
+            "^",
+            "[",
         ):
             with self.assertRaisesRegex(ValueError, "non-regular"):
                 _filter(source)
         self.assertEqual(_filter(r"\b(?:one|two)\b"), r"\b(?:one|two)\b")
+
+        self.assertEqual(_filter(r"\++\z"), r"\++\z")
+
+    def test_policy_only_export_cannot_silently_change_capitals(self):
+        from unittest.mock import patch
+
+        with (
+            patch("anonymini.descriptions.UPPER", "A-Z"),
+            self.assertRaisesRegex(ValueError, "Latin capital"),
+        ):
+            export()
 
     def test_export_matches_checked_in_policy(self):
         self.assertEqual(DESTINATION.read_text(encoding="utf-8"), export())

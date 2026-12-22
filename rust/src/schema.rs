@@ -309,6 +309,12 @@ mod tests {
         assert_eq!(view.validate(), Err("size"));
         view.turns[0].text = "\u{3000}".repeat(MAX_BYTES / 2);
         assert_eq!(view.validate(), Err("schema"));
+        view.turns[0].text = "\u{1c}".repeat(MAX_CHARS + 1);
+        assert_eq!(view.validate(), Err("schema"));
+        view.turns[0].text = "\u{3000}".repeat(MAX_BYTES);
+        assert_eq!(view.validate(), Err("schema"));
+        view.turns[0].text = "\u{1f600}".repeat(MAX_BYTES + 1);
+        assert_eq!(view.validate(), Err("size"));
         view.turns[0].text = "\u{3000}".repeat(MAX_BYTES + 1);
         assert_eq!(view.validate(), Err("size"));
         view.turns[0].text = "å".repeat(MAX_CHARS + 1);

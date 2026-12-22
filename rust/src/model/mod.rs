@@ -222,6 +222,15 @@ impl Small {
         ids: &[u32],
         paragraphs: &[std::ops::Range<usize>],
     ) -> Checked<(Array2<f32>, Array2<f32>)> {
+        self.forward_layers(ids, paragraphs, self.blocks.iter())
+    }
+
+    fn forward_layers<'a>(
+        &self,
+        ids: &[u32],
+        paragraphs: &[std::ops::Range<usize>],
+        layers: impl Iterator<Item = &'a Block>,
+    ) -> Checked<(Array2<f32>, Array2<f32>)> {
         let total = ids.len();
         if total > MAX_TOKENS
             || !valid_partition(total, paragraphs)
@@ -246,7 +255,7 @@ impl Small {
         }
         let mut work = gemma::Workspace::new(total);
         let mut mid = None;
-        for (i, block) in self.blocks.iter().enumerate() {
+        for (i, block) in layers.enumerate() {
             let rotary = if i % 6 == 5 {
                 &self.global
             } else {
@@ -323,9 +332,9 @@ impl Tagger {
             .map_err(|_| "incompatible_adapter")?;
         drop(params);
         drop(adapter_bytes);
-        if !base.join("tokenizer.json").is_file() {
-            return Err("base_checkpoint");
-        }
+        // Reject corrupt tokenizers before reading the much larger weights.
+        // Keep the verified bytes so parsing cannot race a path change.
+        let json = weights::small_tokenizer_bytes(base).map_err(|_| "base_checkpoint")?;
         let data = weights::base(base)?;
         let (blocks, norm, offset) = {
             let base = Weights::new(&data, Dtype::BF16, 236).map_err(|_| "base_checkpoint")?;
@@ -346,7 +355,7 @@ impl Tagger {
         };
         // Finish large checkpoint conversions before building the tokenizer.
         let embedding = weights::embeddings(data, offset);
-        let tokenizer = weights::tokenizer(base).map_err(|_| "base_checkpoint")?;
+        let tokenizer = weights::parse_tokenizer(json).map_err(|_| "base_checkpoint")?;
         Ok(Self {
             tokenizer,
             classifier,

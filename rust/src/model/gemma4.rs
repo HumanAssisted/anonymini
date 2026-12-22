@@ -458,8 +458,12 @@ mod tests {
                 }),
             });
             output.update = Some(LowRank {
-                a: Matrix::from_elem((RANK, HEADS * h), 0.02),
-                b: Matrix::from_elem((D, RANK), 0.05),
+                a: Matrix::from_shape_fn((RANK, HEADS * h), |(r, c)| {
+                    ((r * 3 + c) % 7) as f32 * 0.03 - 0.06
+                }),
+                b: Matrix::from_shape_fn((D, RANK), |(r, c)| {
+                    ((r + c * 5) % 9) as f32 * 0.02 - 0.055
+                }),
             });
         }
         Block {
@@ -486,10 +490,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shared_keys_and_per_layer_inputs_preserve_paragraph_isolation() -> Checked<()> {
-        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        let mut model = Model {
+    fn tiny_encoder() -> Model {
+        Model {
             lookup: storage::fixture(D),
             input: projection(D, LAYERS * PLE),
             input_norm: unit(PLE),
@@ -497,7 +499,62 @@ mod tests {
             blocks: (0..LAYERS).map(miniature).collect(),
             local: Rotary::partial(10000., 4, 2),
             global: Rotary::partial(1000000., 8, 1),
+        }
+    }
+
+    #[test]
+    fn failed_lookup_precedes_worker_contention() -> Checked<()> {
+        use crate::model::{Encoder, Tagger};
+        use crate::{Anonymizer, Gate, Outcome, SlotStatus, Turn, View};
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = Anonymizer {
+            policy: crate::policy::policy()?,
+            slot: Gate::new(),
+            model: Tagger {
+                tokenizer: Tokenizer::new(tokenizers::models::bpe::BPE::default()),
+                classifier: weights::tests::zero_classifier(D)?,
+                encoder: Encoder::E2b(Box::new(tiny_encoder())),
+            },
         };
+        let view = View {
+            language: "en".into(),
+            view: "private".into(),
+            turns: vec![Turn {
+                speaker: "A".into(),
+                text: "Send the receipt.".into(),
+            }],
+        };
+        assert_eq!(worker.status(), SlotStatus::Ready);
+        let busy = worker.slot.reserve()?;
+        assert_eq!(worker.status(), SlotStatus::Busy);
+        let Encoder::E2b(encoder) = &worker.model.encoder else {
+            return Err("fixture");
+        };
+        // The tiny authenticated table has rows 0..5. A real lookup error
+        // permanently retires this worker, even while unwinding a request.
+        assert!(encoder.lookup.gather(&[5]).is_err());
+        assert_eq!(worker.status(), SlotStatus::Unavailable);
+        assert!(matches!(
+            worker.review(&view),
+            Outcome::Abstain {
+                reason: "base_checkpoint"
+            }
+        ));
+        drop(busy);
+        assert_eq!(worker.status(), SlotStatus::Unavailable);
+        assert!(matches!(
+            worker.review(&view),
+            Outcome::Abstain {
+                reason: "base_checkpoint"
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_keys_and_per_layer_inputs_preserve_paragraph_isolation() -> Checked<()> {
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut model = tiny_encoder();
         let ids = [2, 3, 2, 4, 1, 2];
         let sections = [0..2, 2..6];
         let (mid, last) = model.forward(&ids, &sections)?;

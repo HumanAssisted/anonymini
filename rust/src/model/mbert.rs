@@ -459,19 +459,19 @@ mod tests {
                 assert!((&slice - &one).iter().all(|v| v.abs() < 0.0005));
             }
         }
-        for disable_query in [true, false] {
-            let mut partial = tiny_encoder();
-            for layer in &mut partial.blocks[ADAPTED..] {
-                let delta = layer.update.as_mut().unwrap();
+        for index in ADAPTED..LAYERS {
+            for disable_query in [true, false] {
+                let mut partial = tiny_encoder();
+                let delta = partial.blocks[index].update.as_mut().unwrap();
                 if disable_query {
                     delta.query.up.fill(0.);
                 } else {
                     delta.value.up.fill(0.);
                 }
+                let (same, reduced) = partial.forward(&ids, &sections)?;
+                assert_eq!(same, mid);
+                assert!((&reduced - &last).iter().any(|v| v.abs() > 1e-6));
             }
-            let (same, reduced) = partial.forward(&ids, &sections)?;
-            assert_eq!(same, mid);
-            assert!((&reduced - &last).iter().any(|v| v.abs() > 1e-6));
         }
         // Swapping the two updates must be observable on this fixture.
         let mut swapped = tiny_encoder();

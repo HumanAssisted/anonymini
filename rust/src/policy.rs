@@ -307,6 +307,34 @@ impl Policy {
             || self.seeds.iter().any(|(k, _, _)| *k >= KINDS.len())
             || self.activities.is_empty()
             || self.non_objects.is_empty()
+            || self
+                .activities
+                .iter()
+                .chain(&self.non_objects)
+                .any(|(label, _)| label.trim().is_empty())
+            || self
+                .bands
+                .iter()
+                .chain(&self.months)
+                .any(|v| v.trim().is_empty())
+            || self.scales.is_empty()
+            || self.scales.iter().any(|(word, scale)| {
+                word.trim().is_empty() || !matches!(*scale, 100 | 1_000 | 1_000_000 | 1_000_000_000)
+            })
+            || self
+                .units
+                .iter()
+                .any(|(spelling, name)| spelling.trim().is_empty() || name.trim().is_empty())
+            || self.families.iter().any(|(name, members)| {
+                members.is_empty()
+                    || std::iter::once(name)
+                        .chain(members)
+                        .any(|m| !self.units.values().any(|v| v == m))
+            })
+            || self.district.is_empty()
+            || self.district.iter().any(|(key, parent)| {
+                key.trim().is_empty() || !self.city.contains_key(&crate::schema::clean(parent))
+            })
             || self.nouns.is_empty()
             || self.general.is_empty()
             || self.city.is_empty()
@@ -474,6 +502,34 @@ mod tests {
         let earlier = std::mem::take(&mut p.activities);
         assert_eq!(p.validate_tables(), Err("policy"));
         p.activities = earlier;
+        let old = std::mem::take(&mut p.activities[0].0);
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.activities[0].0 = old;
+        let old = std::mem::take(&mut p.months[0]);
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.months[0] = old;
+        let old = std::mem::take(&mut p.bands[0]);
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.bands[0] = old;
+        let districts = std::mem::take(&mut p.district);
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.district.insert("new".into(), "unknown".into());
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.district = districts;
+        for n in [0, 1, 101, 999_999_999, u64::MAX] {
+            p.scales.insert("unit".into(), n);
+            assert_eq!(p.validate_tables(), Err("policy"));
+        }
+        p.scales.remove("unit");
+        p.families
+            .get_mut("krona")
+            .ok_or("fixture")?
+            .insert("missing".into());
+        assert_eq!(p.validate_tables(), Err("policy"));
+        p.families
+            .get_mut("krona")
+            .ok_or("fixture")?
+            .remove("missing");
         let other = std::mem::take(&mut p.non_objects);
         assert_eq!(p.validate_tables(), Err("policy"));
         p.non_objects = other;
@@ -629,6 +685,25 @@ mod tests {
     }
 
     #[test]
+    fn admitted_capitals_match_the_exported_class() -> Checked<()> {
+        let capital = &policy()?.regex["CAPITAL"];
+        for &(first, last) in crate::characters::ALLOWED {
+            for code in first..=last {
+                if (0x1f100..=0x1f1ff).contains(&code) {
+                    continue;
+                }
+                let ch = char::from_u32(code).ok_or("fixture")?;
+                let mut buffer = [0; 4];
+                let text = ch.encode_utf8(&mut buffer);
+                if unicode_normalization::is_nfkc(text) {
+                    assert_eq!(capital.full(text)?, ch.is_uppercase(), "U+{code:04X}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
         assert_eq!(p.seeds.len(), 82);
@@ -692,7 +767,7 @@ mod tests {
         }
         for (_, pattern, _) in &p.seeds {
             if pattern.probe.is_some() {
-                pattern.at_start()?;
+                assert!(pattern.next("", 0)?.is_none());
             }
         }
         assert!(p.regex["GROUPS"].full("1,200,300")?);
