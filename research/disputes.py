@@ -18,10 +18,10 @@ from . import bindings, privacy, roles
 from .corpus import annotations, digest, serialized
 from .review import decisions
 
-EDITION = "fiction-disputes-v1"
+EDITION = "fiction-disputes-v2"
 DATA = Path(__file__).with_name("dispute-frames.jsonl")
 LEDGER = Path(__file__).with_name("dispute-review.jsonl")
-LEDGER_SHA256 = "8d2709bc7a628cbe09c0576bb24d7b8f6248221bb589505a419b9dc02c0a75f1"
+LEDGER_SHA256 = "578c8056da166f364a71529f03d86ff5bf0d97d8ae8475c014c73f45c86f8600"
 # Each assignment refers to the named slots @ and %, irrespective of
 # their order in the source. Denials and counteroffers still contain facts.
 REVERSALS = {
@@ -54,6 +54,49 @@ CORRECTIONS = ("age", "money", "handover", "pickup") * 3 + (
 ITEMS = ("SUITCASE", "BACKPACK", "BICYCLE", "COAT", "INSTRUMENT_CASE", "TOOLBOX")
 CATEGORIES = (*ITEMS, "BOX", "BAG", "CHAIR", "LAMP", "BOAT", "CAR", *ITEMS)
 SLOTS = re.compile(r"[@%]")
+# Each subject has one example of each mixed order in training. The
+# remaining controls change both roles, e.g. two personal ages become a
+# disputed chair count and its correction. No field enters the model.
+BOTH_CHANGE = frozenset({0, 3, 5, 10, 13, 15})
+OTHER_LAST = frozenset({4, 6, 9, 11, 16, 17})
+DETERMINERS = {
+    "en": {"a", "my", "our", "the"},
+    "sv": set(),
+    "es": {"mi", "el", "la", "un", "una", "nuestra", "esa"},
+}
+CONNECTORS = {"en": {"with", "bearing"}, "sv": {"med"}, "es": {"con"}}
+OWNED = {"my", "our", "mi", "nuestra"}
+
+
+def age_word(lang, word):
+    # Spanish shortens veintiuno before masculine nouns. The source
+    # validator below checks the noun following every such occurrence.
+    return "veintiuno" if (lang, word) == ("es", "veintiún") else word
+
+
+def check_feature(lang, category, choice):
+    prefix = None
+    for term in choice:
+        words = term.split()
+        start = int(bool(DETERMINERS[lang]))
+        if start and words[0] not in DETERMINERS[lang]:
+            raise Reject("dispute_noun")
+        end = next((i for i, w in enumerate(words) if w in CONNECTORS[lang]), 0)
+        if (
+            not start < end < len(words) - 1
+            or not any(
+                " ".join(words[start:end]).startswith(noun + " ")
+                or " ".join(words[start:end]) == noun
+                for noun in NOUNS[category].split("|")
+            )
+            or detail_kind(term, lang) != category
+        ):
+            raise Reject("dispute_noun")
+        if prefix is not None and (
+            words[: end + 1] != prefix or len(words) != len(choice[0].split())
+        ):
+            raise Reject("dispute_feature")
+        prefix = words[: end + 1]
 
 
 def assignment(frame, variant):
@@ -68,13 +111,19 @@ def assignment(frame, variant):
     if topic == "linkage":
         return ("KEEP", "KEEP") if variant else ("AGE", "JOB")
     kind, other = REVERSALS[frame["subject"]]
+    if variant and frame["index"] in BOTH_CHANGE:
+        return (other, other)
     return (other if variant else kind, kind)
+
+
+def keys(frame, choice):
+    family = digest([EDITION, frame["split"], frame["topic"], frame["index"]])[:16]
+    return family, digest([family, frame["language"], choice])[:20]
 
 
 def make(frame, choice, variant):
     language, topic, split = (frame[k] for k in ("language", "topic", "split"))
-    family = digest([EDITION, split, topic, frame["index"]])[:16]
-    pair = digest([family, language, choice])[:20]
+    family, pair = keys(frame, choice)
     kinds = assignment(frame, variant)
     values = [choice[variant]] if topic == "feature" else choice
     source = frame["pair"][variant]
@@ -96,11 +145,14 @@ def make(frame, choice, variant):
             reason = "COMBINATION_CLUE"
             replacement = "[ADULT]"
         elif kind == "DETAIL":
-            replacement = f"[{frame['category']}_1]"
+            first = term.split()[0]
+            prefix = first + " " if first in OWNED else ""
+            replacement = prefix + f"[{frame['category']}_1]"
         elif kind in ("PERSON", "ID", "JOB"):
             replacement = f"[{kind}_{frequencies[kind]}]"
         else:
-            replacement = bindings.label(language, kind, term)
+            word = age_word(language, term) if kind == "AGE" else term
+            replacement = bindings.label(language, kind, word)
         if kinds == ("MONEY", "MONEY") and len(values[0]) == len(values[1]):
             replacement = f"{replacement[:-1]}_{frequencies[kind]}]"
         span = {"start": len(text), "end": len(text) + len(term), "kind": kind}
@@ -156,9 +208,10 @@ def check_choices(frame):
             )
         ):
             raise Reject("dispute_choice")
-        if len(set(map(str.casefold, choice))) != arity or tuple(choice) in used:
+        names = frozenset(map(str.casefold, choice))
+        if len(names) != arity or names in used:
             raise Reject("dispute_choice")
-        used.add(tuple(choice))
+        used.add(names)
         subject = frame.get("subject", topic)
         if subject == "sense":
             if not choice[0].isalpha() or choice[0] not in (
@@ -167,31 +220,47 @@ def check_choices(frame):
             ):
                 raise Reject("dispute_name")
         elif subject == "feature":
-            category = frame["category"]
-            if (
-                min(len(t.split()) for t in choice) < 3
-                or detail_kind(choice[0], lang) != category
-                or not any(
-                    all(t.startswith(noun + " ") for t in choice)
-                    for noun in NOUNS[category].split("|")
-                )
-            ):
-                raise Reject("dispute_noun")
+            check_feature(lang, frame["category"], choice)
         elif subject == "linkage":
             bindings.shape("age", lang, choice[0])
-            if choice[1] != choice[1].lower() or any(c.isdigit() for c in choice[1]):
+            if (
+                choice[1] != choice[1].lower()
+                or any(c.isdigit() for c in choice[1])
+                or (lang == "en" and not re.match(r"^an? ", choice[1]))
+            ):
                 raise Reject("dispute_job")
         else:
-            for term in choice:
+            for index, term in enumerate(choice):
+                if lang == "es" and subject == "age" and term == "veintiún":
+                    for variant, text in enumerate(frame["pair"]):
+                        suffix = text.partition("@%"[index])[2].split()
+                        noun = suffix[0].strip(".,?!") if suffix else ""
+                        kind = assignment(frame, variant)[index]
+                        if noun not in (
+                            {"años"}
+                            if kind == "AGE"
+                            else {"taburetes", "paquetes", "rollos", "extractos"}
+                        ):
+                            raise Reject("dispute_age")
+                    term = age_word(lang, term)
                 bindings.shape(
                     {"money": "price", "handover": "person_key"}.get(subject, subject), lang, term
                 )
+            if (
+                topic == "correction"
+                and frame["index"] == 13
+                and roles.age_value(choice[0], lang) >= roles.age_value(choice[1], lang)
+            ):
+                raise Reject("dispute_chronology")
 
 
 def inventory(path=DATA):
     """Require complete aligned families with no direction or split inferred from order."""
     result = {}
     ages = {s: set() for s in COUNTS}
+    bands = defaultdict(set)
+    prices = defaultdict(set)
+    mixed = defaultdict(Counter)
     for line in Path(path).read_bytes().splitlines():
         f = strict_json(line)
         if not isinstance(f, dict):
@@ -233,14 +302,35 @@ def inventory(path=DATA):
                 for p in pair
             )
             or (pair[0] == pair[1]) != (topic == "feature")
+            or (topic == "sense" and pair[0].startswith("@") != pair[1].startswith("@"))
+            or (
+                topic in {"handover", "pickup"}
+                and any(re.search(r"[«»“”‘’'\"][@%]|[@%][«»“”‘’'\"]", s) for s in pair)
+            )
+            or (
+                topic == "correction"
+                and (
+                    pair[0].index("%") < pair[0].index("@")
+                    or (pair[1].index("%") < pair[1].index("@")) != (index in OTHER_LAST)
+                )
+            )
         ):
             raise Reject("dispute_pair")
         check_choices(f)
-        if f.get("subject", topic) in ("age", "linkage"):
-            for c in f["choices"]:
-                ages[split].update(
-                    roles.age_value(w, lang) for w in (c[:1] if topic == "linkage" else c)
-                )
+        subject = f.get("subject", topic)
+        for c in f["choices"]:
+            if subject in ("age", "linkage"):
+                for word in c[:1] if topic == "linkage" else c:
+                    value = age_word(lang, word)
+                    ages[split].add(roles.age_value(value, lang))
+                    if topic == "age":
+                        bands[split, lang].add(bindings.label(lang, "AGE", value))
+            if topic == "money":
+                prices[split, lang].update(map(len, c))
+            if topic == "correction" and index not in BOTH_CHANGE:
+                balance = mixed[split, lang, subject]
+                balance[c[0]] += 1
+                balance[c[1]] -= 1
         result[key] = f
     if result.keys() != {
         (topic, i, lang) for topic in TOPICS for i in range(18) for lang in LANGUAGES
@@ -248,6 +338,14 @@ def inventory(path=DATA):
         raise Reject("dispute_incomplete")
     if ages["train"] & ages["validation"]:
         raise Reject("dispute_ages")
+    for split in COUNTS:
+        for lang in LANGUAGES:
+            if bands[split, lang] != {f"[AGE_{b}]" for b in roles.AGE_BANDS} or prices[
+                split, lang
+            ] != set(privacy.MONEY_BANDS):
+                raise Reject("dispute_bands")
+    if any(any(c.values()) for c in mixed.values()):
+        raise Reject("dispute_rotation")
     return result
 
 
@@ -263,20 +361,37 @@ def proposals(path=DATA):
         yield examples
 
 
-def siblings(rows):
-    pairs = defaultdict(list)
-    for r in rows:
-        pairs[r["pair"]].append(r)
-    for pair in pairs.values():
+def siblings(rows, *, data=DATA):
+    """Accept both readings of the same source pair, in either order.
+
+    Regenerating the two canonical records also checks the unmarked terms,
+    role order, span boundaries, reasons and target placeholders. Only the
+    tokenizer's derived labels are outside this source contract.
+    """
+    catalog = {keys(f, c)[1]: (f, c) for f in inventory(data).values() for c in f["choices"]}
+    pairs = defaultdict(dict)
+    for row in rows:
+        key = row.get("pair")
+        variant = row.get("variant")
         if (
-            len(pair) != 2
-            or {type(r["variant"]) for r in pair} != {int}
-            or {r["variant"] for r in pair} != {0, 1}
-            or any(pair[0][k] != pair[1][k] for k in ("split", "language", "family", "topic"))
-            or pair[0]["id"] == pair[1]["id"]
+            not isinstance(key, str)
+            or key not in catalog
+            or type(variant) is not int
+            or variant not in (0, 1)
+            or variant in pairs[key]
         ):
             raise Reject("dispute_pair")
-        yield sorted(pair, key=lambda r: r["variant"])
+        expected, _ = make(*catalog[key], variant)
+        if serialized({k: v for k, v in row.items() if k != "labels"}) != serialized(expected):
+            raise Reject("dispute_pair")
+        pairs[key][variant] = row
+    for group in pairs.values():
+        if (
+            len(group) != 2
+            or len({privacy.phrase_key(privacy.plain(r["text"])) for r in group.values()}) != 2
+        ):
+            raise Reject("dispute_pair")
+        yield [group[0], group[1]]
 
 
 def review_frame(examples):
@@ -285,6 +400,8 @@ def review_frame(examples):
         info = privacy.review(r, expected)
         if info["proposed"] != r["spans"] or r["scope"] != "pipeline":
             raise Reject("dispute_target")
+        if any(span not in r["spans"] for span in info["seed"]):
+            raise Reject("dispute_suggestion")
         checks.append(
             {
                 **info,
@@ -325,7 +442,7 @@ def reviewed_by_frame(path=LEDGER, data=DATA):
         raise Reject("review_unmatched")
     from evaluation.dispute_overlap import check_separation
 
-    check_separation(split)
+    check_separation(split, data=data)
     return split, approved
 
 

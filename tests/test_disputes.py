@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import json
 import tempfile
 import unittest
 from collections import Counter
@@ -11,9 +12,10 @@ from unittest.mock import patch
 from anonymini.schema import LANGUAGES, Reject
 from evaluation import dispute_overlap as checks
 from evaluation import role_overlap
-from research import bindings
+from research import bindings, edge, privacy, roles
 from research import disputes as d
-from research.corpus import serialized
+from research.corpus import paragraphs, serialized
+from research.supplement import proposals as supplement
 
 
 class DisputeTests(unittest.TestCase):
@@ -36,7 +38,7 @@ class DisputeTests(unittest.TestCase):
             )
             self.assertEqual(len({r["family"] for r in rows}), clusters)
             self.assertEqual(len(list(d.siblings(rows))), len(rows) // 2)
-            self.assertEqual(sum(not r["spans"] for r in rows), len(rows) * 3 // 16)
+            self.assertEqual(sum(not r["spans"] for r in rows), 456 if s == "train" else 120)
             for left, right in d.siblings(rows):
                 for row in (left, right):
                     self.assertEqual(row["scope"], "pipeline")
@@ -99,6 +101,112 @@ class DisputeTests(unittest.TestCase):
         (_, first), (_, second) = pair("age", lang="es")
         self.assertIn("[AGE_30-49]", first)
         self.assertIn("[AGE_30-49]", second)
+
+    def test_balanced_forms_and_value_order(self):
+        for lang in LANGUAGES:
+            for split, rows in self.split.items():
+                bands = set()
+                marks = Counter()
+                slots = Counter()
+                for r in rows:
+                    if r["language"] != lang:
+                        continue
+                    a, *rest = r["focuses"]
+                    if r["topic"] == "age":
+                        bands.update(f["expected"] for f in r["focuses"] if f["kind"] == "AGE")
+                    if r["topic"] == "sense":
+                        marks[
+                            a["kind"],
+                            r["text"].startswith(bindings.value(r, a)),
+                            bindings.value(r, a).istitle(),
+                        ] += 1
+                    if r["topic"] == "correction" and r["variant"] == 1:
+                        for i, f in enumerate(r["focuses"]):
+                            slots[f["kind"], i] += 1
+                self.assertEqual(bands, {f"[AGE_{band}]" for band in roles.AGE_BANDS})
+                for _, initial, capital in marks:
+                    self.assertEqual(
+                        marks["KEEP", initial, capital], marks["PERSON", initial, capital]
+                    )
+                self.assertGreater(marks["KEEP", True, True], 0)
+                self.assertGreater(marks["KEEP", False, False], 0)
+                for kind, _ in slots:
+                    self.assertEqual(slots[kind, 0], slots[kind, 1], (lang, split, kind))
+            for i in range(18):
+                group = self.frames["feature", i, lang]
+                for a, b in group["choices"]:
+                    self.assertEqual(len(a.split()), len(b.split()))
+                    self.assertEqual(a.split()[0], b.split()[0])
+                    if lang != "sv":
+                        self.assertIn(a.split()[0], d.DETERMINERS[lang])
+                    self.assertEqual(
+                        next(w for w in a.split() if w in d.CONNECTORS[lang]),
+                        next(w for w in b.split() if w in d.CONNECTORS[lang]),
+                    )
+                for _, job in self.frames["linkage", i, lang]["choices"]:
+                    if lang == "en":
+                        self.assertRegex(job, "^an? ")
+        ages = d.fill(self.frames["age", 15, "es"])
+        self.assertTrue(any("veintiún años" in r["text"] and "[AGE_18-29]" in y for r, y in ages))
+        self.assertTrue(any("veintiún taburetes" in y for _, y in ages))
+        self.assertEqual(
+            d.fill(self.frames["feature", 0, "en"])[0][1],
+            "I filed a claim for [SUITCASE_1]. My ticket is intact.",
+        )
+        self.assertIn("mi [SUITCASE_1]", d.fill(self.frames["feature", 0, "es"])[0][1])
+
+    def test_reject_connectors_length_order_and_age_errors(self):
+        for topic, index, lang, which, before, after in (
+            ("feature", 0, "en", 1, "with", "bearing"),
+            ("feature", 0, "en", 1, "wheel", "small wheel"),
+            ("feature", 0, "es", 0, "mi ", ""),
+            ("linkage", 0, "en", 1, "a ", ""),
+        ):
+            f = copy.deepcopy(self.frames[topic, index, lang])
+            self.assertIn(before, f["choices"][0][which])
+            f["choices"][0][which] = f["choices"][0][which].replace(before, after, 1)
+            with self.assertRaises(Reject):
+                d.check_choices(f)
+        f = copy.deepcopy(self.frames["age", 0, "en"])
+        f["choices"][1] = f["choices"][0][::-1]
+        with self.assertRaisesRegex(Reject, "dispute_choice"):
+            d.check_choices(f)
+        f = copy.deepcopy(self.frames["correction", 13, "sv"])
+        f["choices"][1].reverse()
+        with self.assertRaisesRegex(Reject, "dispute_chronology"):
+            d.check_choices(f)
+        f = copy.deepcopy(self.frames["age", 15, "es"])
+        f["pair"][0] = f["pair"][0].replace("@ años", "@ días")
+        with self.assertRaisesRegex(Reject, "dispute_age"):
+            d.check_choices(f)
+
+    def test_siblings_require_every_original_field_on_both_readings(self):
+        a, b = [r for r, _ in d.fill(self.frames["age", 0, "en"])[:2]]
+        self.assertEqual(list(d.siblings(iter([b, a]))), [[a, b]])
+        for key, value in (
+            ("id", "other"),
+            ("pair", "other"),
+            ("variant", True),
+            ("scope", "detector_only"),
+            ("text", a["text"]),
+            ("text", b["text"] + "!"),
+            ("focuses", a["focuses"]),
+            ("spans", []),
+            ("reasons", []),
+            ("language", "sv"),
+        ):
+            with self.subTest(key=key), self.assertRaises(Reject):
+                list(d.siblings([a, {**b, key: value}]))
+        for key, value in (
+            ("expected", "[PERSON_1]"),
+            ("reason", "DIRECT_LOOKUP"),
+            ("kind", "AGE"),
+            ("start", False),
+        ):
+            bad = copy.deepcopy(b)
+            bad["focuses"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(Reject):
+                list(d.siblings([a, bad]))
 
     def test_reject_malformed_or_shifted_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,3 +290,44 @@ class DisputeTests(unittest.TestCase):
             checks.audit({"train": self.split["train"]}, {}, {}, {})
         with self.assertRaises(ValueError):
             checks.audit(bad, {}, {}, {})
+
+    def test_prior_membership_and_input_exclusions(self):
+        earlier = {s: list(paragraphs(s)) for s in d.COUNTS}
+        earlier["train"].extend(r for r, _ in supplement())
+        earlier["train"].extend(
+            r
+            for line in edge.DATA.read_bytes().splitlines()
+            for r, _ in edge.pair(json.loads(line))
+        )
+        for row, _ in privacy.proposals():
+            earlier[row["split"]].append(row)
+
+        def data(module):
+            result = {s: [] for s in d.COUNTS}
+            for group in module.proposals():
+                for row, _ in group:
+                    result[row["split"]].append(row)
+            return result
+
+        sources = [self.split, earlier, data(roles), data(bindings)]
+        report = checks.audit(
+            *({s: iter(rows) for s, rows in source.items()} for source in sources)
+        )
+        self.assertEqual(report["reserved_turns"], 255)
+        self.assertEqual(report["earlier_validation_terms"], 274)
+        self.assertEqual(report["shared_training"]["shared"], 72)
+        self.assertEqual(report["shared_training"]["four"], 97)
+        self.assertEqual(report["public"]["probes"], 2227)
+        for s in d.COUNTS:
+            self.assertEqual(report["public"][s]["four_word_fragments_shared"], 0)
+            for i, source in enumerate(sources):
+                bad = sources.copy()
+                bad[i] = {**source, s: source[s][1:]}
+                with (
+                    self.subTest(changed=i, split=s),
+                    self.assertRaisesRegex(ValueError, "changed data"),
+                ):
+                    checks.audit(*bad)
+        old = {"text": "Fjällbäck", "focus": {"start": 0, "end": 9}, "spans": []}
+        with self.assertRaisesRegex(ValueError, "earlier validation"):
+            checks.prior_values([old], ["The word fjallback appeared."])

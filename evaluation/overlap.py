@@ -80,10 +80,15 @@ def role_clues(rows, clues, *, whole_text=False):
     for row in rows:
         text = row["text"]
         folded.append(plain(text))
-        if not whole_text:
-            focus = row["focus"]
-            value = words(plain(text[focus["start"] : focus["end"]]))
-            if not 1 <= len(value) <= 4 or any(t in singles for t in value):
+        focuses = row.get("focuses") if whole_text else [row["focus"]]
+        if not focuses:
+            raise ValueError("missing contrast focus")
+        for focus in focuses:
+            a, b = focus["start"], focus["end"]
+            if type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text):
+                raise ValueError("invalid contrast clue offset")
+            value = words(plain(text[a:b]))
+            if not value or (not whole_text and len(value) > 4) or any(t in singles for t in value):
                 raise ValueError("reused contrast clue")
         nfc = unicodedata.normalize("NFC", text)
         raw = "".join(c if c.isalnum() or unicodedata.combining(c) else " " for c in nfc)
@@ -219,12 +224,17 @@ def evidence(splits, *, extra_check=None):
 
     def check(rows):
         texts = [r["text"] for r in rows]
-        return {
+        summary = {
             **screen(rows, held, clues, terms),
-            **(extra_check(rows, held, clues) if extra_check else {}),
             "common_public_terms_shared": len(shared.intersection(words(" ".join(texts)))),
             "retired_shared_four_word_fragments": len(grams(texts, 4) & grams(retired, 4)),
         }
+        if extra_check is not None:
+            extra = extra_check(rows, tuple(held), frozenset(clues))
+            if summary.keys() & extra.keys():
+                raise ValueError("duplicate contrast metric")
+            summary.update(extra)
+        return summary
 
     return {
         "evidence_sha256": digest([MANIFEST, STRESS, sorted(held), sorted(clues), sorted(common)]),

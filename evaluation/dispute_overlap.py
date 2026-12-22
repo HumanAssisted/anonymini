@@ -6,10 +6,10 @@ from research.corpus import digest
 from . import binding_overlap, overlap, role_overlap
 
 DISPUTES = {
-    "train": "868e1cc64e96fee0630b231ef3199f8287a50990ed8e95ce033d725d56f0f6de",
-    "validation": "0d5469cc114d67dceabf6ef56e390eb62b734393a2bf23de972b9b910d8a3155",
+    "train": "dab70822ee10daa90d5424486f1f73ac773806e00a3e7d1e91d62b92c6975b6e",
+    "validation": "06f1c82c4d530befbe326e5fad9055c866fe96325f6c14575f7066f215b76521",
 }
-SHARED = "250cda079df2f4823b9f4c3c5142bd857a915053808a83e681ae7072bdab01bd"
+SHARED = "ea0f5f6cb55f6635c0d7713facf8c98a0f280e002a5805d2d3e4318a51491422"
 
 
 def separate(rows, other):
@@ -38,14 +38,29 @@ def separate(rows, other):
     return len(terms)
 
 
-def check_separation(split):
+def prior_values(rows, texts):
+    """Also check previous validation labels and ordinary uses inside new prose."""
+    terms = set()
+    for r in rows:
+        for f in [*r["spans"], *([r["focus"]] if "focus" in r else [])]:
+            terms.add(role_overlap.key(bindings.value(r, f)))
+    if not terms or not all(terms):
+        raise ValueError("missing earlier terms")
+    folded = [privacy.plain(text) for text in texts]
+    # The four-word test in separate covers every longer span.
+    if any(terms & overlap.grams(folded, n) for n in (1, 2, 3)):
+        raise ValueError("reused earlier validation term")
+    return len(terms)
+
+
+def check_separation(split, *, data=disputes.DATA):
     if set(split) != set(DISPUTES):
         raise ValueError("missing dispute split")
     a, b = (list(split[s]) for s in ("train", "validation"))
     privacy.separate(a, b)
     for rows, other in ((a, b), (b, a)):
         separate(rows, [r["text"] for r in other])
-        if len(list(disputes.siblings(rows))) * 2 != len(rows):
+        if len(list(disputes.siblings(rows, data=data))) * 2 != len(rows):
             raise ValueError("incomplete dispute pairs")
 
 
@@ -103,6 +118,7 @@ def audit(split, earlier, roles, previous):
         "earlier": role_overlap.PRIOR,
         "shared_training": shared,
         "public": overlap.evidence(split, extra_check=exclude),
+        "earlier_validation_terms": prior_values(earlier["validation"], texts),
         "reserved_turns": len(reserved),
         "reserved_sha256": digest(sorted(reserved)),
     }

@@ -1,7 +1,9 @@
 """Score paired, naturalistic disputes. Only counters and fictional IDs leave the scorer."""
 
 from collections import Counter, defaultdict
+from dataclasses import asdict
 
+from anonymini.rules import deterministic
 from anonymini.schema import LANGUAGES
 from research import disputes
 
@@ -44,10 +46,18 @@ def summary(rows, observations, rules):
         for r, c in zip((a, b), results, strict=True):
             totals["private" if r["spans"] else "ordinary"].update(c)
             totals["variant/" + str(r["variant"])].update(c)
+            # A rule-only success can hide a weak model. Compute the
+            # strata independently of the detector and its predictions.
+            if r["spans"]:
+                seeds = [asdict(s) for s in deterministic(r["text"], r["language"])]
+                if any(s not in r["spans"] for s in seeds):
+                    raise ValueError("unexpected rule conflict")
+                status = "none" if not seeds else "all" if seeds == r["spans"] else "partial"
+                totals["seed/" + status].update(c)
     if (totals["all"]["groups"], totals["ordinary"]["rows"], totals["private"]["rows"]) != (
         288,
-        108,
-        468,
+        120,
+        456,
     ):
         raise ValueError("incomplete dispute coverage")
     return {"counts": dict(totals), "observations": observations}
@@ -93,6 +103,8 @@ def paired(rows, left, right, check=None):
         "raw_exact",
         "raw_changed_keep",
         "raw_marks_right",
+        "raw_reversed",
+        "raw_exchanged",
         "raw_refused",
         "exact",
         "refused",
@@ -106,4 +118,17 @@ def paired(rows, left, right, check=None):
         "ordinary/raw_exact",
         "ordinary/refused",
     )
-    return common._intervals(clusters, measures, check, groups_per_family=6)
+    # Keep all translations and substitutions together. The correction
+    # topic includes both mixed and fully private pairs. Resample those
+    # separately to preserve 120 ordinary rows, 456 private rows and
+    # the total number of pairs in each topic on every draw.
+    ordinary = Counter(r["family"] for r in rows if not r["spans"])
+    strata = {r["family"]: (r["topic"], ordinary[r["family"]]) for r in rows}
+    return {
+        "draws": common.DRAWS,
+        "seed": common.SEED,
+        "resampling": "family_by_topic_and_ordinary_count",
+        "private_rows": len(rows) - sum(ordinary.values()),
+        "ordinary_rows": sum(ordinary.values()),
+        **common._intervals(clusters, measures, check, groups_per_family=6, strata=strata),
+    }

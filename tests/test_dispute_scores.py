@@ -26,8 +26,11 @@ class DisputeTest(unittest.TestCase):
         totals = self.oracle["counts"]
         self.assertEqual(totals["all"]["group_raw_exact"], 288)
         self.assertEqual(totals["all"]["group_exact"], 288)
-        self.assertEqual(totals["private"]["exact"], 468)
-        self.assertEqual(totals["ordinary"]["exact"], 108)
+        self.assertEqual(totals["private"]["exact"], 456)
+        self.assertEqual(totals["ordinary"]["exact"], 120)
+        self.assertEqual(
+            [totals["seed/" + k]["exact"] for k in ("none", "partial", "all")], [332, 80, 44]
+        )
         self.assertEqual(totals["correction"]["group_exact"], 36)
         self.assertEqual(totals["all"]["changed_keep"], 0)
         self.assertEqual(totals["all"]["exposed"], 0)
@@ -38,6 +41,30 @@ class DisputeTest(unittest.TestCase):
         self.assertEqual(len(raw), 576)
         self.assertEqual(score.summary(self.rows, raw, False), self.oracle)
         self.assertTrue(all(type(v) is int for c in raw.values() for v in c.values()))
+
+    def test_preserved_possessive_counts_for_raw_boundaries_but_is_not_a_leak(self):
+        row = next(
+            r
+            for r in self.rows
+            if r["topic"] == "feature"
+            and r["language"] == "es"
+            and r["spans"]
+            and r["text"][r["spans"][0]["start"] :].startswith("mi ")
+        )
+        s = row["spans"][0]
+        raw = self.oracle["observations"][row["id"]]
+        self.assertEqual((raw["raw_exact"], raw["exact"]), (1, 1))
+        m = Mock()
+        m.detect.return_value = [Span(s["start"] + 3, s["end"], "DETAIL")]
+        measured = binding_scores.measure(row, m)
+        self.assertEqual(
+            (measured["raw_exact"], measured["exact"], measured["incomplete"]), (0, 1, 0)
+        )
+        m.detect.return_value = []
+        measured = binding_scores.measure(row, m)
+        self.assertEqual(
+            (measured["exact"], measured["exposed"], measured["incomplete"]), (0, 1, 1)
+        )
 
     def test_control_both_ordinary_values_count_as_one_damaged_row(self):
         row = next(r for r in self.rows if r["topic"] == "linkage" and not r["spans"])
@@ -76,7 +103,7 @@ class DisputeTest(unittest.TestCase):
         other = dict(good)
         other[row["id"]] = {k: v for k, v in fail.items() if v}
         changed = score.summary(self.rows, other, False)["counts"]
-        self.assertEqual(changed["ordinary"]["exact"], 107)
+        self.assertEqual(changed["ordinary"]["exact"], 119)
         self.assertEqual(changed["all"]["group_exact"], 287)
         self.assertEqual(changed["ordinary"]["raw_refused"], 1)
         with patch.object(binding_scores, "DRAWS", 400):
@@ -96,6 +123,25 @@ class DisputeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "validation"):
                 score.score(rows, model, lambda: None)
         model.detect.assert_not_called()
+
+    def test_fixed_denominators_with_ordinary_controls_in_some_families_only(self):
+        good = self.oracle["observations"]
+        other = dict(good)
+        m = Mock()
+        m.detect.side_effect = Reject("ambiguous")
+        for row in self.rows:
+            if not row["spans"]:
+                result = binding_scores.measure(row, m)
+                other[row["id"]] = {k: v for k, v in result.items() if v}
+        with patch.object(binding_scores, "DRAWS", 400):
+            delta = score.paired(self.rows, good, other)
+        self.assertEqual((delta["draws"], delta["seed"]), (400, binding_scores.SEED))
+        self.assertEqual((delta["private_rows"], delta["ordinary_rows"]), (456, 120))
+        self.assertEqual(delta["ordinary/exact"]["interval95"], [120, 120])
+        self.assertEqual(delta["group_exact"]["interval95"], [120, 120])
+        self.assertEqual(delta["private/refused"]["interval95"], [0, 0])
+        for kind in ("raw_exchanged", "raw_reversed"):
+            self.assertEqual(delta[kind]["delta"], 0)
 
     def test_impossible_raw_and_privacy_outcomes_fail_verification(self):
         good = self.oracle["observations"]

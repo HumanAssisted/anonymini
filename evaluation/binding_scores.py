@@ -9,7 +9,7 @@ from anonymini.pipeline import _trace_draft
 from anonymini.schema import LANGUAGES, Reject, checked, parse
 from research import bindings
 from research.corpus import annotations
-from research.review import render
+from research.review import render_with_replacements
 
 from .decoding import coverage
 from .field import REASONS, effective_edits
@@ -26,13 +26,16 @@ def measure(row, model):
         {"language": row["language"], "view": "private", "turns": [{"speaker": "A", "text": text}]}
     )
     gold = annotations(row)
-    target = render(row)
+    target, values = render_with_replacements(row)
+    # Use the same treatment of a retained possessive on both sides.
+    # Full annotated noun phrases remain the raw detector target.
+    protected = [s for s, _ in effective_edits(view, [gold], [values])[0]]
     ordinary = [f for f in row["focuses"] if f["kind"] == "KEEP"]
 
     def changes_ordinary(spans):
         return any(s.start < f["end"] and f["start"] < s.end for s in spans for f in ordinary)
 
-    probes = [s.source(text) for s in gold]
+    probes = [s.source(text) for s in protected]
     if probe_hits([target], probes):
         raise ValueError("ambiguous binding probe")
     stats = Counter(rows=1, marks=len(gold), keep=int(bool(ordinary)))
@@ -81,7 +84,7 @@ def measure(row, model):
     if row["scope"] == "detector_only" and "[ETHNICITY_" in output:
         raise ValueError("unverified demographic label")
     edits = effective_edits(view, groups, replacements)
-    covered = coverage(view, [[(s.start, s.end) for s in gold]], edits)
+    covered = coverage(view, [[(s.start, s.end) for s in protected]], edits)
     exposed = bool(probe_hits([output], probes))
     changed = changes_ordinary(s for s, _ in edits[0])
     if row["scope"] == "detector_only":
@@ -293,11 +296,16 @@ def score(rows, model, check):
     return summary(rows, counts, model is None)
 
 
-def _intervals(clusters, measures, check, *, groups_per_family=3):
+def _intervals(clusters, measures, check, *, groups_per_family=3, strata=None):
     """Resample whole families. All measures in a scope use the same draws."""
     rng = random.Random(SEED)
     keys = sorted(clusters)
     n = len(keys)
+    groups = defaultdict(list)
+    if strata is not None and strata.keys() != clusters.keys():
+        raise ValueError("invalid bootstrap strata")
+    for i, k in enumerate(keys):
+        groups[strata[k] if strata is not None else ""].append(i)
     result = {"families": n, "groups": groups_per_family * n, "rows": 12 * n}
     varying = {}
     for measure in measures:
@@ -311,7 +319,7 @@ def _intervals(clusters, measures, check, *, groups_per_family=3):
         for i in range(DRAWS):
             if i % 1000 == 0 and check is not None:
                 check()
-            draw = rng.choices(range(n), k=n)
+            draw = [j for group in groups.values() for j in rng.choices(group, k=len(group))]
             for name, values in varying.items():
                 samples[name].append(sum(values[j] for j in draw))
         for name, draws in samples.items():

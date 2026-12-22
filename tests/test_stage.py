@@ -436,6 +436,7 @@ class DistributionTests(unittest.TestCase):
                 (len(set(by_row.values())), len(by_row)), (312 + 432 * 2, 2832 + 2880 * 2)
             )
             scope_counts = Counter()
+            suggestions = Counter()
             for config, split, module, expected in (
                 ("privacy", "train", privacy, context["train"]),
                 ("privacy", "validation", privacy, context["validation"]),
@@ -477,6 +478,15 @@ class DistributionTests(unittest.TestCase):
                             if record["scope"] == "detector_only":
                                 self.assertEqual(record["topic"], "identity")
                                 self.assertIn("[ETHNICITY_1]", record["target"])
+                        if module is disputes:
+                            seeds = proposal["seed"]
+                            if not row["spans"]:
+                                self.assertFalse(seeds)
+                                suggestions["ordinary"] += 1
+                            else:
+                                suggestions[
+                                    "all" if seeds == row["spans"] else "some" if seeds else "none"
+                                ] += 1
                         counts[config, record["review"]] += 1
                         counts[config, split] += int(proposal["disagreement"])
             self.assertEqual(
@@ -495,10 +505,16 @@ class DistributionTests(unittest.TestCase):
                     ("bindings", "train"): 2304,
                     ("bindings", "validation"): 576,
                     ("disputes", "codex"): 2880,
-                    ("disputes", "train"): 1584,
-                    ("disputes", "validation"): 414,
+                    ("disputes", "train"): 1560,
+                    ("disputes", "validation"): 412,
                 },
             )
+            self.assertEqual(suggestions, {"all": 332, "some": 334, "none": 1638, "ordinary": 576})
+            text = (ds / "README.md").read_text()
+            self.assertIn(
+                "332 of 2,304 sensitive paragraphs, some spans in 334 and none in 1,638", text
+            )
+            self.assertIn("576 ordinary paragraphs unchanged", text)
             self.assertEqual(
                 scope_counts,
                 {

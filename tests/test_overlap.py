@@ -171,6 +171,42 @@ class Overlap(unittest.TestCase):
             ):
                 overlap.evidence({"train": iter([{"topic": "item", "text": text}])})
 
+    def test_ordinary_noun_must_be_outside_all_focused_values(self):
+        row = {
+            "text": "En ny fråga om min ålder.",
+            "language": "sv",
+            "focuses": [{"start": 0, "end": 2}, {"start": 3, "end": 12}],
+        }
+        self.assertEqual(overlap.role_clues([row], ["Alder"], whole_text=True), 1)
+        for focus in (
+            [],
+            [{"start": 0, "end": 2}, {"start": 16, "end": 24}],
+            [{"start": 0, "end": 24}],
+            [{"start": True, "end": 7}],
+            [{"start": 0, "end": 90}],
+        ):
+            with self.subTest(focus=focus), self.assertRaises(ValueError):
+                overlap.role_clues([dict(row, focuses=focus)], ["Alder"], whole_text=True)
+        with self.assertRaisesRegex(ValueError, "contrast clue"):
+            overlap.role_clues([row], ["fråga om min"], whole_text=True)
+
+    def test_additional_audit_uses_same_rows_and_probes_and_cannot_hide_counts(self):
+        rows = [{"text": "A neutral invented predicate."}]
+        seen = []
+
+        def check(materialized, held, clues):
+            self.assertEqual(materialized, rows)
+            seen.append((len(held), len(clues)))
+            return {"extra": len(materialized)}
+
+        summary = overlap.evidence({"train": iter(rows), "dev": iter(rows)}, extra_check=check)
+        self.assertEqual(seen, [(summary["reference_turns"], summary["probes"])] * 2)
+        self.assertEqual([summary[s]["extra"] for s in ("train", "dev")], [1, 1])
+        with self.assertRaisesRegex(ValueError, "duplicate contrast metric"):
+            overlap.evidence(
+                {"train": iter(rows)}, extra_check=lambda *_: {"distinct_keywords": 90}
+            )
+
     def test_full_probe_inventory_excludes_alias_codes_and_includes_short_mentions(self):
         from anonymini.schema import strict_json
         from evaluation import frontier, stress
