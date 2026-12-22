@@ -1,8 +1,9 @@
 """Replace two replay slots in matched batches with a two-value role reversal.
 
 No cue labels, entity type, reason or offsets are passed to the transformer.
-They describe targets and optional training-only losses. All binding arms
-share the same order, labels and initial weights. Rate and focus supervision
+They describe targets and optional training-only losses. The binding pilots
+share order, labels and initial weights. The dispute pilot changes only the
+contents of the same two positions in each selected batch. Rate and focus supervision
 are separate pilots. The latter keeps the original token discount in the
 main loss and gives each marked value equal weight in the auxiliary loss.
 """
@@ -13,11 +14,13 @@ from collections import Counter, defaultdict
 
 from anonymini.schema import LANGUAGES, clean
 
-from . import bindings, edge, privacy, roles
+from . import bindings, disputes, edge, privacy, roles
 from . import role_training as control
 from .corpus import SEED, digest
 
 ARMS = ("bindings_token", "bindings_context", "bindings_rate", "bindings_focus")
+DISPUTE_ARMS = ("disputes_token",)
+ALL_ARMS = (*ARMS, *DISPUTE_ARMS)
 # Separate pilots. One changes the adapter learning rate and warms up
 # both parameter groups. The other keeps the original optimizer intact.
 PEAK_RATE = 1.5e-4
@@ -28,7 +31,7 @@ PER_LANGUAGE = 384
 
 
 def objective(arm):
-    if arm not in ARMS:
+    if arm not in ALL_ARMS:
         raise ValueError("unknown binding objective")
     pilot = {}
     if arm == "bindings_rate":
@@ -61,7 +64,14 @@ def pairs(rows):
         yield from grouped.values()
 
 
-def schedule(base, contrasts, items, earlier, added, *, seed=SEED):
+def dispute_pairs(rows):
+    # Use BIO labels only. A dispute pair can contain a new value or a
+    # correction where *both* versions name people and require protection.
+    for pair in disputes.siblings(rows):
+        yield [control.tag(r) for r in pair]
+
+
+def schedule(base, contrasts, items, earlier, added, *, seed=SEED, natural=False):
     if len(added) != 2304 or any(r.get("split") != "train" for r in added):
         raise ValueError("binding training split")
     batches, _, design = control.schedule(base, contrasts, items, earlier, seed=seed)
@@ -77,7 +87,8 @@ def schedule(base, contrasts, items, earlier, added, *, seed=SEED):
         if len(slots) != 2:
             raise ValueError("binding replay slots")
         eligible[lang].append((i, slots))
-    for pair in pairs(added):
+    pair_source = dispute_pairs if natural else pairs
+    for pair in pair_source(added):
         pool[pair[0]["language"]].append(pair)
 
     rng = random.Random(seed)
@@ -100,7 +111,8 @@ def schedule(base, contrasts, items, earlier, added, *, seed=SEED):
     weights = {r["id"]: 1.0 for r in rows}
     replay = [[r["id"] for r in b if r["id"] in base_ids] for b in batches]
     if (
-        len(rows) != 11520
+        {x[3] for x in replaced} != {r["id"] for r in added}
+        or len(rows) != 11520
         or len(weights) != len(rows)
         or len(replaced) != 2304
         or len({clean(r["text"]) for r in rows}) != len(rows)
@@ -117,8 +129,8 @@ def schedule(base, contrasts, items, earlier, added, *, seed=SEED):
             **design,
             "control_sha256": digest(design),
             "replaced_sha256": digest(replaced),
-            "bindings": len(added),
-            "binding_pairs": len(replaced) // 2,
+            ("disputes" if natural else "bindings"): len(added),
+            ("dispute_pairs" if natural else "binding_pairs"): len(replaced) // 2,
             "replay": sum(map(len, replay)),
             "replay_sha256": digest(replay),
             "order_sha256": digest([[r["id"] for r in b] for b in batches]),
@@ -151,8 +163,19 @@ def inputs(base, validation, arm, check):
     }
     audit = binding_overlap.audit(added, previous, contrasts)
     check()
+    natural = arm in DISPUTE_ARMS
+    extra = {}
+    if natural:
+        from evaluation import dispute_overlap
+
+        current = disputes.reviewed()
+        check()
+        extra["dispute_overlap"] = dispute_overlap.audit(current, previous, contrasts, added)
+        extra["dispute_edition"] = disputes.lineage()
+        check()
+        added = current
     batches, weights, design = schedule(
-        base, contrasts["train"], items, prior["train"], added["train"]
+        base, contrasts["train"], items, prior["train"], added["train"], natural=natural
     )
     if BATCH != design["batch_size"] or SEED != 1729:
         raise ValueError("unexpected schedule")
@@ -163,6 +186,7 @@ def inputs(base, validation, arm, check):
         edition=roles.lineage(),
         binding_overlap=audit,
         binding_edition=bindings.lineage(),
+        **extra,
     )
     check()
     return batches, weights, validation, design

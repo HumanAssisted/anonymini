@@ -19,11 +19,19 @@ from collections import Counter
 from pathlib import Path
 
 from anonymini.schema import KINDS, LANGUAGES, strict_json
-from research import binding_training, bindings, privacy, reasons, role_training, roles
+from research import binding_training, bindings, disputes, privacy, reasons, role_training, roles
 from research.corpus import SEED, digest
 from research.infer import CONTINUATIONS, MODELS
 
-from . import binding_overlap, binding_scores, challengers, frontier, ownership
+from . import (
+    binding_overlap,
+    binding_scores,
+    challengers,
+    dispute_overlap,
+    dispute_scores,
+    frontier,
+    ownership,
+)
 from .decoding import CONTEXT_CONFIG
 from .diagnostics import vacant, write_new
 from .validation import check_validation
@@ -352,6 +360,8 @@ def expected_base(size):
 
 
 def arms(suite):
+    if suite == "disputes":
+        return (*role_training.ARMS, *binding_training.ALL_ARMS)
     if suite == "bindings":
         return (*role_training.ARMS, *binding_training.ARMS)
     if suite == "roles":
@@ -384,7 +394,13 @@ def verified_fit(r, parent, fit, designs, check):
     if arm not in designs:
         designs[arm] = adaptation.inputs(arm, selection, check)[3]
     args = argparse.Namespace(size=size, arm=arm, expected_sha256=choice["parent"])
-    if arm in binding_training.ARMS:
+    if arm in binding_training.DISPUTE_ARMS:
+        require(
+            digest(designs[arm]["dispute_overlap"])
+            == r["dispute_audit_sha256"]
+            == parent["dispute_audit_sha256"]
+        )
+    if arm in binding_training.ALL_ARMS:
         require(
             digest(designs[arm]["binding_overlap"])
             == r["binding_audit_sha256"]
@@ -396,6 +412,7 @@ def verified_fit(r, parent, fit, designs, check):
             "bindings_token": "bio_token",
             "bindings_rate": "bio_token",
             "bindings_focus": "bio_token_plus_focus",
+            "disputes_token": "bio_token",
             "roles_token": "bio_token",
             "roles_row": "bio_row",
             "roles_context": "bio_token_plus_context",
@@ -439,10 +456,11 @@ def selection_id(choice):
 def compare(parents, fits, check, *, suite="all"):
     from research.pack import clean_limits
 
-    require(suite in {"all", "roles", "bindings"})
-    with_roles = suite in {"roles", "bindings"}
-    added = bindings.reviewed() if suite == "bindings" else None
-    binding_id = None
+    require(suite in {"all", "roles", "bindings", "disputes"})
+    with_roles = suite in {"roles", "bindings", "disputes"}
+    added = bindings.reviewed() if suite in {"bindings", "disputes"} else None
+    current = disputes.reviewed() if suite == "disputes" else None
+    dispute_id = binding_id = None
     runs = {}
     designs = {}
     ids = None
@@ -487,6 +505,15 @@ def compare(parents, fits, check, *, suite="all"):
             verified = binding_scores.summary(added["validation"], stats["groups"], rules)
             require(digest(verified) == digest(stats))
             record["bindings"] = verified
+        if current is not None:
+            require(r.get("dispute_edition") == disputes.lineage())
+            stats = r.get("disputes")
+            require(isinstance(stats, dict))
+            verified = dispute_scores.summary(
+                current["validation"], stats.get("observations"), rules
+            )
+            require(digest(verified) == digest(stats))
+            record["disputes"] = verified
         key = size
         if rules:
             require(fit is None and r["adapter_sha256"] is None)
@@ -512,11 +539,18 @@ def compare(parents, fits, check, *, suite="all"):
                             "validation": [*val, *prior["validation"]],
                         }
                         binding_id = digest(binding_overlap.audit(added, earlier, split))
+                        if current is not None:
+                            check()
+                            dispute_id = digest(
+                                dispute_overlap.audit(current, earlier, split, added)
+                            )
                 ids = source
             if with_roles:
                 require(r["input_audit_sha256"] == audit_id)
             if added is not None:
                 require(r["binding_audit_sha256"] == binding_id)
+            if current is not None:
+                require(r.get("dispute_audit_sha256") == dispute_id)
             require(source == ids)
             check_validation(r["validation"])
             record.update(
@@ -542,14 +576,15 @@ def compare(parents, fits, check, *, suite="all"):
     extra = {}
     if added is not None:
         paired = {}
+        natural_pairs = {}
         for key, r in runs.items():
             if "/" not in key:
                 continue
             size, arm = key.split("/")
             control = size + "/roles_token"
-            if arm in binding_training.ARMS:
+            if arm in binding_training.ALL_ARMS:
                 require(control in runs)
-            variant = arm in binding_training.ARMS and arm != "bindings_token"
+            variant = arm in binding_training.ALL_ARMS and arm != "bindings_token"
             if variant:
                 require(size + "/bindings_token" in runs)
             for baseline in (size, control, size + "/bindings_token"):
@@ -558,6 +593,13 @@ def compare(parents, fits, check, *, suite="all"):
                 if baseline.endswith("/bindings_token") and not variant:
                     continue
                 check()
+                if current is not None:
+                    natural_pairs[key + " minus " + baseline] = dispute_scores.paired(
+                        current["validation"],
+                        r["disputes"]["observations"],
+                        runs[baseline]["disputes"]["observations"],
+                        check=check,
+                    )
                 paired[key + " minus " + baseline] = binding_scores.paired(
                     added["validation"],
                     r["bindings"]["groups"],
@@ -569,6 +611,12 @@ def compare(parents, fits, check, *, suite="all"):
             "binding_audit_sha256": binding_id,
             "paired_bindings": paired,
         }
+        if current is not None:
+            extra.update(
+                dispute_edition=disputes.lineage(),
+                dispute_audit_sha256=dispute_id,
+                paired_disputes=natural_pairs,
+            )
     return {
         **extra,
         "scope": "development-only",
@@ -617,7 +665,7 @@ def main():
     from research.resources import check_pressure, single_job
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--suite", choices=("all", "roles", "bindings"), default="all")
+    parser.add_argument("--suite", choices=("all", "roles", "bindings", "disputes"), default="all")
     parser.add_argument("--parent", action="append", type=Path, required=True)
     parser.add_argument(
         "--fit", action="append", nargs=2, metavar=("RUN", "REPORT"), type=Path, default=[]

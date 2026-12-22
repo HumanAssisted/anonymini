@@ -296,12 +296,22 @@ class ComparisonTests(unittest.TestCase):
     def test_binding_comparison_requires_matched_controls_and_verified_outcomes(self):
         self._check_context_runs("bindings")
 
+    def test_dispute_comparison_requires_verified_pairs_and_older_controls(self):
+        self._check_context_runs("disputes")
+
     def _check_context_runs(self, suite):
-        from evaluation import binding_overlap, binding_scores, role_overlap
+        from evaluation import (
+            binding_overlap,
+            binding_scores,
+            dispute_overlap,
+            dispute_scores,
+            role_overlap,
+        )
         from research import (
             adaptation,
             binding_training,
             bindings,
+            disputes,
             edge,
             privacy,
             role_training,
@@ -353,7 +363,9 @@ class ComparisonTests(unittest.TestCase):
         validation = []
         arms = role_training.ARMS
         objectives = ("bio_row", "bio_token", "bio_token_plus_context")
-        if suite == "bindings":
+        disputed = {"train": [], "validation": []}
+        audit_disputes = {"private": 468}
+        if suite in {"bindings", "disputes"}:
             validation = [
                 r for ex in bindings.proposals() for r, _ in ex if r["split"] == "validation"
             ]
@@ -388,8 +400,33 @@ class ComparisonTests(unittest.TestCase):
                 "bio_token",
                 "bio_token_plus_focus",
             )
+        if suite == "disputes":
+            disputed["validation"] = [
+                r for ex in disputes.proposals() for r, _ in ex if r["split"] == "validation"
+            ]
+            for result, baseline in ((rules, True), (parent, False)):
+                evidence = {}
+                for row in disputed["validation"]:
+                    marks = len(row["spans"])
+                    c = {"rows": 1, "exact": 1, "returned": 1}
+                    if marks:
+                        c["marks"] = marks
+                    if any(f["kind"] == "KEEP" for f in row["focuses"]):
+                        c["keep"] = 1
+                    if not baseline:
+                        c.update(raw_exact=1, raw_boundaries=1, raw_scored=1)
+                        if marks:
+                            c["raw_marks_right"] = marks
+                    evidence[row["id"]] = c
+                result.update(
+                    dispute_edition=disputes.lineage(),
+                    disputes=dispute_scores.summary(disputed["validation"], evidence, baseline),
+                )
+            parent["dispute_audit_sha256"] = digest(audit_disputes)
+            arms = ("roles_token", "bindings_token", "disputes_token")
+            objectives = ("bio_token",) * 3
         for i, (arm, obj) in enumerate(zip(arms, objectives, strict=True)):
-            paired = arm in binding_training.ARMS
+            paired = arm in binding_training.ALL_ARMS
             design = {
                 "arm": arm,
                 "objective": (binding_training if paired else role_training).objective(arm),
@@ -398,6 +435,8 @@ class ComparisonTests(unittest.TestCase):
             }
             if paired:
                 design.update(binding_edition=bindings.lineage(), binding_overlap=binding_id)
+            if arm == "disputes_token":
+                design.update(dispute_edition=disputes.lineage(), dispute_overlap=audit_disputes)
             plan = {
                 k: parent[k]
                 for k in ("size", "limits", "decoder", "selection", "runtime", "hardware", "python")
@@ -405,7 +444,11 @@ class ComparisonTests(unittest.TestCase):
             plan.update(
                 seed=1729,
                 schedule=design,
-                scope="development-bindings-v1" if paired else "development-roles-v1",
+                scope="development-disputes-v1"
+                if arm == "disputes_token"
+                else "development-bindings-v1"
+                if paired
+                else "development-roles-v1",
                 context_edition=privacy.lineage(),
                 parent_sha256=parent["adapter_sha256"],
             )
@@ -439,6 +482,8 @@ class ComparisonTests(unittest.TestCase):
             patch.object(roles, "reviewed"),
             patch.object(bindings, "reviewed", return_value={"validation": validation}),
             patch.object(binding_overlap, "audit", return_value=binding_id),
+            patch.object(dispute_overlap, "audit", return_value=audit_disputes),
+            patch.object(disputes, "reviewed", return_value=disputed),
             patch.object(role_overlap, "complete", return_value=audit),
             patch.object(
                 adaptation,
@@ -464,6 +509,21 @@ class ComparisonTests(unittest.TestCase):
                             lambda: None,
                             suite=suite,
                         )
+            if suite == "disputes":
+                self.assertEqual(result["dispute_audit_sha256"], digest(audit_disputes))
+                self.assertEqual(len(result["paired_disputes"]), 6)
+                delta = result["paired_disputes"]["mbert/disputes_token minus mbert/bindings_token"]
+                self.assertEqual(delta["group_exact"]["interval95"], [0, 0])
+                for incomplete in (fits[1:], fits[::2]):
+                    with self.assertRaises(ValueError):
+                        report.compare([rules, parent], incomplete, lambda: None, suite=suite)
+                for bad in (
+                    {"dispute_edition": {}},
+                    {"dispute_audit_sha256": "c" * 64},
+                    {"disputes": dict(parent["disputes"], counts={})},
+                ):
+                    with self.assertRaises(ValueError):
+                        report.compare([rules, dict(parent, **bad)], [], lambda: None, suite=suite)
             if suite == "bindings":
                 self.assertEqual(result["binding_audit_sha256"], digest(binding_id))
                 paired = result["paired_bindings"]

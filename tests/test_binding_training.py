@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from anonymini.schema import LANGUAGES, Reject, Span
 from evaluation import binding_scores as score
 from research import binding_training as study
-from research import bindings, edge, privacy, role_training, roles
+from research import bindings, disputes, edge, privacy, role_training, roles
 from research.corpus import annotations, digest
 
 
@@ -439,11 +439,11 @@ class Training(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for arm in ("roles_token", *study.ARMS):
+            for arm in ("roles_token", *study.ALL_ARMS):
                 args = argparse.Namespace(
                     adapter=root, size="mbert", arm=arm, expected_sha256="a" * 64
                 )
-                paired = arm in study.ARMS
+                paired = arm in study.ALL_ARMS
                 design = {
                     "arm": arm,
                     "edition": roles.lineage(),
@@ -451,6 +451,9 @@ class Training(unittest.TestCase):
                 }
                 if paired:
                     design["binding_edition"] = bindings.lineage()
+                if arm in study.DISPUTE_ARMS:
+                    args.suite = "disputes"
+                    design["dispute_edition"] = disputes.lineage()
                 with patch.object(model, "checksum", wraps=model.checksum) as checksum:
                     plan = adaptation.recipe(args, {"supplement": True}, design)
                 files = {
@@ -466,6 +469,15 @@ class Training(unittest.TestCase):
                     bindings.DATA.name,
                     bindings.LEDGER.name,
                 }
+                if arm in study.DISPUTE_ARMS:
+                    additions.update(
+                        (
+                            "disputes.py",
+                            "dispute_overlap.py",
+                            disputes.LEDGER.name,
+                            disputes.DATA.name,
+                        )
+                    )
                 if paired:
                     self.assertTrue(additions <= files)
                 else:
@@ -478,6 +490,11 @@ class Training(unittest.TestCase):
 
                 manifest(args, plan)
                 self.assertEqual(challengers.preflight_binding_fit(args)["arm"], arm)
+                if arm in study.DISPUTE_ARMS:
+                    args.suite = "bindings"
+                    with self.assertRaisesRegex(ValueError, "disputes suite"):
+                        challengers.preflight_binding_fit(args)
+                    args.suite = "disputes"
                 self.assertAlmostEqual(
                     plan["adapter_lr"], 1.5e-4 if arm == "bindings_rate" else 6e-5
                 )
@@ -496,10 +513,12 @@ class Training(unittest.TestCase):
                     challengers.preflight_binding_fit(args)
 
     def test_inputs_use_only_training_splits_and_bind_both_audits(self):
-        from evaluation import binding_overlap, role_overlap
+        from evaluation import binding_overlap, dispute_overlap, role_overlap
         from research.train import BATCH
 
-        for arm in study.ARMS:
+        for arm in study.ALL_ARMS:
+            natural = arm in study.DISPUTE_ARMS
+            current = {"train": [10], "validation": [11]}
             older = {"train": [1], "validation": [2]}
             roleset = {"train": [3], "validation": [4]}
             added = {"train": [5], "validation": [6]}
@@ -510,13 +529,25 @@ class Training(unittest.TestCase):
                 patch.object(bindings, "reviewed", return_value=added),
                 patch.object(role_overlap, "complete", return_value="roles_splits"),
                 patch.object(binding_overlap, "audit", return_value="binding_splits") as audit,
+                patch.object(disputes, "reviewed", return_value=current),
+                patch.object(dispute_overlap, "audit", return_value="dispute_splits") as third,
                 patch.object(
                     study, "schedule", return_value=([], [], {"batch_size": BATCH})
                 ) as schedule,
             ):
                 _, _, validation, design = study.inputs([8], [9], arm, lambda: None)
             self.assertEqual(validation, [9])
-            schedule.assert_called_once_with([8], [3], [7], [1], [5])
+            schedule.assert_called_once_with(
+                [8], [3], [7], [1], [10] if natural else [5], natural=natural
+            )
+            if natural:
+                third.assert_called_once_with(
+                    current, {"train": [8, 7, 1], "validation": [9, 2]}, roleset, added
+                )
+                self.assertEqual(design["dispute_edition"], disputes.lineage())
+                self.assertEqual(design["dispute_overlap"], "dispute_splits")
+            else:
+                third.assert_not_called()
             audit.assert_called_once_with(
                 added, {"train": [8, 7, 1], "validation": [9, 2]}, roleset
             )
@@ -558,5 +589,25 @@ class Training(unittest.TestCase):
         self.assertEqual(seen, {r["id"] for r in added})
         self.assertEqual(counts, dict.fromkeys(LANGUAGES, 768))
         self.assertEqual(design, study.schedule(*previous, added)[2])
+        current = [r for ex in disputes.proposals() for r, _ in ex if r["split"] == "train"]
+        natural, w, plan = study.schedule(*previous, current, natural=True)
+        self.assertEqual(plan["replay_sha256"], design["replay_sha256"])
+        self.assertEqual(plan["control_sha256"], design["control_sha256"])
+        self.assertEqual((plan["disputes"], plan["dispute_pairs"]), (2304, 1152))
+        self.assertNotIn("bindings", plan)
+        ids = {r["id"] for r in current}
+        self.assertEqual(set(w) - set(weights), ids)
+        for a, b in zip(after, natural, strict=True):
+            changed = []
+            for x, y in zip(a, b, strict=True):
+                if y["id"] in ids:
+                    self.assertIn(x["id"], seen)
+                    self.assertEqual(x["language"], y["language"])
+                    changed.append(y["pair"])
+                else:
+                    self.assertEqual(x, y)
+            if changed:
+                self.assertEqual(len(changed), 2)
+                self.assertEqual(changed[0], changed[1])
         with self.assertRaises(ValueError):
             study.schedule(*previous, [*added[1:], dict(added[0], split="validation")])

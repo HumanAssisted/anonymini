@@ -42,6 +42,7 @@ class CodeProvenanceTests(unittest.TestCase):
                 "evaluation/frontier.py",
                 "evaluation/binding_overlap.py",
                 "evaluation/dispute_overlap.py",
+                "evaluation/dispute_scores.py",
                 "evaluation/sources.py",
                 "evaluation/frontier_stats.py",
                 "research/disputes.py",

@@ -26,11 +26,15 @@ def measure(row, model):
     )
     gold = annotations(row)
     target = render(row)
-    ordinary = next((f for f in row["focuses"] if f["kind"] == "KEEP"), None)
+    ordinary = [f for f in row["focuses"] if f["kind"] == "KEEP"]
+
+    def changes_ordinary(spans):
+        return any(s.start < f["end"] and f["start"] < s.end for s in spans for f in ordinary)
+
     probes = [s.source(text) for s in gold]
     if probe_hits([target], probes):
         raise ValueError("ambiguous binding probe")
-    stats = Counter(rows=1, marks=len(gold), keep=int(ordinary is not None))
+    stats = Counter(rows=1, marks=len(gold), keep=int(bool(ordinary)))
     detector = None
     if model is not None:
         try:
@@ -53,19 +57,15 @@ def measure(row, model):
                 raw_exchanged=int(
                     same
                     and len(gold) == 2
+                    and gold[0].kind != gold[1].kind
                     and list(expected.values()) == list(found.values())[::-1]
                 ),
                 raw_marks_right=len(expected.items() & found.items()),
                 raw_reversed=int(
-                    ordinary is not None
-                    and found == {(ordinary["start"], ordinary["end"]): gold[0].kind}
+                    len(ordinary) == len(gold) == 1
+                    and found == {(ordinary[0]["start"], ordinary[0]["end"]): gold[0].kind}
                 ),
-                raw_changed_keep=int(
-                    any(
-                        ordinary and s.start < ordinary["end"] and ordinary["start"] < s.end
-                        for s in raw
-                    )
-                ),
+                raw_changed_keep=int(changes_ordinary(raw)),
             )
         detector = Replay({"turns": [text]}, [raw])
     try:
@@ -82,9 +82,7 @@ def measure(row, model):
     edits = effective_edits(view, groups, replacements)
     covered = coverage(view, [[(s.start, s.end) for s in gold]], edits)
     exposed = bool(probe_hits([output], probes))
-    changed = any(
-        ordinary and s.start < ordinary["end"] and ordinary["start"] < s.end for s, _ in edits[0]
-    )
+    changed = changes_ordinary(s for s, _ in edits[0])
     if row["scope"] == "detector_only":
         # An origin is the only permitted generalization for these reference
         # spans. An invented person, city or other label can also hide the
@@ -142,7 +140,8 @@ def group_score(group, model, check):
     return {k: v for k, v in counts.items() if v}
 
 
-def validate(counts, row, rules):
+def validate(counts, row, rules, *, single=False):
+    """Rebuild either a fixed quartet or one variable-width dispute observation."""
     raw = {
         "raw_refused",
         "raw_scored",
@@ -187,10 +186,25 @@ def validate(counts, row, rules):
             > c["returned"]
         ):
             raise ValueError("invalid identity outcomes")
-    keep = 4 if "KEEP" in bindings.TYPES[row["topic"]] else 0
-    marks = 8 - keep
+    n = 1 if single else 4
+    if single:
+        keep = int(any(f["kind"] == "KEEP" for f in row["focuses"]))
+        marks = len(row["spans"])
+    else:
+        keep = 4 if "KEEP" in bindings.TYPES[row["topic"]] else 0
+        marks = 8 - keep
+    if single and (
+        detector_only
+        or c["raw_reversed"]
+        and not (keep and marks == 1)
+        or c["raw_exchanged"]
+        and len({s["kind"] for s in row["spans"]}) < 2
+        or not marks
+        and (c["exposed"] or c["incomplete"] or c["raw_exact"] != c["raw_boundaries"])
+    ):
+        raise ValueError("invalid dispute outcomes")
     if not (
-        c["rows"] == 4 == c["returned"] + c["refused"]
+        c["rows"] == n == c["returned"] + c["refused"]
         and sum(c["refusal/" + reason] for reason in REASONS) == c["refused"]
         and c["marks"] == marks
         and c["keep"] == keep
@@ -199,7 +213,7 @@ def validate(counts, row, rules):
     ):
         raise ValueError("invalid binding outcomes")
     if not rules and not (
-        c["raw_refused"] + c["raw_scored"] == 4
+        c["raw_refused"] + c["raw_scored"] == n
         and all(c["raw_refusal/" + why] <= c["refusal/" + why] for why in REASONS)
         and c["raw_refused"] <= c["refused"]
         and sum(c["raw_refusal/" + reason] for reason in REASONS) == c["raw_refused"]
@@ -214,6 +228,8 @@ def validate(counts, row, rules):
         and (not keep or not c["raw_exchanged"])
     ):
         raise ValueError("invalid detector outcomes")
+    if single:
+        return c
     c.update(groups=1, group_exact=int(c["exact"] == 4), group_returned=int(c["returned"] == 4))
     if not rules:
         c["group_raw_exact"] = int(c["raw_exact"] == 4)
@@ -270,12 +286,12 @@ def score(rows, model, check):
     return summary(rows, counts, model is None)
 
 
-def _intervals(clusters, measures, check):
+def _intervals(clusters, measures, check, *, groups_per_family=3):
     """Resample whole families. All measures in a scope use the same draws."""
     rng = random.Random(SEED)
     keys = sorted(clusters)
     n = len(keys)
-    result = {"families": n, "groups": 3 * n, "rows": 12 * n}
+    result = {"families": n, "groups": groups_per_family * n, "rows": 12 * n}
     varying = {}
     for measure in measures:
         values = [clusters[k][measure] for k in keys]

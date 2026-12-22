@@ -15,13 +15,23 @@ from anonymini.__main__ import _Once
 from evaluation.diagnostics import budget, development_model, vacant, write_new
 from evaluation.hardware import hardware
 
-from . import binding_training, bindings, blend, edge, privacy, reasons, role_training, roles
+from . import (
+    binding_training,
+    bindings,
+    blend,
+    disputes,
+    edge,
+    privacy,
+    reasons,
+    role_training,
+    roles,
+)
 from .corpus import SEED, annotations, digest
 from .infer import model_arguments, validate_arguments
 from .resources import MemoryPressure, runtime_limits
 from .review import _RECHECKS, TRAIN_REVIEW, VALIDATION_REVIEW
 
-CONTEXT_ARMS = (*role_training.ARMS, *binding_training.ARMS)
+CONTEXT_ARMS = (*role_training.ARMS, *binding_training.ALL_ARMS)
 ARMS = (*blend.ARMS, *reasons.ARMS, *CONTEXT_ARMS)
 
 
@@ -40,7 +50,7 @@ def inputs(arm, selection, check):
     val, val_id = prepare("validation")
     if train_id != selection["train_sha256"] or val_id != selection["validation_sha256"]:
         raise ValueError("parent data changed")
-    if arm in binding_training.ARMS:
+    if arm in binding_training.ALL_ARMS:
         return binding_training.inputs(base, val, arm, check)
     if arm in role_training.ARMS:
         return role_training.inputs(base, val, arm, check)
@@ -136,7 +146,7 @@ def recipe(args, selection, design):
     )
     if args.size == "mbert":
         files.append(root / "mbert.py")
-    paired = args.arm in binding_training.ARMS
+    paired = args.arm in binding_training.ALL_ARMS
     if paired:
         files.extend(
             [
@@ -145,6 +155,15 @@ def recipe(args, selection, design):
                 bindings.DATA,
                 bindings.LEDGER,
                 root.parent / "evaluation" / "binding_overlap.py",
+            ]
+        )
+    if args.arm in binding_training.DISPUTE_ARMS:
+        files.extend(
+            [
+                root / "disputes.py",
+                disputes.DATA,
+                disputes.LEDGER,
+                root.parent / "evaluation" / "dispute_overlap.py",
             ]
         )
     is_role = args.arm in CONTEXT_ARMS
@@ -161,7 +180,9 @@ def recipe(args, selection, design):
             ]
         )
     return {
-        "scope": "development-bindings-v1"
+        "scope": "development-disputes-v1"
+        if args.arm in binding_training.DISPUTE_ARMS
+        else "development-bindings-v1"
         if paired
         else "development-roles-v1"
         if is_role
@@ -245,7 +266,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     context_weight = 0.0
     focus_weight = 0.0
     if arm in CONTEXT_ARMS:
-        trial = binding_training if arm in binding_training.ARMS else role_training
+        trial = binding_training if arm in binding_training.ALL_ARMS else role_training
         settings = trial.objective(arm)
         if plan["schedule"].get("objective") != settings:
             raise ValueError("inconsistent role objective")
