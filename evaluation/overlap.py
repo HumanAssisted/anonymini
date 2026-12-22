@@ -62,7 +62,7 @@ def grams(texts, n):
     }
 
 
-def role_clues(rows, clues):
+def role_clues(rows, clues, *, whole_text=False):
     """Fold accents in whole probes, including probes without a reference turn."""
     singles = defaultdict(set)
     phrases = set()
@@ -80,10 +80,11 @@ def role_clues(rows, clues):
     for row in rows:
         text = row["text"]
         folded.append(plain(text))
-        focus = row["focus"]
-        value = words(plain(text[focus["start"] : focus["end"]]))
-        if not 1 <= len(value) <= 4 or any(t in singles for t in value):
-            raise ValueError("reused contrast clue")
+        if not whole_text:
+            focus = row["focus"]
+            value = words(plain(text[focus["start"] : focus["end"]]))
+            if not 1 <= len(value) <= 4 or any(t in singles for t in value):
+                raise ValueError("reused contrast clue")
         nfc = unicodedata.normalize("NFC", text)
         raw = "".join(c if c.isalnum() or unicodedata.combining(c) else " " for c in nfc)
         for token in raw.split():
@@ -158,7 +159,8 @@ def marked(row):
         seen.add(label)
 
 
-def evidence(splits):
+def evidence(splits, *, extra_check=None):
+    """Let longer multi-focus spans add checks against the same sealed inventory."""
     from research.dialogues import reviewed
 
     from . import attribution, frontier, objects, ownership, stress
@@ -219,6 +221,7 @@ def evidence(splits):
         texts = [r["text"] for r in rows]
         return {
             **screen(rows, held, clues, terms),
+            **(extra_check(rows, held, clues) if extra_check else {}),
             "common_public_terms_shared": len(shared.intersection(words(" ".join(texts)))),
             "retired_shared_four_word_fragments": len(grams(texts, 4) & grams(retired, 4)),
         }
