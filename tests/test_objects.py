@@ -204,7 +204,7 @@ class ObjectTests(unittest.TestCase):
                     self.assertRaisesRegex(Reject, "^review_stale$"),
                 ):
                     review.ticket(row)
-        self.assertEqual(len(checked), 42)
+        self.assertEqual(len(checked), 52)
         from research import supplement
 
         approvals = review.decisions(supplement.LEDGER)
@@ -236,9 +236,15 @@ class ObjectTests(unittest.TestCase):
                     self.assertIn("Could [PERSON_1] come", live["target"])
                 else:
                     self.assertEqual(index, 2)
-                    self.assertIn("[PERSON_1] nunca aceptó prestarla.", live["target"])
+                    if kinds == ["PERSON"] * 3:
+                        self.assertEqual(
+                            live["target"],
+                            "[PERSON_1] thought [PERSON_2] would pay. I told [PERSON_2] the invoice was still disputed.",
+                        )
+                    else:
+                        self.assertIn("[PERSON_1] nunca aceptó prestarla.", live["target"])
         self.assertEqual(checked, set(review._ACTOR_SEEDS) | set(review._PLACE_TARGETS))
-        self.assertEqual(len(checked), 138)
+        self.assertEqual(len(checked), 180)
         with (
             patch.object(review, "_ACTOR_SHA256", "0" * 64),
             self.assertRaisesRegex(Reject, "^review_stale$"),
@@ -247,13 +253,14 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual(
             changes,
             {
-                ("train", "PERSON"): 19,
+                ("train", "PERSON"): 29,
                 ("train", "ORG"): 6,
                 ("train", "EVENT"): 12,
                 ("validation", "PERSON"): 4,
                 ("supplement", ("ORG", "PLACE")): 32,
                 ("supplement", ("PLACE", "PERSON")): 32,
                 ("supplement", ("PERSON", "DETAIL", "PERSON")): 32,
+                ("supplement", ("PERSON", "PERSON", "PERSON")): 32,
             },
         )
 

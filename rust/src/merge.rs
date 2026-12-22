@@ -6,7 +6,7 @@ use crate::{
     policy::{Policy, field, rx},
     references::{brands, joined_by_relation, ordinary_reference},
     rules::{
-        deterministic, hans_actor, literal_use, ordinary_uses, role_subject, spanish_use,
+        counted, deterministic, hans_actor, literal_use, ordinary_uses, role_subject, spanish_use,
         without_possessive,
     },
     schema::{Span, checked, clean, key},
@@ -99,7 +99,7 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
         if s.kind == "CONTACT" {
             EDGE.contains(c)
         } else {
-            delimiter(c)
+            delimiter(c) || (s.kind == "DETAIL" && "'‘’".contains(c))
         }
     };
     let leading = |c: char| punctuation(c) && (s.kind != "MONEY" || !".,".contains(c));
@@ -151,7 +151,7 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
         {
             b = a + text[a..b - " back".len()].trim_end().len();
         }
-        b = a + text[a..b].trim_end_matches(delimiter).len();
+        b = a + text[a..b].trim_end_matches(punctuation).len();
     }
     if s.kind == "PERSON"
         && lang == "sv"
@@ -479,7 +479,15 @@ fn corroborate(
                 {
                     continue;
                 }
-                if !allowed.contains(&(part.start(), part.end()))
+                // A subsequent device mention can have a different owner or
+                // predicate. Any overlap with an identifying span still fails.
+                let item = p.regex["PRODUCT_LITERAL"].full(part.as_str())?
+                    && (p
+                        .local("ITEM_REFERENCE", &view.language)?
+                        .has(&turn.text[..part.start()])?
+                        || view.language == "sv"
+                            && rx!(r"^:(?:n|en|et)\b").has(&turn.text[part.end()..])?);
+                if (!allowed.contains(&(part.start(), part.end())) && !item)
                     || spans
                         .iter()
                         .any(|s| s.start < part.end() && part.start() < s.end)
@@ -634,6 +642,17 @@ fn check_actor_changes(
 }
 
 fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
+    if s.kind == "AGE" && counted(p, text, s.start, s.end, lang)? {
+        return Ok(true);
+    }
+    if lang == "es"
+        && matches!(s.kind, "PERSON" | "ORG")
+        && p.regex["CLAUSE_START"].has(&text[..s.start])?
+        && p.local("OPENERS", lang)?.full(&clean(s.source(text)))?
+        && p.local("ACTOR_TAIL", lang)?.begins(&text[s.end..])?
+    {
+        return Ok(true);
+    }
     if lang == "es"
         && matches!(s.kind, "PLACE" | "PERSON" | "ORG")
         && spanish_use(p, text, s.start, s.end)?

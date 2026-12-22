@@ -375,7 +375,7 @@ _END = {
 # restoring an ordinary repair complaint from an overlong prediction.
 _EN_CONDITION = r"broken|missing|damaged|torn|jammed|stiff|stuck|faulty|lost|cracked|loose|dented|scratched|stained|bent|chipped|split|worn|ripped"
 _SV_CONDITION = r"trasig[at]?|skada(?:d[ae]?|t)|bucklig[at]?|repig[at]?|repa(?:d[ae]?|t)|fläckig[at]?|böj[dt]a?|spruck(?:en|et|na)|lös[at]?|slit(?:en|et|na)"
-_ES_CONDITION = r"(?:rot|perdid|dañad|abollad|rayad|doblad|torcid|agrietad|arañad|manchad|suelt|astillad|rasgad)[ao]s?"
+_ES_CONDITION = r"(?:rot|perdid|dañad|abollad|rayad|doblad|torcid|agrietad|arañad|manchad|suelt|astillad|rasgad|desgarrad|estropead)[ao]s?"
 _EN_DEFECT = r"dents?|scratch(?:es)?|stains?|cracks?|tears?|holes?|damage"
 _SV_DEFECT = r"buckl(?:a|or)|rep(?:a|or)|fläck(?:ar)?|sprick(?:a|or)|hål|skad(?:a|or)"
 _ES_DEFECT = r"abolladuras?|grietas?|arañazos?|manchas?|agujeros?|daños?"
@@ -559,7 +559,7 @@ DAMAGE_TAIL = re.compile(_DAMAGE_PHRASE + "$", re.I)
 # decorative continuation after the defect still needs review.
 DAMAGE_CLAUSE = re.compile(
     _DAMAGE_PHRASE
-    + r"(?=$| +(?:is|was|has|needs?|arrived|broke|fell|went|costs?|remains?|will|should|must|"
+    + r"""(?=$|['’"”»](?: +behind)?$| +(?:is|was|has|needs?|arrived|broke|fell|went|costs?|remains?|will|should|must|"""
     r"yesterday|tomorrow|today|cannot|does|did|still|igår|idag|imorgon|kan|ayer|hoy|mañana|puede|"
     r"gick sönder|kom|är|var|har|behöver|försvann|kostar|ska|måste|"
     r"necesita|llegó|está|es|tiene|se rompió|desapareció|cuesta|debe)\b)",

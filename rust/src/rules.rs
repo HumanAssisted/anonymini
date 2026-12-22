@@ -104,8 +104,9 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
     let before = text[..s.start].trim_end();
     Ok(lang == "sv"
         && p.regex["CLAUSE_START"].has(before)?
-        && p.regex["SWEDISH_SUBJECT"].full(s.source(text))?
-        && p.regex["PERSON_VERB"].begins(&text[s.end..])?)
+        && (p.regex["SWEDISH_SUBJECT"].full(s.source(text))?
+            && p.regex["PERSON_VERB"].begins(&text[s.end..])?
+            || !s.source(text).contains(' ') && p.regex["SV_WEATHER"].begins(&text[s.start..])?))
 }
 
 /// Phrases with a bounded, non-personal language or commodity context.
@@ -305,6 +306,12 @@ fn declared_trait(
     Ok(false)
 }
 
+pub(crate) fn counted(p: &Policy, text: &str, a: usize, b: usize, lang: &str) -> Checked<bool> {
+    Ok(lang == "es"
+        && p.regex["ES_QUANTITY_LEAD"].has(&text[..a])?
+        && p.regex["ES_COUNT_NOUN"].begins(&text[b..])?)
+}
+
 pub(crate) fn spanish_use(p: &Policy, text: &str, a: usize, b: usize) -> Checked<bool> {
     Ok(matches!(&text[a..b], "Usa" | "usa")
         && p.regex["ES_USE_LEAD"].has(&text[..a])?
@@ -368,6 +375,7 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 "PLACE" if lang == "es" && spanish_use(p, text, a, b)? => {
                     continue;
                 }
+                "AGE" if counted(p, text, a, b, lang)? => continue,
                 "JOB" if clean(raw) == "manager" => continue,
                 "DURATION"
                     if ["a ", "an ", "a-", "an-"]

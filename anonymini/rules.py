@@ -606,9 +606,25 @@ FOOD_ACTOR = re.compile(
 
 # Product names are ambiguous. Require an owner and a compatible state
 # or motion. Human predicates, an explicit name or a wider mark still win.
+_PRODUCT = r"(?i:TV|GPS|PDF|USB|DVD|PC)|Volvo|Toyota|Mazda|Peugeot|Renault"
+PRODUCT_LITERAL = re.compile(_PRODUCT, re.I)
+# A bare repeated token could also be a participant, an access word
+# or a private entity. Require ordinary object context on each mention.
+ITEM_REFERENCE = {
+    "en": re.compile(
+        r"\b(?:the|a|my|our|their|his|her|your)(?: +(?:new|old|spare|broken|other))? +$", re.I
+    ),
+    "sv": re.compile(
+        r"\b(?:en|ett|den|det|min|mitt|din|ditt|hans|hennes|deras|vår[at]?|er[ta]?)(?: +(?:ny|nytt|gamla|nya|annan|annat|trasiga))? +$",
+        re.I,
+    ),
+    "es": re.compile(
+        r"\b(?:el|la|una?|mi|tu|su|nuestr[oa]|vuestr[oa])(?: +(?:nuev[ao]|otr[oa]))? +$", re.I
+    ),
+}
 _ITEM_USE = {
     lang: re.compile(
-        rf"\b(?i:{owner}) +(?P<value>(?i:TV|GPS|PDF|USB|DVD|PC)|Volvo|Toyota|Mazda|Peugeot|Renault)"
+        rf"\b(?i:{owner}) +(?P<value>{_PRODUCT})"
         rf"(?= +(?i:{predicate})\b|[.!?]?$)"
         + (
             r"|\b(?i:den|det) +(?P<device>TV|GPS|DVD|PC|USB|PDF)(?=:(?:n|en|et)\b)"
@@ -618,15 +634,18 @@ _ITEM_USE = {
     )
     for lang, (owner, predicate) in {
         "en": (
-            r"my|your|our|his|her|their|bought +a +new",
-            r"has +(?:a|an|broken|stopped)|broke|stopped|arrived|won't +(?:start|open)|is +(?:broken|damaged)",
+            r"my|your|our|his|her|their|bought +a +new|(?:the|a)(?= +\w+ +\w)",
+            r"has +(?:a|an|broken|stopped)|broke|stopped|arrived|"
+            r"(?:won['’]t|will +not) +(?:start|open|turn +on|work)|"
+            r"needs +(?:(?:a|an) +)?(?:repair|repairs|signature|service|replacement)|"
+            r"is +(?:broken|damaged|blue|red|black|white|green|missing)",
         ),
         "sv": (
-            r"min|din|mitt|ditt|vår[at]?|er[ta]?|hennes|deras|köpte +en +ny",
+            r"min|din|mitt|ditt|vår[at]?|er[ta]?|hennes|hans|deras|köpte +en +ny|(?:en|ett|den|det)(?= +\w+ +\w)",
             r"har +(?:en|ett|gått|slutat|stannat)|kan +(?:inte +)?(?:hitta|starta|öppnas)|stannade|kom|kommer|är +(?:trasig[t]?|skadad|sönder)",
         ),
         "es": (
-            r"mi|tu|su|nuestr[oa]|vuestr[oa]|compré +un[ao]?",
+            r"mi|tu|su|nuestr[oa]|vuestr[oa]|compré +una?|(?:una?|el|la)(?= +\w+ +\w)",
             r"(?:no +)?(?:puede +(?:abrirse|arrancar|encenderse)|llegó|estuvo|se +(?:paró|rompió)|está +(?:roto|rota|listo|lista))",
         ),
     }.items()
@@ -906,18 +925,20 @@ EN_HOLDER = re.compile(
     re.I,
 )
 ACTOR_CUE = {
-    "en": re.compile(r"\b(?:ran|bumped|run|bump) +into +$"),
+    "en": re.compile(r"\b(?:(?:ran|bumped|run|bump) +into|told) +$"),
     "sv": re.compile(
-        r"\b(?:(?:träffade|mötte) +en|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
+        r"\b(?:(?:träffade|mötte) +en|ringde(?: +[^\W\d_]+ +i +stället +för)?|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
     ),
-    "es": re.compile(r"\b(?:dijo|preguntó|respondió|contestó|escribió) +$"),
+    "es": re.compile(
+        r"\b(?:dijo|preguntó|respondió|contestó|escribió|(?:me|le|nos) +(?:avisó|llamó|prometió)) +$"
+    ),
 }
 ACTOR_TAIL = {
     "en": re.compile(r" +(?:lives?|lived|resides?) +(?:in|near|outside) +", re.I),
     "sv": re.compile(r" +(?:som +(?:ringde|sa|skrev|svarade)|(?:bor|bodde) +(?:i|nära))\b", re.I),
     "es": re.compile(
-        r" +(?:(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +|"
-        r"(?:(?:me|te|le|les|nos|os) +)(?:llamó|dijo|avisó|escribió|prometió)\b|"
+        r" +(?:sí +)?(?:(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +|recibió +(?:la|el|su|mi|una?) +|"
+        r"(?:(?:me|te|le|les|nos|os) +)(?:llamó|dijo|avisó|escribió|prometió|ha +(?:llamado|dicho|avisado|escrito|prometido))\b|"
         r"(?:no|nunca|tampoco) +(?:(?:me|te|se|le|les|lo|la|nos|os|los|las) +){0,2}"
         r"(?:propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|"
         r"rechazó|negó|aceptó|respondió|contestó|pidió|insistió|decidió|firmó|participó|reclamó|declaró|"
@@ -1090,7 +1111,8 @@ PATTERNS = [
     (
         "EVENT",
         rf"\b(?P<value>(?:la +(?-i:Feria|Procesión|Fiesta|Carrera|Exposición|Marcha)|"
-        rf"el +(?-i:Festival|Desfile|Carnaval)) +de +(?:las|los) +(?-i:{CAP}(?: +{CAP})?))\b",
+        rf"(?:el +|(?<=\bal )|(?<=\bdel ))(?-i:Festival|Desfile|Carnaval)) +"
+        rf"(?:de +(?:la|las|los)|del) +(?-i:{CAP}(?: +{CAP})?))\b",
     ),
     ("PERSON", rf"{NAME_FIELD}(?P<value>(?:{NAME_JOIN} +)?(?-i:{NAME}))\b"),
     ("ORG", rf"(?-i:\b{INSTITUTION} +(?:El|La|Los|Las) +{NAME}\b)"),
@@ -1457,8 +1479,15 @@ _POSSESSIVES = {
 }
 OPENERS = {
     "en": re.compile(r"despite|unlike|except|perhaps|although|unless|besides"),
-    "sv": re.compile(rf"bara|från|tillhör(?:de)?|återbetalningen|{_POSSESSIVES['sv']}"),
-    "es": re.compile(rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}"),
+    "sv": re.compile(
+        rf"bara|från|däremot|dessutom|ändå|kanske|därefter|tillhör(?:de)?|återbetalningen|{_POSSESSIVES['sv']}"
+    ),
+    "es": re.compile(
+        rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}|"
+        r"todavía|todavia|aún|aun|ya|ahora|primero|aquí|aqui|sí|incluso|pero|"
+        r"tampoco|jamás|jamas|entonces|ayer|después|finalmente|últimamente|recién|"
+        r"luego|antes|nunca|porqué|quizá|quizás|apenas|casi|allí|así"
+    ),
 }
 # "Min TV" and "Mi Toyota" alone do not establish a new person.
 # Require a predicate, with the name intact, including after negation.
@@ -1529,7 +1558,15 @@ SWEDISH_BUSINESS = re.compile(
 # verb. Avoid inventing an actor, but retain explicit names and longer titles.
 SWEDISH_SUBJECT = re.compile(
     r"Butiken|Företaget|Verkstaden|Kunden|Säljaren|Köparen|Banken|Hyresgästen|"
-    r"Leverantören|Mäklaren|Arbetsgivaren"
+    r"Leverantören|Mäklaren|Arbetsgivaren|Galleriet|Styrelsen|Lagerkvittot|Bageriet|"
+    r"Föreningen|Ordföranden|Paketet|Kvittot|Kontraktet|Kassan|Bostadsrätten|Kontoret"
+)
+
+
+SV_WEATHER = re.compile(
+    r"^(?:Sand|Regn|Snö|Vind|Blåst|Vatten|Hagel|Fukt|Is|Frost) +"
+    r"(?:(?:kan|kunde|brukar) +(?:skada|förstöra) +(?:taket|tak|huset|fasaden|däcken|duken|tältet|bilen|vägen)|"
+    r"har +gjort +[^\W\d_]+ +(?:så +)?(?:slit(?:et|en|na)|blö(?:t|tt|ta)|hal(?:t|a)?|vå(?:t|tt|ta)|smutsig[at]?))\b"
 )
 
 
@@ -1537,8 +1574,12 @@ def role_subject(text, span, language):
     return (
         language == "sv"
         and CLAUSE_START.search(text[: span.start]) is not None
-        and SWEDISH_SUBJECT.fullmatch(span.source(text)) is not None
-        and PERSON_VERB.match(text[span.end :]) is not None
+        and (
+            SWEDISH_SUBJECT.fullmatch(span.source(text)) is not None
+            and PERSON_VERB.match(text[span.end :]) is not None
+            or " " not in span.source(text)
+            and SV_WEATHER.match(text[span.start :]) is not None
+        )
     )
 
 
@@ -1683,6 +1724,26 @@ def proper_names(text, found, language):
             yield s
 
 
+# Possession can introduce an age or an inventory. Require an explicit
+# following count noun. This never relaxes the minor or date pre-screen.
+ES_QUANTITY_LEAD = re.compile(r"\b(?:tengo|tiene|tenía|tienen|tenían) +$", re.I)
+ES_COUNT_NOUN = re.compile(
+    r" +(?:sillas|mesas|cajas|llaves|paquetes|maletas|libros|cartas|copias|páginas|"
+    r"entradas|visitas|solicitudes|carpetas|asientos|bolsas|pedidos|reservas|"
+    r"billetes|ejemplares|habitaciones|plazas|piezas|bolígrafos|botellas|fotos|"
+    r"prendas|lápices|lámparas|facturas|tazas|mantas|cuadros|boletos|presupuestos)\b",
+    re.I,
+)
+
+
+def counted(text, start, end, language):
+    return (
+        language == "es"
+        and ES_QUANTITY_LEAD.search(text[:start])
+        and ES_COUNT_NOUN.match(text, end)
+    )
+
+
 def spanish_use(text, start, end):
     return (
         text[start:end] in ("usa", "Usa")
@@ -1734,6 +1795,8 @@ def deterministic(text, language="en"):
                 b -= 2
                 if b == a or clean(text[a:b]).endswith("'s"):
                     raise Reject("ambiguous")
+            if kind == "AGE" and counted(text, a, b, language):
+                continue
             if kind == "JOB" and clean(text[a:b]) == "manager":
                 continue
             if (

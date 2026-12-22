@@ -44,17 +44,21 @@ from .rules import (
     GROUP,
     HANS_OWNERS,
     HANS_SUBJECT,
+    ITEM_REFERENCE,
     MONTHS,
     NAME_FIELD,
     NON_NAMES,
+    OPENERS,
     ORIGIN_WORD,
     PERSON_VERB,
+    PRODUCT_LITERAL,
     PROPER,
     STORY_CUE,
     SV_AREA_NOUN,
     SV_LOCAL_GENITIVES,
     SWEDISH_POSSESSION,
     age_number,
+    counted,
     deterministic,
     literal_use,
     ordinary_uses,
@@ -245,20 +249,20 @@ CLAIM_INTRO = {
     "en": re.compile(
         r"^(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
         r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
-        r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
+        r"bought|saw|want|need|forgot)(?: +(?:me|her|him|you|us|them))? +"
         rf"{_OBJECT_LEAD}(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))",
         re.I,
     ),
     "sv": re.compile(
         r"^(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
-        r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)"
+        r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg|glömde)"
         r"(?: +(?:jag|vi|du|de|hon|han|ni))?(?: +(?:mig|dig|er|oss|dem))? +"
         rf"{_OBJECT_LEAD}(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))",
         re.I,
     ),
     "es": re.compile(
         r"^(?:(?:yo|tú|ell[ao]s?|él|nosotr[oa]s|vosotr[oa]s|usted(?:es)?) +)?(?:(?:me|te|se|le|nos|os|les|lo|la|los|las) +){0,2}"
-        r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
+        r"(?:(?:dej|guard|envi|prest|llev|encontr|compr|olvid)(?:é|aste(?:is)?|ó|amos|aron)|"
         r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
         r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
         rf"{_OBJECT_LEAD}(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[aeo]|est[aeo]|la|una)s?|el|los|un|unos) +|(?-i:[{UPPER}]))",
@@ -343,6 +347,8 @@ def refine(text, s, language=None):
         if prefix:
             a += prefix.end()
     punctuation = EDGE if s.kind == "CONTACT" else DELIMITERS
+    if s.kind == "DETAIL":
+        punctuation += "'‘’"
     leading = punctuation.lstrip(".,") if s.kind == "MONEY" else punctuation
     while a < b and text[a] in leading:
         a += 1
@@ -396,7 +402,7 @@ def refine(text, s, language=None):
         b = a + len(text[a : b - len(" back")].rstrip())
     if s.kind == "DETAIL":
         # Trimming a trailing clause can expose a comma or closing quote.
-        b = a + len(text[a:b].rstrip(DELIMITERS))
+        b = a + len(text[a:b].rstrip(punctuation))
     value = text[a:b]
     if s.kind == "PERSON" and language == "sv" and (value == "Hans" or value.startswith("Hans ")):
         before = text[:a].rstrip()
@@ -696,7 +702,15 @@ def corroborate(view, groups, literals):
                     term_stem(part, view.language) in literals for part in match.group().split("-")
                 ):
                     continue
-                if match.span() not in allowed or any(
+                # A repeated unmarked device can be mentioned without
+                # another owner or predicate. Still reject any collision
+                # with a private mention, even on a different turn.
+                item = PRODUCT_LITERAL.fullmatch(match[0]) and (
+                    ITEM_REFERENCE[view.language].search(turn.text[: match.start()])
+                    or view.language == "sv"
+                    and re.match(r":(?:n|en|et)\b", turn.text[match.end() :])
+                )
+                if (match.span() not in allowed and not item) or any(
                     span.start < match.end() and match.start() < span.end for span in spans
                 ):
                     raise Reject("ambiguous")
@@ -1309,6 +1323,16 @@ _DAMAGE_WORDS = {
 
 
 def grammatical_use(text, span, language):
+    if span.kind == "AGE" and counted(text, span.start, span.end, language):
+        return True
+    if (
+        span.kind in {"PERSON", "ORG"}
+        and language == "es"
+        and CLAUSE_START.search(text[: span.start])
+        and OPENERS[language].fullmatch(clean(span.source(text)))
+        and ACTOR_TAIL[language].match(text, span.end)
+    ):
+        return True
     if (
         language == "es"
         and span.kind in {"PLACE", "PERSON", "ORG"}

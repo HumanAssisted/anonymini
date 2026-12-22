@@ -116,9 +116,11 @@ _SEED_REVIEWS = {
 # or the English subject of "lives in". The 38 supplier names still need
 # correction to ORG. Later reviews cover actor questions, denials
 # and named events whose titles might otherwise look like people.
+# The latest checks also cover the recipient of an English report
+# and the subject of a Spanish receipt. Both retain the original tags.
 # The reviewed sources, labels and targets are intact.
 _ACTOR_FILE = Path(__file__).with_name("actor-rechecks.jsonl")
-_ACTOR_SHA256 = "4cd138f76468ba9122863e636f7f18bb4bc99da1bd6ae880d28cab03286c3589"
+_ACTOR_SHA256 = "e821c559d678f299e38db268c69676d15442164f8a5f5fd1b761db30212fab9b"
 
 
 def _actor_rechecks(path=_ACTOR_FILE):

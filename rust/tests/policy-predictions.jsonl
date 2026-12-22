@@ -210,3 +210,24 @@
 {"language":"en","text":"May I pay?","mark":"May I","kind":"PERSON","output":"May I pay?"}
 {"language":"en","text":"Will Alice sign?","mark":"Will Alice","kind":"PERSON","output":"Will [PERSON_1] sign?"}
 {"language":"en","text":"I saw Will Jones.","mark":"Will Jones","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I left 'my silver suitcase' behind.","mark":"I left 'my silver suitcase'","kind":"DETAIL","output":"I left 'my [SUITCASE_1]' behind."}
+{"language":"en","text":"I left ‘my silver suitcase’ behind.","mark":"I left ‘my silver suitcase’","kind":"DETAIL","output":"I left ‘my [SUITCASE_1]’ behind."}
+{"language":"en","text":"I left 'my silver suitcase with a broken handle' behind.","mark":"I left 'my silver suitcase with a broken handle'","kind":"DETAIL","output":"I left 'my [SUITCASE_1] with a broken handle' behind."}
+{"language":"en","text":"I left ‘my silver suitcase with a broken handle’ behind.","mark":"I left ‘my silver suitcase with a broken handle’","kind":"DETAIL","output":"I left ‘my [SUITCASE_1] with a broken handle’ behind."}
+{"language":"es","text":"Olvidé 'mi maleta roja' en el taxi.","mark":"Olvidé 'mi maleta roja'","kind":"DETAIL","output":"Olvidé 'mi [SUITCASE_1]' en el taxi."}
+{"language":"en","text":"I left my suitcase with its owner's monogram.","mark":"my suitcase with its owner's monogram","kind":"DETAIL","output":"I left my [SUITCASE_1]."}
+{"language":"es","text":"El PDF puede abrirse.","mark":"PDF","kind":"PERSON","output":"El PDF puede abrirse."}
+{"language":"es","text":"Ya me llamó.","mark":"Ya","kind":"PERSON","output":"Ya me llamó."}
+{"language":"es","text":"Todavía no aceptó.","mark":"Todavía","kind":"PERSON","output":"Todavía no aceptó."}
+{"language":"es","text":"Tengo treinta y cinco sillas.","mark":"treinta y cinco","kind":"AGE","output":"Tengo treinta y cinco sillas."}
+{"language":"es","text":"Tengo treinta y cinco años.","mark":"treinta y cinco","kind":"AGE","output":"Tengo [AGE_30-49] años."}
+{"language":"es","text":"Tengo cincuenta y cinco euros.","mark":"cincuenta y cinco","kind":"AGE","output":"Tengo [MONEY_TENS]."}
+{"language":"en","text":"I left 'my silver suitcase with a red dragon' behind.","mark":"I left 'my silver suitcase","kind":"DETAIL","reject":"recognition"}
+{"language":"en","text":"I left 'my silver suitcase with a broken handle' painted with yellow stars.","mark":"I left 'my silver suitcase with a broken handle'","kind":"DETAIL","reject":"recognition"}
+{"language":"sv","text":"Jag glömde 'min röda resväska' på tåget.","mark":"Jag glömde 'min röda resväska'","kind":"DETAIL","output":"Jag glömde 'min [SUITCASE_1]' på tåget."}
+{"language":"en","text":"My PDF won’t open.","mark":"PDF","kind":"ORG","output":"My PDF won’t open."}
+{"language":"sv","text":"En TV har gått sönder.","mark":"TV","kind":"PERSON","output":"En TV har gått sönder."}
+{"language":"sv","text":"Styrelsen har redan svarat.","mark":"Styrelsen","kind":"PERSON","output":"Styrelsen har redan svarat."}
+{"language":"es","text":"Ya me ha llamado.","mark":"Ya","kind":"PERSON","output":"Ya me ha llamado."}
+{"language":"es","text":"Tengo cuarenta y dos libros en casa.","mark":"cuarenta y dos","kind":"AGE","output":"Tengo cuarenta y dos libros en casa."}
+{"language":"es","text":"Tengo cuarenta y dos años cumplidos.","mark":"cuarenta y dos","kind":"AGE","output":"Tengo [AGE_30-49] años cumplidos."}
