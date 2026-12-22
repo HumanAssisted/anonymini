@@ -8,6 +8,8 @@ from .descriptions import (
     BRANDED,
     CAPITAL,
     ES_COLOR,
+    MARKED,
+    NEW_ITEM,
     NOUNS,
     UPPER,
     detail_kind,
@@ -212,6 +214,7 @@ def _modifier(match, text, lang):
 _QUALIFIER = {
     language: re.compile(
         r"(?: +|, *)(?:with|made|of|bearing|inlaid|engraved|embroidered|lined with|crowned with|painted|decorated|"
+        r"marked|labelled|labeled|tagged|märkt[at]?|etiketterad[et]?|marcad[ao]|etiquetad[ao]|"
         r"med|av(?! +misstag\b)|gjor(?:da?|t)|broderad\w*|målad\w*|dekorerad\w*|"
         + ("" if language == "sv" else "del?|")
         + r"con|que|hech[ao]s?|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?)\b",
@@ -297,6 +300,7 @@ class _Object:
     descriptions: set[str] = field(default_factory=set)
     features: set[str] = field(default_factory=set)
     mark: str = ""
+    labelled: bool = False
     quoted: bool = False
     custody: bool = False
 
@@ -547,9 +551,10 @@ def object_links(view, groups):
                 ):
                     head += after
             color = None if brand else _color(head, lang)
+            labelled = branded is not None and branded.re is MARKED[lang]
             if (
                 annotated
-                and BRANDED[lang].fullmatch(raw)
+                and (MARKED[lang].fullmatch(raw) or BRANDED[lang].fullmatch(raw))
                 and (tail := _BRAND_TAIL[lang].match(text, s.end))
                 and not any(t.start == tail.start("token") and t.end >= tail.end() for t in spans)
             ):
@@ -630,6 +635,8 @@ def object_links(view, groups):
             indefinite = value.split()[0] in _INDEFINITE or value.startswith(
                 ("the other ", "den andra ", "det andra ")
             )
+            if branded and NEW_ITEM.search(text[: s.start]):
+                indefinite = True
             if indefinite and not annotated:
                 if color:
                     raise Reject("ambiguous")
@@ -657,6 +664,17 @@ def object_links(view, groups):
                 )
             ):
                 raise Reject("ambiguous")
+            # A physical inscription can anchor a later full product phrase
+            # ("the suitcase marked Fenwick" → "the Fenwick bag"). Models
+            # shared by many items are insufficient on their own. Keep the
+            # same ownership and shade constraints as for other references.
+            if branded and not (indefinite or quoted or identical):
+                word = clean(branded["mark"])
+                matches = [o for o in possible if o.mark == word]
+                if any(o.labelled for o in matches) and (labelled or not CAPITAL.search(after)):
+                    if len(matches) != 1:
+                        raise Reject("ambiguous")
+                    identical = matches
             if brand and len(possible) != 1:
                 raise Reject("ambiguous")
             if len(identical) == 1:
@@ -703,6 +721,7 @@ def object_links(view, groups):
                 )
                 if branded:
                     item.mark = clean(branded["mark"])
+                    item.labelled = labelled
                 objects.append(item)
             if not short:
                 item.descriptions.add(description)

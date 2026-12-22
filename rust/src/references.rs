@@ -146,6 +146,7 @@ struct Object<'a> {
     descriptions: HashSet<String>,
     features: HashSet<String>,
     mark: String,
+    labelled: bool,
     quoted: bool,
     custody: bool,
 }
@@ -447,6 +448,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
             // Exclude brand and model tokens. A lowercase Spanish colour
             // can also occur immediately after a proper name.
             let branded = named_item(p, text, s, lang)?;
+            let labelled = branded.is_some() && p.local("MARKED", lang)?.begins(raw)?;
             let tint = if brand.is_some() {
                 None
             } else if let Some(mark) = branded {
@@ -464,7 +466,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 color(p, &value, lang)?
             };
             if annotated
-                && p.local("BRANDED", lang)?.full(raw)?
+                && (p.local("MARKED", lang)?.full(raw)? || p.local("BRANDED", lang)?.full(raw)?)
                 && let Some(tail) = p.local("BRAND_TAIL", lang)?.prefix_groups(&text[s.end..])?
             {
                 let token = field(&tail, "token")?;
@@ -555,7 +557,8 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 .is_some_and(|w| p.indefinite.contains(w))
                 || value.starts_with("the other ")
                 || value.starts_with("den andra ")
-                || value.starts_with("det andra ");
+                || value.starts_with("det andra ")
+                || (branded.is_some() && p.regex["NEW_ITEM"].has(&text[..s.start])?);
             if indefinite && !annotated {
                 if tint.is_some() {
                     return Err("ambiguous");
@@ -563,7 +566,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 plain.insert(kind);
                 continue;
             }
-            let identical: Vec<_> = possible
+            let mut identical: Vec<_> = possible
                 .iter()
                 .copied()
                 .filter(|&j| {
@@ -587,6 +590,29 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 })
             {
                 return Err("ambiguous");
+            }
+            // A physical inscription can anchor a product phrase. A shared
+            // model name alone is not enough to merge distinct items.
+            if let Some(mark) = branded
+                && !quoted
+                && !indefinite
+                && identical.is_empty()
+            {
+                let word = clean(mark.value);
+                let matches: Vec<_> = possible
+                    .iter()
+                    .copied()
+                    .filter(|&j| objects[j].mark == word)
+                    .collect();
+                let after = raw.get(mark.start + mark.value.len()..).ok_or("policy")?;
+                if matches.iter().any(|&j| objects[j].labelled)
+                    && (labelled || !p.regex["CAPITAL"].has(after)?)
+                {
+                    if matches.len() != 1 {
+                        return Err("ambiguous");
+                    }
+                    identical = matches;
+                }
             }
             if brand.is_some() && possible.len() != 1 {
                 return Err("ambiguous");
@@ -637,6 +663,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                     descriptions: HashSet::new(),
                     features: HashSet::new(),
                     mark: branded.map(|m| clean(m.value)).unwrap_or_default(),
+                    labelled,
                     quoted,
                     custody: p.local("CUSTODY", lang)?.has(&text[..s.start])?,
                 });

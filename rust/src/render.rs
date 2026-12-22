@@ -525,7 +525,7 @@ pub(crate) fn render(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Check
         return Err("metadata");
     }
     let mut turns = Vec::with_capacity(groups.len());
-    for (i, (t, spans)) in view.turns.iter().zip(groups).enumerate() {
+    for (i, (t, spans)) in view.turns.iter().zip(groups.iter()).enumerate() {
         let text = renderer.render(&t.text, spans, i)?;
         let speaker = if t.speaker == "A" {
             a.clone()
@@ -536,9 +536,42 @@ pub(crate) fn render(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Check
     }
     // Run this independently over the final text, including text joined at
     // replacement boundaries. Never return a successful prefix of a view.
-    for t in &turns {
+    // Include earlier turns and fragments of compound inscriptions. Nothing
+    // from this temporary set is persisted or returned.
+    let mut marks = HashSet::new();
+    for t in &view.turns {
+        for m in p.regex["TAG_SCAN"].groups(&t.text)? {
+            let mark = field(&m, "mark")?;
+            for word in rx!(r"[^\W_]+").all(&clean(mark.as_str()))? {
+                marks.insert(word.as_str().to_owned());
+            }
+            if p.regex["TAG_TAIL"].begins(&t.text[mark.end()..])? {
+                return Err("recognition");
+            }
+        }
+    }
+    for ((source, spans), t) in view.turns.iter().zip(groups.iter()).zip(&turns) {
+        if !marks.is_empty() {
+            for s in spans {
+                if s.kind == "PERSON"
+                    && rx!(r"[^\W_]+")
+                        .all(&clean(s.source(&source.text)))?
+                        .iter()
+                        .any(|m| marks.contains(m.as_str()))
+                {
+                    return Err("ambiguous");
+                }
+            }
+        }
         let outside = p.regex["LABEL"].replace(&t.text, " ")?;
-        if outside.contains(['[', ']']) || p.regex["IDENTIFIER"].has(&outside)? {
+        if outside.contains(['[', ']'])
+            || p.regex["IDENTIFIER"].has(&outside)?
+            || (!marks.is_empty()
+                && rx!(r"[^\W_]+")
+                    .all(&clean(&outside))?
+                    .iter()
+                    .any(|m| marks.contains(m.as_str())))
+        {
             return Err("residual");
         }
     }
@@ -843,7 +876,7 @@ mod tests {
         }
         let p = policy()?;
         let rows = include_str!("../tests/policy-predictions.jsonl");
-        assert_eq!(rows.lines().count(), 233);
+        assert_eq!(rows.lines().count(), 250);
         for (i, line) in rows.lines().enumerate() {
             let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
             let start = case.text.find(&case.mark).ok_or("offset")?;

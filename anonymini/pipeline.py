@@ -6,15 +6,18 @@ from collections import defaultdict
 from datetime import date
 
 from .amounts import corroborate_amounts, offers
-from .audit import residual, validate_envelope
+from .audit import LABEL, residual, validate_envelope
 from .descriptions import (
     BY_NOUN,
     DAMAGE_CLAUSE,
     DAMAGE_TAIL,
     DETAIL_LABEL,
+    MARKED,
     PRODUCT_HEAD,
     PRODUCT_MODIFIER,
     SELF_DESCRIPTION,
+    TAG_SCAN,
+    TAG_TAIL,
     UPPER,
     detail_kind,
 )
@@ -137,6 +140,7 @@ ATTACHED_DETAIL = re.compile(
     rf"\[{DETAIL_LABEL}\](?:,|(?= ))(?P<tail> *"
     r"(?:(?:with|med(?! +bud(?=$|[.,!?;:]))|con) +(?!(?:the rest of|resten av|el resto de|me|you|us|them|mig|dig|oss|dem|usted|él|ella)\b)|"
     r"(?:bearing|inlaid|engraved|embroidered|embroidered with|lined with|crowned with|painted|decorated|"
+    r"marked|labelled|labeled|tagged|märkt[at]?|etiketterad[et]?|marcad[ao]|etiquetad[ao]|"
     r"(?:embossed|covered|shaped|carved|stitched|etched|trimmed|adorned|stamped) +(?:with|like|in|by|from|on)|"
     r"(?:graverad|snidad|präglad|formad)\w* +(?:med|av|som|på)|"
     r"broderad\w*|målad\w*|dekorerad\w*|pintad[ao]s?|bordad[ao]s?|grabad[ao]s?|"
@@ -585,6 +589,16 @@ def combine(text, seeds, predictions, *, language=None):
         overlaps = [s for s in merged if s.overlaps(pred)]
         if any(s.start <= pred.start and pred.end <= s.end and s.kind in DIRECT for s in overlaps):
             continue
+        if (
+            language
+            and len(overlaps) == 1
+            and overlaps[0].kind == "DETAIL"
+            and MARKED[language].fullmatch(overlaps[0].source(text))
+        ):
+            # Protect both the item category and the separate damage claim.
+            if overlaps[0].start <= pred.start and pred.end <= overlaps[0].end:
+                continue
+            raise Reject("conflict")
         if (
             len(overlaps) == 1
             and pred.kind in {"AGE", "MONEY", "DURATION", "DATE"}
@@ -1490,6 +1504,26 @@ def draft(view: View, detector=None):
     return _trace_draft(view, detector)[0]
 
 
+def _check_marks(view, groups, texts):
+    # Guard the entire view, including earlier mentions and individual
+    # components of a longer inscription. Never keep a lookup table on disk.
+    marks = set()
+    for turn in view.turns:
+        for match in TAG_SCAN.finditer(turn.text):
+            marks.update(re.findall(r"[^\W_]+", clean(match["mark"])))
+            if TAG_TAIL.match(turn.text, match.end()):
+                raise Reject("recognition")
+    if marks:
+        for turn, spans, text in zip(view.turns, groups, texts, strict=True):
+            for span in spans:
+                if span.kind == "PERSON" and not marks.isdisjoint(
+                    re.findall(r"[^\W_]+", clean(span.source(turn.text)))
+                ):
+                    raise Reject("ambiguous")
+            if not marks.isdisjoint(re.findall(r"[^\W_]+", clean(LABEL.sub(" ", text)))):
+                raise Reject("residual")
+
+
 def _trace_draft(view, detector, *, include_replacements=False):
     """Expose the final edits to local evaluation only, after every check."""
     groups = detect(view, detector)
@@ -1505,7 +1539,9 @@ def _trace_draft(view, detector, *, include_replacements=False):
             values.append(replacements)
         turns.append({"speaker": speakers[turn.speaker], "text": text})
     result = {"status": "review", "turns": turns}
-    if residual(validate_envelope(view, result)):
+    texts = validate_envelope(view, result)
+    _check_marks(view, groups, texts)
+    if residual(texts):
         raise Reject("residual")
     if include_replacements:
         return result, groups, values

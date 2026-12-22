@@ -160,6 +160,7 @@ DETAIL_LABEL = "(?:" + "|".join(sorted(DETAIL_KINDS)) + r")_[1-9]\d*"
 _HEAD_END = re.compile(
     r"[,;]|(?<!-)\b(?:with|whose|that|which|made|built|shaped|sewn|embossed|inlaid|holding|lined with|crowned with|painted like|"
     r"covered|decorated|bearing|engraved|embroidered|adorned|trimmed|carved|stitched|etched|stamped|featuring|across|outside|through|"
+    r"marked|labelled|labeled|tagged|märkt[at]?|etiketterad[et]?|marcad[ao]|etiquetad[ao]|"
     r"of|on|at|under|in|from|by|behind|above|beside|beneath|inside|near|"
     r"med|som|formad|graverad|präglad|snidad|broderad|av|på|från|vid|intill|ovanför|under|sydd|i|"
     r"con|que|del?|hech[ao]|pintad[ao]|cosid[ao]|en|junto|encima|bajo)\b"
@@ -483,7 +484,7 @@ def distinctive_objects(text, language):
             yield opener.start(), opener.end() + len(detail)
     for match in DRIVEN[language].finditer(text):
         yield match.span("item")
-    for pattern in (BRANDED, _DECORATED, _EQUIPMENT):
+    for pattern in (MARKED, BRANDED, _DECORATED, _EQUIPMENT):
         for match in pattern[language].finditer(text):
             yield match.span()
 
@@ -528,6 +529,98 @@ BRANDED = {
         + rf"\b(?: +(?:{ES_COLOR})\b)?"
     ),
 }
+# A name written on a physical item can be as distinctive as its brand.
+# Include the whole noun phrase in the span and keep the mark available
+# for later references. A plain shipping instruction is useful context.
+_TAG_WORD = rf"[{UPPER}](?:[^\W_]+(?:[’'-][^\W_]+)*|[’'-][^\W_]+)"
+_HANDLING = (
+    r"fragile|heavy|damaged|urgent|down|up|lost|returned|missing|sold|as|by|with|for|old|new|available|unavailable|ok|"
+    r"delivered|collected|paid|broken|open|closed|reserved|empty|full|used|out|safe|unsafe|ready|late|my|your|the|this|that|their|our|"
+    r"ömtålig[at]?|tung[at]?|skadad[et]?|med|av|för|som|ny(?:tt)?|gammal|gammalt|sål[dt]|tom[tr]?|försvunnet|hämtad|levererad|"
+    r"frágil|fragil|pesad[ao]|dañad[ao]|urgente|con|por|para|como|usad[ao]|nuev[ao]|viej[ao]|disponible|vendid[ao]|perdid[ao]|entregad[ao]"
+)
+_LABELS = {
+    # Prefix, item head, copula, marking verb, standalone statement.
+    "en": (
+        rf"(?:(?:my|your|his|her|our|their|the|this|that|a|an) +(?:{_EN_MODIFIER} +){{0,2}})?",
+        r"(?:suitcase|backpack|handbag|bag|luggage|carry-on|tool ?box|box|bike|bicycle|coat|"
+        r"(?:violin|guitar|cello|instrument|carrying) case)",
+        r"(?:is|was|had been|has been)",
+        r"(?:marked|labelled|labeled|tagged)",
+        r"(?:the|my|your|its) +(?:label|tag|inscription) +(?:says?|reads?|said)",
+    ),
+    "sv": (
+        rf"(?:{_SV_DET} +(?:{_SV_MODIFIER} +){{0,2}})?",
+        r"(?:resväskan?|väskan?|ryggsäck(?:en)?|bagage(?:t)?|(?:fiol|gitarr|cello|instrument)?fodral(?:et)?|"
+        r"(?:verktygs)?lådan?|cykeln?|jackan?)",
+        r"(?:är|var|blev)",
+        r"(?:märkt[at]?|etiketterad[et]?)",
+        r"(?:etiketten +(?:säger|lyder)|(?:på +etiketten +(?:står|stod)|(?:står|stod) +det +på +etiketten))",
+    ),
+    "es": (
+        r"(?:(?:el|la|mi|tu|su|nuestro|nuestra|vuestro|vuestra|un|una|esa|ese) +)?",
+        r"(?:maleta|mochila|bolso|bolsa|equipaje|caja(?: de herramientas)?|abrigo|chaqueta|bicicleta|"
+        r"estuche(?: de (?:guitarra|violín|violonchelo))?)",
+        r"(?:está|estaba|fue)",
+        r"(?:marcad[ao]|etiquetad[ao])",
+        r"(?:la|su|mi) +(?:etiqueta|inscripción) +(?:dice|decía|pone)",
+    ),
+}
+_SKIP_STATUS = rf"(?!(?i:{_HANDLING})\b(?! +{_TAG_WORD}))"
+_TAG_TEXT = (
+    _SKIP_STATUS
+    + rf"(?:{_TAG_WORD}(?: +{_TAG_WORD}){{0,2}}|"
+    + r"[^\W\d_]+(?:[’'-][^\W\d_]+)*(?: +[^\W\d_]+){0,2}(?=[\x22'”»])|"
+    + rf"[{UPPER}]|"
+    + r"[^\W\d_]+(?=$|[.?!,]|\x22|['”»]| +(?:is|was|has|had|went|arrived|broke|fell|"
+    r"on|at|in|from|to|yesterday|today|är|var|har|försvann|gick|kom|föll|vid|på|från|till|igår|idag|"
+    r"es|fue|está|estaba|llegó|se|ayer|hoy|en|desde|a)\b))\b"
+)
+_TAG_START = (
+    r"(?i:(?: +with(?: +(?:the +)?(?:name|word|letters))?| +med(?: +(?:namnet|texten))?|"
+    r" +con(?: +(?:el +)?nombre)?)?)(?: +|: *)" + r"""(?:["“”«'] *)?(?=[^\W\d_])"""
+)
+# For a predicate such as "the bag was labelled X", retain the
+# assertion about marking. Only X is a lookup word in that sentence.
+_PREDICATE = "|".join(
+    # Without a physical item, a lowercase word after "the label
+    # reads" can also be course material. Leave that to the detector.
+    rf"(?:{item} +{copula} +{verb}|{statement}(?={_TAG_START}(?-i:[{UPPER}])))"
+    for _, item, copula, verb, statement in _LABELS.values()
+)
+_PREDICATE += (
+    r"|(?<!guitar )(?<!violin )(?<!cello )(?<!instrument )(?<!carrying )"
+    r"case +(?:(?:is|was) +)?(?:marked|labelled|labeled|tagged)"
+)
+ITEM_LABEL = rf"\b(?:{_PREDICATE}){_TAG_START}(?P<value>(?-i:{_TAG_TEXT}))"
+MARKED = {
+    lang: re.compile(
+        rf"(?<!-)\b(?i:{prefix}{item} +{verb}){_TAG_START}(?P<mark>{_TAG_TEXT})"
+        + r"""(?:["”»'](?!\w))?"""
+    )
+    for lang, (prefix, item, _, verb, _) in _LABELS.items()
+}
+# Check every candidate independently of span arbitration. Unsupported
+# formatting, initials and partial matches must never leave an inscription.
+_TAG_HEAD = (
+    _PREDICATE + "|" + "|".join(rf"{item} +{verb}" for _, item, _, verb, _ in _LABELS.values())
+)
+TAG_STATUS = re.compile(
+    rf"\b(?i:{_TAG_HEAD})\b{_TAG_START}"
+    + rf"(?P<value>(?i:fragile|heavy|urgent|returned|delivered|ömtålig[at]?|tung[at]?|frágil|fragil|urgente|entregad[ao]))\b(?! +{_TAG_WORD})"
+)
+TAG_SCAN = re.compile(
+    # A form can have an ordinary "box marked bed count", a label can
+    # carry a lesson. Unbounded lowercase prose needs contextual judgment.
+    rf"\b(?i:{_TAG_HEAD})\b{_TAG_START}{_SKIP_STATUS}"
+    + rf"(?P<mark>{_TAG_TEXT}|[{UPPER}][^\s.,?!]*|"
+    + r"[^\W\d_]+(?: +[^\W\d_]+){1,3}(?= +(?:is|was|has|had|är|var|har|es|fue|está|estaba)\b))"
+)
+NEW_ITEM = re.compile(
+    r"\b(?:another|other|second|third|annan|annat|andra|tredje|otra|otro|segund[ao]|tercer[ao]?) +$",
+    re.I,
+)
+TAG_TAIL = re.compile(rf" +[{UPPER}]|[-’'][^\W_]|[.][^\W_]")
 # Model names need not be in a brand list. Limit the implicit noun to an
 # indefinite article, a driving verb and a complete short complement.
 DRIVEN = {
@@ -548,7 +641,8 @@ def vehicle_at(text, span, lang):
 
 
 def named_item(text, span, lang):
-    return BRANDED[lang].match(span.source(text)) or vehicle_at(text, span, lang)
+    raw = span.source(text)
+    return MARKED[lang].match(raw) or BRANDED[lang].match(raw) or vehicle_at(text, span, lang)
 
 
 # Only these ordinary damage phrases may be retained as a unit at the end

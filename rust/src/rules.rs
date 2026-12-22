@@ -113,6 +113,10 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
 /// Match the exact ranges, never erase adjacent or wider private clues.
 pub(crate) fn ordinary_uses(p: &Policy, text: &str, lang: &str) -> Checked<Vec<(usize, usize)>> {
     let mut uses = Vec::new();
+    for m in p.regex["TAG_STATUS"].groups(text)? {
+        let word = field(&m, "value")?;
+        uses.push((word.start(), word.end()));
+    }
     for name in ["LANGUAGE_USE", "FOOD_USE", "ITEM_USE"] {
         for c in p.local(name, lang)?.groups(text)? {
             let value = if let Some(device) = c.name("device") {
@@ -447,7 +451,21 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
         }
     }
     for s in distinctive(p, text, lang)? {
-        add(&mut found, s);
+        // Promote only an exact, single mark such as a city name on a bag.
+        let mut hits = found.iter().enumerate().filter(|(_, v)| v.overlaps(&s));
+        if let Some((index, old)) = hits.next() {
+            if hits.next().is_none()
+                && matches!(old.kind, "PLACE" | "PERSON" | "DATE")
+                && let Some(label) = p.local("MARKED", lang)?.exact(s.source(text))?
+            {
+                let word = field(&label, "mark")?;
+                if (old.start, old.end) == (s.start + word.start(), s.start + word.end()) {
+                    found[index] = s;
+                }
+            }
+        } else {
+            found.push(s);
+        }
     }
     if lang == "sv" {
         for c in p.regex["SWEDISH_BUSINESS"].groups(text)? {

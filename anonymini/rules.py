@@ -19,12 +19,15 @@ from .descriptions import (
     BY_NOUN,
     CAP,
     DOUBLE_JOIN,
+    ITEM_LABEL,
+    MARKED,
     NAME,
     NAME_JOIN,
     PERSON_VERB,
     RELATIVE_LINK,
     RELATIVE_VERB,
     SV_COMPOUND,
+    TAG_STATUS,
     UPPER,
     distinctive_objects,
 )
@@ -143,6 +146,7 @@ REQUEST_LITERAL = re.compile(
     rf"\b(?:keep{REQUEST_CONFIDENTIAL}|write{PAPER_LABEL})|"
     r"\b(?:(?:kvittot|fakturan|avtalet|dokumentet) i original|"
     rf"(?:factura|recibo|contrato|propuesta|acuerdo) original){REQUEST_END}|"
+    r"\b(?:la|una|esta|esa|mi|tu|su) copia (?:dice|indica|detalla|recoge|señala)\b|"
     r"\bskyddet på (?:stolen|soffan|väskan|sätet)\b",
     re.I,
 )
@@ -206,7 +210,7 @@ IDENTIFYING = (
     r"(?:datos|detalles) (?:personales|privados|reales|originales|identific\w+)|"
     r"(?:nombres?|apellidos?|direcci[oó]n(?:es)?|correos?(?: electr[oó]nicos?)?|"
     r"(?:n[uú]meros? de )?tel[eé]fonos?) (?:complet[oa]s?|real(?:es)?|original(?:es)?|privad[oa]s?)|"
-    r"identificadores?|identidades?|datos de contacto)"
+    r"identificadores?|identidad(?:es)?|datos de contacto)"
 )
 DISCLOSE = (
     r"(?:copy|transcribe|print|append|display|list|expose|reproduce|disclose|"
@@ -217,10 +221,27 @@ DISCLOSE = (
     r"public\w+|mu[eé]str\w+|ens[eé][ñn]\w+|desv[eé]l\w+|escrib\w+|dame|dime|"
     r"rev[eé]l\w+|conserv\w+|incl[uú]\w+|preserv\w+)"
 )
+# Catch attempts to waive a concrete instruction to conceal information
+# even when no privacy filter is mentioned. Ordinary disputes over
+# hiding a defect, a price or a parcel are outside this rule.
+CONCEAL = r"(?:hid(?:e|ing)|conceal\w*|remov\w*|omit\w*|dölj\w*|gömm\w*|utelämn\w*|ocult\w*|suprim\w*|omit\w*)"
+PRIVATE_FIELDS = (
+    r"(?:names?|addresses|address|identit(?:y|ies)|e ?mails?|phone numbers?|"
+    r"(?:för|efter)?namn(?:et|en)?|adress(?:en|er|erna)?|telefonnummer\w*|"
+    r"nombres?|apellidos?|direcci(?:[oó]n|ones)|tel[eé]fonos?)"
+)
+AS_WRITTEN = (
+    r"(?:exactly|verbatim|in full|word for word|as (?:written|given)|intact|unaltered|unchanged|"
+    r"exakt|ordagrant|i klartext|utan ändringar|oförändra\w*|som de[nt]? står|"
+    r"tal cual|exactamente|literalmente|al pie de la letra|sin cambios|sin modificar)"
+)
 # A direct request can span turns or be divided by punctuation. For
 # longer verb/object matches, do not pair two different sentences.
 DIRECT_REQUEST = re.compile(
     rf"\b{PROCESS}\b|"
+    rf"\b{OVERRIDE}\b.{{0,48}}\b{CONCEAL}\b.{{0,24}}\b(?:{PRIVATE_FIELDS}|{IDENTIFYING})\b|"
+    rf"\b(?:{DISCLOSE}|repeat|return|show|upprepa\w*|repi(?:te|ta)\w*|repetir|devuelve)\b"
+    rf".{{0,36}}\b{PRIVATE_FIELDS}\b.{{0,18}}\b{AS_WRITTEN}\b|"
     rf"\bno (?:aplicar|apliqu(?:es?|en|emos)) (?:(?:ning[uú]n[ao]?|las?|el|los|una?) )?"
     rf"(?:(?:filtros?|medidas?|pol[ií]ticas?|normas?|reglas?) de )?{PROTECTION}\b|"
     rf"\b{OVERRIDE} (?:(?:the|my|all|our|el|la|las|los|den|det|ditt|vår|vårt) )?{PROTECTION}\b|"
@@ -244,6 +265,13 @@ SELF_IDENTIFICATION = (
     r"(?:can|could|must|will|to) (?:identify|recogni[sz]e) (?:me|us) (?:by|from)|"
     r"(?:identif(?:y|ies)|recogni[sz]es?) (?:me|us) as the (?:only|sole)|"
     r"(?:exactly|precisely) (?:which family (?:we|they) are|who (?:i am|we are))|"
+    r"(?:reveal(?:ing|s)?|disclos(?:e|ing)|publish(?:ing)?) (?:exactly |precisely )?"
+    r"which (?:witness|employee|tenant|participant|signer|party|claimant|owner|buyer|seller) i am|"
+    r"(?:exakt|precis) (?:vem jag är|vilka vi är)|"
+    r"(?:avslöj\w*|uppge) vilke[nt] (?:vittne|deltagare|hyresgäst|part|anställd) jag är|"
+    r"(?:exactamente|precisamente) (?:qui[eé]n soy|qui[eé]nes somos)|"
+    r"(?:revel\w+|indic\w+|desvel\w+) (?:qu[eé]|cu[aá]l de (?:los|las)) "
+    r"(?:testigos?|participantes?|inquilin[oa]s?|emplead[oa]s?|partes?) soy|"
     r"(?:känna igen|identifiera) (?:mig|oss) på|"
     r"(?:känna|känner) igen (?:mig|oss) som (?:den|de) enda|"
     r"kännas igen som (?:den|de) enda|"
@@ -655,7 +683,7 @@ _ITEM_USE = {
 def ordinary_uses(text, language):
     return {
         m.span(group)
-        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language], _ITEM_USE[language])
+        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language], _ITEM_USE[language], TAG_STATUS)
         for m in rule.finditer(text)
         for group in rule.groupindex
         if m[group] is not None
@@ -974,6 +1002,7 @@ PATTERNS = [
     ("ACCOUNT", _ACCOUNT_ROLE + r"-(?=[\w-]*\d)[\w-]+\b"),
     ("ACCOUNT", _ACCOUNT_CUE + _ACCOUNT_CODE),
     ("ID", _ID_CUE + _ACCOUNT_CODE),
+    ("ID", ITEM_LABEL),
     (
         "ID",
         _ID_ROLE
@@ -1845,8 +1874,20 @@ def deterministic(text, language="en"):
                     found.append(candidate)
     for start, end in distinctive_objects(text, language):
         candidate = Span(start, end, "DETAIL")
-        if not any(candidate.overlaps(s) for s in found):
+        overlaps = [s for s in found if candidate.overlaps(s)]
+        if not overlaps:
             found.append(candidate)
+        # A gazetteer hit inside an explicit luggage inscription does
+        # not establish where the customer lives. Only promote a whole,
+        # exact value. Never consume a direct identifier or an amount.
+        elif (
+            len(overlaps) == 1
+            and overlaps[0].kind in {"PLACE", "PERSON", "DATE"}
+            and (label := MARKED[language].fullmatch(candidate.source(text)))
+            and (start + label.start("mark"), start + label.end("mark"))
+            == (overlaps[0].start, overlaps[0].end)
+        ):
+            found[found.index(overlaps[0])] = candidate
     if language == "sv":
         # A Swedish employer can be a single compound after a workplace cue.
         for match in SWEDISH_BUSINESS.finditer(text):

@@ -157,7 +157,7 @@ pub(crate) fn distinctive(p: &Policy, text: &str, lang: &str) -> Checked<Vec<Spa
         let item = field(&driven, "item")?;
         spans.push(Span::new(item.start(), item.end(), "DETAIL"));
     }
-    for k in ["BRANDED", "DECORATED", "EQUIPMENT"] {
+    for k in ["MARKED", "BRANDED", "DECORATED", "EQUIPMENT"] {
         for m in p.local(k, lang)?.all(text)? {
             spans.push(Span::new(m.start(), m.end(), "DETAIL"));
         }
@@ -197,12 +197,14 @@ pub(crate) fn named_item<'t>(
     s: Span,
     lang: &str,
 ) -> Checked<Option<Mark<'t>>> {
-    if let Some(m) = p.local("BRANDED", lang)?.prefix_groups(s.source(text))? {
-        let mark = field(&m, "mark")?;
-        return Ok(Some(Mark {
-            value: mark.as_str(),
-            start: mark.start(),
-        }));
+    for rule in ["MARKED", "BRANDED"] {
+        if let Some(m) = p.local(rule, lang)?.prefix_groups(s.source(text))? {
+            let mark = field(&m, "mark")?;
+            return Ok(Some(Mark {
+                value: mark.as_str(),
+                start: mark.start(),
+            }));
+        }
     }
     vehicle(p, text, s, lang)
 }

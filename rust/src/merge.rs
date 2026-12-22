@@ -337,6 +337,15 @@ fn combine(
             continue;
         }
         if hits.len() == 1
+            && hits[0].kind == "DETAIL"
+            && p.local("MARKED", lang)?.full(hits[0].source(text))?
+        {
+            if covers(&hits[0]) {
+                continue;
+            }
+            return Err("conflict");
+        }
+        if hits.len() == 1
             && matches!(pred.kind, "DATE" | "DURATION" | "AGE" | "MONEY")
             && pred.kind == hits[0].kind
             && pred.end == hits[0].end
