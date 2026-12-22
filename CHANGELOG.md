@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-22
+
+- Record the [research handoff](HANDOFF.md) with a second comparison against Gemini 4 Neon XHigh, matched training experiments, remaining errors and next steps.
+- Expand the reviewed fictional examples to 22,986 training and 2,031 validation paragraphs plus 168 conversations. Add dispute pairs, link each review to its examples and check for overlap with earlier validation and evaluation inputs.
+- Add a CPU library and command line for Rust, including a [host example](rust/examples/embedded.rs). Support Gemma 3 270M and experimental multilingual BERT and Gemma 4 E2B-it adapters. Extend policy and reference checks across English, Swedish and Spanish.
+- Keep the seven Hugging Face configurations and adapters in draft. Separate the [proposed annotation mode](https://github.com/HumanAssisted/anonymini/issues/1) from the default replacement behavior.
+
 ## 2026-12-20
 
 - Adopt Apache 2.0 for the original source and fictional training data. Preserve separate terms for upstream models, evaluation material and older releases.

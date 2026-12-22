@@ -1,8 +1,8 @@
 # anonymini
 
-Anonymini uses a fine-tuned Gemma 3 270M model and local rules to find identifying details. It keeps the ordinary noun, coarsens the amount and carries a reference across turns when the text supports it. The program copies unmarked text verbatim. It returns a draft for review or withholds the entire conversation.
+Anonymini combines a fine-tuned span detector with local rules to find identifying details. The Rust CPU library runs the 177M multilingual BERT encoder, Gemma 3 270M and the text component of Gemma 4 E2B-it on Linux and macOS. Our [Python experiments](HANDOFF.md#what-helped-in-development) also compare Gemma 3 1B and Qwen3.5-2B-Base. The renderer keeps the ordinary noun, coarsens the amount and carries a reference across turns when the text supports it. The program copies unmarked text verbatim. It returns a draft for review or withholds the entire conversation.
 
-**For fictional conversations only.** On [36 new fictional cases](#amounts-and-references) the combined system matched 34 targets on first use. Other suites expose incorrect links, lost wording and a possible residual clue. Keep drafts under the same access controls as the originals. A rewrite cannot establish anonymity, consent or the success of an intervention.
+**For fictional conversations only.** On the [144-conversation comparison](HANDOFF.md#how-close-is-the-local-model-to-gemini), the selected multilingual BERT system passed 118 and Gemini 4 Neon XHigh passed 139. The local system exposed two listed clues and returned five views that required refusal. Keep drafts under the same access controls as the originals. No result authorizes training or release.
 
 | Fictional input | Draft excerpt |
 |---|---|
@@ -23,7 +23,7 @@ In the [ambiguous version](examples/ambiguity.json), both suitcases are plausibl
 
 In the [combined example](examples/compound.json), an age, an unusual job, a city and a neighborhood occur together. The renderer uses **a city** and **an urban district** to keep Stockholm out of both turns.
 
-[Current results](#amounts-and-references) · [Earlier independent tests](#independent-comparison-on-new-wording) · [Training data](#generate-and-review-training-data) · [Local Hugging Face packages](#stage-hugging-face-drafts)
+[Research handoff](HANDOFF.md) · [Current sample counts](HANDOFF.md#data-available-at-the-pause) · [Original results](#amounts-and-references) · [Earlier independent tests](#independent-comparison-on-new-wording) · [Training data](#generate-and-review-training-data) · [Local Hugging Face packages](#stage-hugging-face-drafts)
 
 ## Try it locally
 
