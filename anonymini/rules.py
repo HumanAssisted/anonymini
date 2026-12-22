@@ -1614,8 +1614,8 @@ def deterministic(text, language="en"):
                 continue
             if (
                 kind == "DURATION"
-                and clean(text[a:b]).startswith("a ")
-                and any(s.kind == "MONEY" and text[s.end : a] == " " for s in found)
+                and clean(text[a:b]).startswith(("a ", "an ", "a-", "an-"))
+                and any(s.kind == "MONEY" and text[s.end : a] in (" ", "-") for s in found)
             ):
                 continue
             if kind == "CONTACT":

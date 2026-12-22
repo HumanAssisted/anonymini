@@ -342,10 +342,12 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
                 }
                 "JOB" if clean(raw) == "manager" => continue,
                 "DURATION"
-                    if clean(raw).starts_with("a ")
-                        && found
-                            .iter()
-                            .any(|s| s.kind == "MONEY" && text.get(s.end..a) == Some(" ")) =>
+                    if ["a ", "an ", "a-", "an-"]
+                        .iter()
+                        .any(|&prefix| clean(raw).starts_with(prefix))
+                        && found.iter().any(|s| {
+                            s.kind == "MONEY" && matches!(text.get(s.end..a), Some(" " | "-"))
+                        }) =>
                 {
                     continue;
                 }

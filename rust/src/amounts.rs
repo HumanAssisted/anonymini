@@ -375,6 +375,9 @@ pub(crate) fn offers(
             if p.regex["FALSE_SCALE"]
                 .find(&text[s.start..])?
                 .is_some_and(|m| m.start() < s.end - s.start)
+                && !p.regex["MONETARY_RATE"]
+                    .find(&text[s.start..])?
+                    .is_some_and(|m| m.start() == 0 && m.end() == s.end - s.start)
                 || p.regex["PARTIAL"].has(&text[..s.start])?
                 || p.regex["TRAILING_SCALE"].begins(&text[s.end..])?
                 || (!hints.contains_key(&s)

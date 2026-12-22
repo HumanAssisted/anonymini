@@ -99,7 +99,23 @@ NUMBER = r"(?:\d{1,3}(?:[., ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)"
 NON_SCALE = r"(?:[km][./-][^\W\d_]|grand +totals?\b)"
 # A detector may stop right before the slash in "500m/s". Check the
 # original text across the proposed end before interpreting a multiplier.
-_UNIT_TAIL = re.compile(r"^ *[km][./-][^\W\d_]", re.I)
+_UNIT_TAIL = re.compile(
+    r"^ *(?:[km][./-][^\W\d_]|(?:mm|cm|dm|km|kg|mg|ml|cl|dl|ms|mph|kph|kwh|kw|"
+    r"ma|mah|amp|amps|kwp|mw|hz|khz|mhz|ghz|gb|tb|mb|kb|lbs?|oz|ft|yd|mi|miles?|kilomet(?:er|re)s?|kilómetros?|"
+    r"meters?|metres?|metros?|kilos?|kilograms?|kilogramos?|liters?|litres?|litros?)\b)",
+    re.I,
+)
+# A compact salary or rent may end in a scale followed by a billing
+# period. Require currency before the number. Bare m/år can be a speed.
+_RATE_CURRENCY = _alternatives(
+    k for k, v in _UNITS_BY_NAME.items() if v not in ("percent", "cent", "ore")
+)
+_MONETARY_RATE = re.compile(
+    rf"[+−-]?{_RATE_CURRENCY} *[+−-]?{NUMBER} *[km]"
+    r"(?=(?:/|-(?:an?|per)-)(?:years?|yrs?|months?|mos?|weeks?|wks?|days?|hours?|hrs?|"
+    r"år|mån(?:ad)?|vecka|dag|tim(?:me)?|año|mes|semana|día|hora)\b)",
+    re.I,
+)
 _FALSE_SCALE = re.compile(rf"(?:\b|(?<=\d)){NON_SCALE}", re.I)
 NUMBER_WITH_SCALE = rf"{NUMBER}(?: *(?!{NON_SCALE})(?:{SCALE})(?!\w))?"
 MONEY_WORDS = (
@@ -116,9 +132,10 @@ WRITTEN = rf"(?:{MONEY_WORDS}[ -]){{0,13}}{MONEY_WORDS}"
 # A leading sign or a sign inside a currency prefix stays explicit.
 # In the percentage convention, 10%+20% proposes a signed change (+20%).
 NUMERIC_MONEY = (
-    r"(?<!\w)(?:(?<![%$€£¥₹])[+−-]|(?<=%)\+)?"
+    rf"(?<!\w)(?:{_MONETARY_RATE.pattern}|"
+    r"(?:(?<![%$€£¥₹])[+−-]|(?<=%)\+)?"
     rf"(?:{CURRENCY} *[+−-]?{NUMBER_WITH_SCALE}(?: +{CURRENCY}(?! *\d))?(?!\w|[.,]\d)|"
-    rf"{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w))"
+    rf"{NUMBER_WITH_SCALE} *(?:de +)?{CURRENCY}(?!\w)))"
 )
 # Spanish "un veinte por ciento" has an article before the number.
 WRITTEN_MONEY = (
@@ -395,6 +412,7 @@ def offers(view, groups):
             if (
                 false_scale
                 and false_scale.start() < s.end - s.start
+                and not ((rate := _MONETARY_RATE.match(turn.text, s.start)) and rate.end() == s.end)
                 or _PARTIAL.search(turn.text[: s.start])
                 or _TRAILING_SCALE.match(turn.text[s.end :])
                 or (

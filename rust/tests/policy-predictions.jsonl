@@ -138,3 +138,32 @@
 {"language":"sv","text":"Jag bor i Lunds stora hus.","mark":"Lunds","kind":"PLACE","output":"Jag bor i [PERSON_1] stora hus."}
 {"language":"sv","text":"Jag bor i Lunds bästa lägenhet.","mark":"Lunds","kind":"PLACE","output":"Jag bor i [PERSON_1] bästa lägenhet."}
 {"language":"en","text":"I left my suitcase with her.","mark":"I left my suitcase","kind":"DETAIL","reject":"recognition"}
+{"language":"en","text":"The speed is 500 km/h.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"Distance is 500 km.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"It weighs 500kg.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"She measured 500 mm.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"It weighs 500 lb.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"They used 500 kWh.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The drive is 500 miles long.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The speed is 500 mph.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"sv","text":"Hastigheten är 500 km/tim.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"sv","text":"Avståndet är 500 meter.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"sv","text":"Längden är 500 cm.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"es","text":"La velocidad es de 500 km/h.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"es","text":"La distancia es de 500 kilómetros.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"es","text":"Faltan 500 metros.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"We cover 500m/year.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"sv","text":"Vi flyttar 500m/år.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The box weighs 500 lbs.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"I paid 500kwh.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The fuse is 500 mA.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"Increase to 500 ms.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The speed is 500 kph.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The server uses 500 GB.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The projector is 500 MHz.","kind":"MONEY","mark":"500","reject":"amount"}
+{"language":"en","text":"The salary is $80k/year.","mark":"$80k","kind":"MONEY","output":"The salary is [MONEY_TENS_OF_THOUSANDS]/year."}
+{"language":"en","text":"I owe $80k/year.","mark":"$80","kind":"MONEY","output":"I owe [MONEY_TENS_OF_THOUSANDS]/year."}
+{"language":"sv","text":"Vi flyttar 500m/år.","mark":"500m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"A distance of 500m/year.","mark":"500m","kind":"MONEY","reject":"amount"}
+{"language":"en","text":"My rent is $5k/month.","mark":"5k","kind":"MONEY","output":"My rent is [MONEY_THOUSANDS]/month."}
+{"language":"en","text":"I paid $5k a month.","mark":"$5k","kind":"MONEY","output":"I paid [MONEY_THOUSANDS] a month."}
