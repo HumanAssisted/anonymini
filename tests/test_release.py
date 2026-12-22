@@ -1,6 +1,7 @@
 """Only pinned, complete E2B and mBERT experiments can enter local Apache 2.0 drafts."""
 
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -244,6 +245,7 @@ class DraftTests(unittest.TestCase):
             self.assertTrue(supplement)
             path.mkdir(parents=True)
             (path / "fiction").write_text("draft")
+            (path / "review.json").write_text("{}\n")
             return IDS
 
         def save(path, experiment):
@@ -296,6 +298,24 @@ class DraftTests(unittest.TestCase):
                         json.loads((output / "model/evaluation.json").read_text()),
                         evidence | {"code_revision": VERSION},
                     )
+                    summary = json.loads((output / "model/dataset.json").read_bytes())
+                    self.assertEqual(
+                        summary,
+                        {
+                            "version": 1,
+                            "default_fit": {
+                                "train_sha256": IDS["train"],
+                                "validation_sha256": IDS["validation"],
+                            },
+                            "inventory_sha256": hashlib.sha256(
+                                (output / "dataset/SHA256SUMS").read_bytes()
+                            ).hexdigest(),
+                            "review_sha256": hashlib.sha256(
+                                (output / "dataset/review.json").read_bytes()
+                            ).hexdigest(),
+                        },
+                    )
+                    self.assertIn("  dataset.json\n", (output / "model/SHA256SUMS").read_text())
                     for sub in ("model", "dataset"):
                         self.assertTrue((output / sub / "SHA256SUMS").is_file())
                     self.assertIn("Apache License", (output / "model/LICENSE").read_text())

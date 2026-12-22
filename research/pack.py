@@ -35,18 +35,28 @@ def write_text(path, value):
 
 def contrast_data(root, base, validation, *, supplement):
     """Additional Hub configurations never change the default detector splits."""
+    from evaluation.binding_overlap import audit
     from evaluation.role_overlap import complete
 
-    from . import edge, privacy, roles
+    from . import bindings, edge, privacy, roles
     from .supplement import reviewed_rows as extension
 
     context = privacy.reviewed()
     objects = edge.reviewed_rows()
     extra = [*context["train"], *context["validation"], *objects]
     role_rows, frames = roles.reviewed_by_frame()
+    binding_rows, binding_frames = bindings.reviewed_by_frame()
     # Check against all the approved material even in a smaller default draft.
     expanded = base if supplement else [*base, *extension()]
-    all_rows = [*expanded, *validation, *extra, *role_rows["train"], *role_rows["validation"]]
+    all_rows = [
+        *expanded,
+        *validation,
+        *extra,
+        *role_rows["train"],
+        *role_rows["validation"],
+        *binding_rows["train"],
+        *binding_rows["validation"],
+    ]
     if (
         (len(context["train"]), len(context["validation"]), len(objects)) != (2880, 240, 192)
         or len({r["id"] for r in all_rows}) != len(all_rows)
@@ -56,14 +66,21 @@ def contrast_data(root, base, validation, *, supplement):
     # Apply the same exclusions as training, even to the smaller edition.
     # No reserved inputs or answers are copied to a draft.
     complete(role_rows, expanded, validation, objects, context)
+    earlier = {
+        "train": [*expanded, *objects, *context["train"]],
+        "validation": [*validation, *context["validation"]],
+    }
+    audit(binding_rows, earlier, role_rows)
+    framed = {roles: frames, bindings: binding_frames}
     for name, module, splits in (
         ("privacy", privacy, context),
         ("objects", edge, {"train": objects}),
         ("roles", roles, role_rows),
+        ("bindings", bindings, binding_rows),
     ):
         approved = (
-            frames
-            if module is roles
+            framed[module]
+            if module in framed
             else decisions(module.LEDGER, expected_sha256=module.LEDGER_SHA256)
         )
         folder = root / name
@@ -73,15 +90,15 @@ def contrast_data(root, base, validation, *, supplement):
                 for row in rows:
                     receipt = approved.pop(row["id"])
                     info = ticket(row)
-                    # A role receipt binds the full frame, already checked above.
+                    # Each framed receipt binds a complete family of readings.
                     # The other ledgers bind one proposal each.
                     if receipt["decision"] != "approve" or (
-                        module is not roles and receipt["binding"] != info["binding"]
+                        module not in framed and receipt["binding"] != info["binding"]
                     ):
                         raise Reject("contrast_review")
                     payload = {
                         **row,
-                        **({"frame_receipt": receipt["id"]} if module is roles else {}),
+                        **({"frame_receipt": receipt["id"]} if module in framed else {}),
                         "source": module.EDITION,
                         "review": receipt["reviewer"],
                         "seed_spans": info["seed"],
@@ -93,7 +110,59 @@ def contrast_data(root, base, validation, *, supplement):
             raise Reject("review_unmatched")
 
 
+def review_manifest():
+    """Pin both the original receipts and rendering changes separately from model fits."""
+    from . import bindings, dialogues, edge, privacy, review, roles, supplement
+
+    if review._actor_rechecks() != review._ACTOR_SEEDS:
+        raise Reject("review_stale")
+    receipts = [
+        TRAIN_REVIEW,
+        VALIDATION_REVIEW,
+        supplement.LEDGER,
+        dialogues.LEDGER,
+        roles.LEDGER,
+        privacy.LEDGER,
+        edge.LEDGER,
+        bindings.LEDGER,
+        review._RECHECKS,
+        review._ACTOR_FILE,
+    ]
+    return {
+        "version": 1,
+        "receipts": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in receipts},
+        "changes": {
+            "actors": digest(review._ACTOR_SEEDS),
+            "locations": digest(review._rechecks()),
+            "places": digest(review._PLACE_TARGETS),
+            "exhibitions": digest(review._EXHIBITS),
+            "time_clauses": digest(review._SEED_REVIEWS),
+        },
+    }
+
+
+def bind_dataset(root, ids):
+    """Link a model draft to every exported split and decision via its sibling inventory."""
+    ds = root / "dataset"
+    write_text(
+        root / "model" / "dataset.json",
+        serialized(
+            {
+                "version": 1,
+                "default_fit": {
+                    "train_sha256": ids["train"],
+                    "validation_sha256": ids["validation"],
+                },
+                "inventory_sha256": hashlib.sha256((ds / "SHA256SUMS").read_bytes()).hexdigest(),
+                "review_sha256": hashlib.sha256((ds / "review.json").read_bytes()).hexdigest(),
+            }
+        )
+        + "\n",
+    )
+
+
 def dataset(root, *, supplement=False):
+    decision_snapshot = review_manifest()
     edition = EDITION
     extra = {}
     if supplement:
@@ -153,6 +222,9 @@ def dataset(root, *, supplement=False):
         ),
     )
     write_text(root / "LICENSE", (ROOT / "LICENSE").read_text(encoding="utf-8"))
+    if decision_snapshot != review_manifest():
+        raise Reject("review_stale")
+    write_text(root / "review.json", serialized(decision_snapshot) + "\n")
     return ids
 
 
@@ -435,6 +507,7 @@ def stage(output, adapter=None, *, supplement=False, expected_sha256=None):
         checksums(root / "dataset")
         if adapter is not None:
             model(root / "model", adapter, ids, expected_sha256=expected_sha256)
+            bind_dataset(root, ids)
             checksums(root / "model")
 
 

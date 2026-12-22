@@ -106,6 +106,9 @@ class DistributionTests(unittest.TestCase):
                     "dataset/objects/train.jsonl",
                     "dataset/roles/train.jsonl",
                     "dataset/roles/validation.jsonl",
+                    "dataset/bindings/train.jsonl",
+                    "dataset/bindings/validation.jsonl",
+                    "dataset/review.json",
                 },
             )
             ds = target / "dataset"
@@ -116,7 +119,24 @@ class DistributionTests(unittest.TestCase):
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
-            from research import edge, privacy, roles
+            from research import bindings, edge, privacy, review, roles
+            from research.corpus import digest
+
+            manifest = json.loads((ds / "review.json").read_bytes())
+            self.assertEqual(manifest["version"], 1)
+            self.assertEqual(manifest["receipts"][review._RECHECKS.name], review._RECHECK_SHA256)
+            self.assertEqual(manifest["receipts"][review._ACTOR_FILE.name], review._ACTOR_SHA256)
+            self.assertEqual(manifest["receipts"][bindings.LEDGER.name], bindings.LEDGER_SHA256)
+            for name, sha in manifest["receipts"].items():
+                self.assertEqual(
+                    hashlib.sha256(Path(review.__file__).with_name(name).read_bytes()).hexdigest(),
+                    sha,
+                )
+            self.assertEqual(manifest["changes"]["actors"], digest(review._ACTOR_SEEDS))
+            self.assertEqual(manifest["changes"]["locations"], digest(review._rechecks()))
+            self.assertEqual(manifest["changes"]["places"], digest(review._PLACE_TARGETS))
+            self.assertEqual(manifest["changes"]["exhibitions"], digest(review._EXHIBITS))
+            self.assertEqual(manifest["changes"]["time_clauses"], digest(review._SEED_REVIEWS))
             from research.review import ticket
 
             holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}
@@ -130,12 +150,22 @@ class DistributionTests(unittest.TestCase):
                 for row, _ in items:
                     by_row[row["id"]] = frame
             self.assertEqual((len(set(by_row.values())), len(by_row)), (312, 2832))
+            binding_rows = bindings.reviewed()
+            for group in bindings.proposals():
+                frame = bindings.review_frame(group)["id"]
+                for row, _ in group:
+                    self.assertNotIn(row["id"], by_row)
+                    by_row[row["id"]] = frame
+            self.assertEqual((len(set(by_row.values())), len(by_row)), (312 + 432, 2832 + 2880))
+            scope_counts = Counter()
             for config, split, module, expected in (
                 ("privacy", "train", privacy, context["train"]),
                 ("privacy", "validation", privacy, context["validation"]),
                 ("objects", "train", edge, edge.reviewed_rows()),
                 ("roles", "train", roles, role_rows["train"]),
                 ("roles", "validation", roles, role_rows["validation"]),
+                ("bindings", "train", bindings, binding_rows["train"]),
+                ("bindings", "validation", bindings, binding_rows["validation"]),
             ):
                 approvals = decisions(module.LEDGER)
                 path = ds / config / (split + ".jsonl")
@@ -148,7 +178,11 @@ class DistributionTests(unittest.TestCase):
                             record,
                             {
                                 **row,
-                                **({"frame_receipt": by_row[row["id"]]} if module is roles else {}),
+                                **(
+                                    {"frame_receipt": by_row[row["id"]]}
+                                    if module in (roles, bindings)
+                                    else {}
+                                ),
                                 "review": approvals[by_row.get(row["id"], row["id"])]["reviewer"],
                                 "source": module.EDITION,
                                 "seed_spans": proposal["seed"],
@@ -156,6 +190,13 @@ class DistributionTests(unittest.TestCase):
                                 "target": proposal["target"],
                             },
                         )
+                        if module is bindings:
+                            scope_counts[split, record["scope"]] += 1
+                            self.assertEqual(len(record["focuses"]), 2)
+                            self.assertEqual(record["seed_spans"], [])
+                            if record["scope"] == "detector_only":
+                                self.assertEqual(record["topic"], "identity")
+                                self.assertIn("[ETHNICITY_1]", record["target"])
                         counts[config, record["review"]] += 1
                         counts[config, split] += int(proposal["disagreement"])
             self.assertEqual(
@@ -170,6 +211,18 @@ class DistributionTests(unittest.TestCase):
                     ("roles", "codex"): 2832,
                     ("roles", "train"): 1632,
                     ("roles", "validation"): 288,
+                    ("bindings", "codex"): 2880,
+                    ("bindings", "train"): 2304,
+                    ("bindings", "validation"): 576,
+                },
+            )
+            self.assertEqual(
+                scope_counts,
+                {
+                    ("train", "pipeline"): 1920,
+                    ("train", "detector_only"): 384,
+                    ("validation", "pipeline"): 480,
+                    ("validation", "detector_only"): 96,
                 },
             )
             for split in ("train", "validation"):
@@ -411,7 +464,9 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(data.data.license, "apache-2.0")
         self.assertEqual(set(data.data.language), {"en", "sv", "es"})
         configs = {c["config_name"]: c["data_files"] for c in data.data.configs}
-        self.assertEqual(set(configs), {"default", "coreference", "privacy", "objects", "roles"})
+        self.assertEqual(
+            set(configs), {"default", "coreference", "privacy", "objects", "roles", "bindings"}
+        )
         self.assertEqual(
             [v["path"] for v in configs["privacy"]],
             ["privacy/train.jsonl", "privacy/validation.jsonl"],
@@ -419,6 +474,10 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(
             configs["roles"],
             [{"split": s, "path": f"roles/{s}.jsonl"} for s in ("train", "validation")],
+        )
+        self.assertEqual(
+            configs["bindings"],
+            [{"split": s, "path": f"bindings/{s}.jsonl"} for s in ("train", "validation")],
         )
         self.assertEqual(configs["objects"], [{"split": "train", "path": "objects/train.jsonl"}])
         files = data.data.configs[0]["data_files"]

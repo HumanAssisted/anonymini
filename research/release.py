@@ -14,6 +14,7 @@ from evaluation.hardware import python_version
 from .corpus import SEED, serialized
 from .pack import (
     ROOT,
+    bind_dataset,
     card,
     checksums,
     clean_progress,
@@ -197,6 +198,7 @@ def stage(output, adapter, expected, *, size="e2b"):
         ids = dataset(root / "dataset", supplement=True)
         checksums(root / "dataset")
         stage_model(root / "model", adapter, expected, ids, version, size=size)
+        bind_dataset(root, ids)
         checksums(root / "model")
         if revision() != version:
             raise Reject("source_changed")
