@@ -10,6 +10,21 @@ from research import roles
 
 
 class Replay(unittest.TestCase):
+    def test_input_files_must_be_bounded_regular_objects(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "summary"
+            p.write_bytes(b"{}")
+            link = p.parent / "alias"
+            link.symlink_to(p)
+            for invalid in (p.parent, link, p.parent / "missing"):
+                with self.assertRaises(ValueError):
+                    role_replay.pinned(invalid, frontier.sha(b"{}"))
+            self.assertEqual(role_replay.pinned(p, frontier.sha(b"{}")), {})
+            for raw in (b"[]", b"null", b" " * (2**22) + b"{}"):
+                p.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    role_replay.pinned(p, frontier.sha(raw))
+
     def test_rechecks_reference_counts_prompts_parents_and_outputs(self):
         rows = fresh.cases()
         pin = fresh.PRIMARY_PARENT
@@ -76,6 +91,13 @@ class Replay(unittest.TestCase):
             self.assertNotIn("verdict", actual)
             self.assertNotIn("turns", json.dumps(actual))
             self.assertEqual(actual["scope"], "exploratory-role-replay")
+            self.assertEqual(actual["archived_binding"], comparison["binding"])
+            invalid = Path(tmp) / "bad"
+            invalid.write_text("[]")
+            with self.assertRaises(ValueError):
+                replay([*files, invalid], development, comparison, answers)
+            with self.assertRaises(ValueError):
+                replay(files, [], comparison, answers)
             self.assertEqual(
                 actual["paired"]["mbert/roles_context vs mbert"]["joint"]["delta_pp"], 0.0
             )

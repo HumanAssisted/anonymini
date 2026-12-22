@@ -152,6 +152,7 @@ def review_manifest():
             "places": digest(review._PLACE_TARGETS),
             "exhibitions": digest(review._EXHIBITS),
             "time_clauses": digest(review._SEED_REVIEWS),
+            "identity_outcomes": dict(bindings.IDENTITY_POLICY),
         },
     }
 

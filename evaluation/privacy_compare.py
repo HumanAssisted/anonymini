@@ -12,7 +12,9 @@ cannot authenticate the operator or prove a self-reported run took place.
 
 import argparse
 import hashlib
+import os
 import re
+import stat
 from collections import Counter
 from pathlib import Path
 
@@ -35,12 +37,28 @@ CONTRAST = (
     "change_returned keep_returned focus_right links_returned"
 )
 RAW = " raw_scored raw_refused raw_exact both_raw_exact raw_tp raw_fn raw_fp"
+# Fixed labels in each topic of the 240-row development split.
+# Columns are marks, links, retained focuses and clean controls.
+TOPIC_TOTALS = {
+    "age": (24, 0, 12, 6),
+    "amount": (36, 0, 0, 0),
+    "collection": (24, 0, 12, 6),
+    "event": (24, 0, 12, 6),
+    "item": (24, 0, 12, 6),
+    "job": (24, 0, 12, 6),
+    "joint": (60, 0, 0, 0),
+    "name": (24, 0, 12, 6),
+    "origin": (24, 0, 12, 6),
+    "repeat": (48, 12, 12, 0),
+}
 DIALOGUE = (
     "cases exact returned refused exposed incomplete non_mention_overwritten "
-    "ambiguous ambiguous_kept link_cases link_cases_right"
+    "ambiguous ambiguous_kept ambiguous_returned ambiguous_overwritten "
+    "link_cases link_cases_right link_cases_returned probed_returns"
 )
 OWNERSHIP = (
-    DIALOGUE + " pairs both_exact resolvable_pairs both_follow_right follow_cases follow_link_right"
+    DIALOGUE + " pairs both_exact both_returned both_link_cases_right resolvable_pairs "
+    "both_follow_right follow_cases follow_returned follow_link_right"
 )
 RETIRED = (
     "cases joint eligible eligible_joint required refused_correctly sensitive_returned "
@@ -85,15 +103,19 @@ def contrasts(raw, rules, n):
         and max(0, p["focus_right"] - n) <= p["both_focus_right"] <= p["focus_right"] // 2
         and p["keep_right"] + p["changed_keep"] <= p["keep_returned"] <= p["keep"]
         and p["change_right"] <= p["change_returned"] <= p["change"]
-        and p["controls_returned"] <= p["returned"]
-        and p["untouched_controls"] <= p["exact"]
+        and p["controls_returned"] <= p["keep_returned"]
+        and p["untouched_controls"] <= p["keep_right"]
+        and p["both_returned"] - p["both_exact"] <= p["returned"] - p["exact"]
+        and p["both_exact"] - p["both_focus_right"] <= p["exact"] - p["focus_right"]
         and p["controls_returned"]
         == p["untouched_controls"] + p["overedited"]
         <= p["controls"]
         <= 2 * n
-        and p["exposed"] <= p["probed"] <= p["returned"]
-        and max(p["incomplete"], p["non_mention_overwritten"]) <= p["returned"]
-        and p["covered_marks"] <= p["returned_marks"] <= p["marks"]
+        and p["exposed"] <= p["probed"] <= p["returned"] - p["controls_returned"]
+        and p["overedited"] + p["exposed"] + p["exact"] <= p["returned"]
+        and p["focus_right"] + max(p["exposed"], p["incomplete"], p["non_mention_overwritten"])
+        <= p["returned"]
+        and p["covered_marks"] + p["incomplete"] <= p["returned_marks"] <= p["marks"]
         and p["links_right"] <= p["links_returned"] <= p["links"] <= p["marks"]
     )
     if not rules:
@@ -123,16 +145,35 @@ def results(r, rules):
             require(
                 item["exact"] <= item["returned"]
                 and item["returned"] + item["refused"] == item["cases"] == cases * n
-                and max(item["link_cases_right"], item["ambiguous_kept"]) <= item["returned"]
-                and item["link_cases_right"] <= item["link_cases"] == links * n
-                and item["ambiguous_kept"] <= item["ambiguous"] == unclear * n
-                and max(item["exposed"], item["incomplete"], item["non_mention_overwritten"])
+                and item["link_cases_right"]
+                <= item["link_cases_returned"]
+                <= min(item["link_cases"], item["returned"])
+                and item["link_cases"] == links * n
+                and item["ambiguous_kept"] + item["ambiguous_overwritten"]
+                == item["ambiguous_returned"]
+                <= min(item["ambiguous"], item["returned"])
+                and item["ambiguous"] == unclear * n
+                and item["exposed"] <= item["probed_returns"] <= item["returned"]
+                and item["link_cases_right"] + item["non_mention_overwritten"] <= item["returned"]
+                and item["exact"]
+                + max(item["exposed"], item["incomplete"], item["non_mention_overwritten"])
                 <= item["returned"]
             )
         require(
             o["pairs"] == 12 * n
             and max(0, o["exact"] - o["pairs"]) <= o["both_exact"] <= o["exact"] // 2
-            and o["follow_link_right"] <= o["returned"]
+            and max(0, o["returned"] - o["pairs"]) <= o["both_returned"] <= o["returned"] // 2
+            and o["both_exact"] <= o["both_returned"]
+            and o["both_returned"] - o["both_exact"] <= o["returned"] - o["exact"]
+            and o["link_cases_right"] <= o["follow_link_right"] <= o["follow_returned"]
+            and o["follow_returned"] == o["link_cases_returned"] <= o["follow_cases"]
+            and o["follow_returned"] + o["ambiguous_returned"] == o["returned"]
+            and o["follow_link_right"] + o["non_mention_overwritten"] <= o["returned"]
+            and o["exact"] <= o["link_cases_right"] + o["ambiguous_kept"]
+            and max(0, o["link_cases_right"] - o["resolvable_pairs"])
+            <= o["both_link_cases_right"]
+            <= o["link_cases_right"] // 2
+            and o["both_link_cases_right"] <= o["both_follow_right"] <= o["both_returned"]
             and max(0, o["follow_link_right"] - o["resolvable_pairs"]) <= o["both_follow_right"]
             and o["both_follow_right"] <= o["resolvable_pairs"] == 10 * n
             and 2 * o["both_follow_right"] <= o["follow_link_right"] <= o["follow_cases"] == 20 * n
@@ -158,6 +199,9 @@ def results(r, rules):
     for name, total in scores["all"].items():
         same_totals(total, (scores[lang][name] for lang in LANGUAGES))
     topics = {k: contrasts(r["pairs"][k], rules, 12) for k in privacy.TOPICS}
+    require(topics.keys() == TOPIC_TOTALS.keys())
+    for k, v in topics.items():
+        require((v["marks"], v["links"], v["keep"], v["controls"]) == TOPIC_TOTALS[k])
     same_totals(scores["all"]["contrasts"], topics.values())
     # Keep denominators and both sides of every reviewed contrast.
     scores["topics"] = topics
@@ -201,7 +245,7 @@ def role_counts(row, rules, *, n, keep, width=None):
             and v["raw_scored"] + v["raw_refused"] == n
             and v["raw_refused"] <= v["refused"]
             and v["raw_tp"] <= v["raw_scored"]
-            and v["raw_exact"] <= v["raw_scored"]
+            and v["raw_exact"] <= min(v["raw_scored"], v["raw_tp"] + keep)
         )
     if width:
         require(v["group_exact"] <= v["group_returned"] <= v["groups"])
@@ -412,15 +456,20 @@ def compare(parents, fits, check, *, suite="all"):
         require(type(r.get("peak_mib")) is int and r["peak_mib"] > 0)
         size = r.get("size")
         rules = size == "rules"
-        require(size in (*MODELS, "rules") and r["scope"] == "development" and r["suite"] == suite)
         require(
-            r["edition"] == privacy.lineage()
+            size in (*MODELS, "rules")
+            and r.get("scope") == "development"
+            and r.get("suite") == suite
+        )
+        require(
+            r.get("edition") == privacy.lineage()
+            and "decoder" in r
             and r["decoder"] == (None if rules else CONTEXT_CONFIG)
         )
         limits = clean_limits(r.get("limits"))
         if rules not in digest_by_kind:
             digest_by_kind[rules] = challengers.code(rules)
-        require(r["implementation"] == digest_by_kind[rules])
+        require(r.get("implementation") == digest_by_kind[rules])
         record = {
             "evidence_sha256": digest(r),
             "implementation": r["implementation"],
@@ -432,8 +481,8 @@ def compare(parents, fits, check, *, suite="all"):
         if with_roles:
             record.update(role_results(r, rules))
         if added is not None:
-            require(r["binding_edition"] == bindings.lineage())
-            stats = r["bindings"]
+            require(r.get("binding_edition") == bindings.lineage())
+            stats = r.get("bindings")
             require(isinstance(stats, dict) and isinstance(stats.get("groups"), dict))
             verified = binding_scores.summary(added["validation"], stats["groups"], rules)
             require(digest(verified) == digest(stats))
@@ -539,12 +588,26 @@ def compare(parents, fits, check, *, suite="all"):
     }
 
 
+def read_payload(path, limit):
+    """Read bounded local evidence without following links or waiting on a pipe."""
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    try:
+        require(not path.is_symlink() and path.is_file())
+        with open(path, "rb", opener=opener) as handle:
+            info = os.fstat(handle.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_size <= limit)
+            raw = handle.read(limit + 1)
+    except OSError:
+        raise ValueError("unreadable evidence") from None
+    require(len(raw) <= limit)
+    return raw
+
+
 def read(path):
-    require(not path.is_symlink() and path.is_file())
-    with path.open("rb") as handle:
-        raw = handle.read(2**21 + 1)
-    require(len(raw) <= 2**21)
-    record = strict_json(raw)
+    record = strict_json(read_payload(path, 2**21))
     require(isinstance(record, dict))
     return record
 

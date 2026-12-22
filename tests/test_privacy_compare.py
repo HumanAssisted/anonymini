@@ -27,13 +27,14 @@ class ComparisonTests(unittest.TestCase):
             "both_focus_right": 1,
             "both_returned": 1,
             "probed": 1,
-            "exposed": 1,
+            "exposed": 0,
             "controls": 2,
             "controls_returned": 2,
             "untouched_controls": 1,
             "overedited": 1,
             "marks": 2,
             "returned_marks": 1,
+            "covered_marks": 1,
             "raw_scored": 4,
             "raw_tp": 1,
             "raw_fn": 1,
@@ -43,7 +44,7 @@ class ComparisonTests(unittest.TestCase):
         }
         out = report.contrasts(row, False, 2)
         self.assertNotIn("secret", out)
-        self.assertEqual(out["exposed"], 1)
+        self.assertEqual(out["exposed"], 0)
         with self.assertRaises(ValueError):
             report.contrasts(dict(row, raw_refused=2, raw_scored=2), False, 2)
         for k, bad in (
@@ -60,12 +61,47 @@ class ComparisonTests(unittest.TestCase):
             ("keep_returned", 1),
             ("links_right", 1),
             ("exposed", 2),
+            ("exposed", 1),
+            ("probed", 2),
+            ("incomplete", 1),
+            ("non_mention_overwritten", 2),
             ("exact", 1.0),
             ("both_returned", 0),
             ("keep_right", -1),
         ):
             with self.subTest(name=k), self.assertRaises(ValueError):
                 report.contrasts(dict(row, **{k: bad}), False, 2)
+
+    def test_pair_losses_cannot_exceed_the_failed_rows(self):
+        # All twelve returns are in six complete pairs. Seven exact rows
+        # force at least one entirely correct pair.
+        record = {
+            "pairs": 10,
+            "rows": 20,
+            "returned": 12,
+            "refused": 8,
+            "both_returned": 6,
+            "change": 20,
+            "change_returned": 12,
+            "exact": 7,
+        }
+        report.contrasts(dict(record, both_exact=1), True, 10)
+        with self.assertRaises(ValueError):
+            report.contrasts(record, True, 10)
+        with self.assertRaises(ValueError):
+            report.contrasts(dict(record, both_exact=1, focus_right=7, change_right=7), True, 10)
+        role = {
+            "rows": 1,
+            "returned": 1,
+            "change": 1,
+            "change_returned": 1,
+            "marks": 1,
+            "raw_scored": 1,
+            "raw_exact": 1,
+            "raw_fn": 1,
+        }
+        with self.assertRaises(ValueError):
+            report.role_counts(role, False, n=1, keep=0)
 
     def test_pairs_require_two_correct_focuses(self):
         base = {
@@ -109,33 +145,53 @@ class ComparisonTests(unittest.TestCase):
                 "eligible": 74 * n,
                 "required": 6 * n,
             }
-            data["dialogue_validation"][lang] = {
-                "rules": {
-                    "cases": 8 * n,
-                    "returned": 8 * n,
-                    "link_cases": 5 * n,
-                    "ambiguous": 2 * n,
-                }
-            }
-            data["ownership"][lang] = {
-                "rules": {
-                    "cases": 24 * n,
-                    "pairs": 12 * n,
-                    "returned": 24 * n,
-                    "link_cases": 20 * n,
-                    "ambiguous": 4 * n,
-                    "resolvable_pairs": 10 * n,
-                    "follow_cases": 20 * n,
-                }
-            }
+        # Use the real case partitions and ambiguous spans, including
+        # views for which ownership can only be inferred from the speakers.
+        from evaluation import attribution, ownership
+
+        data["dialogue_validation"] = attribution.compare(validation_only=True)
+        data["ownership"] = ownership.compare()
         out = report.results(data, True)
         self.assertEqual(out["topics"]["repeat"]["links"], 12)
         for name in report.privacy.TOPICS:
             self.assertEqual(out["topics"][name], report.select(pairs[name], report.CONTRAST))
+        for section in ("dialogues", "ownership"):
+            counts = out["all"][section]
+            self.assertEqual(
+                counts["ambiguous_returned"],
+                counts["ambiguous_kept"] + counts["ambiguous_overwritten"],
+            )
+            self.assertGreater(counts["link_cases_returned"], 0)
+        # Also exercise the detector path and every per-topic RAW column.
+        from unittest.mock import Mock
+
+        model = Mock()
+        model.detect.return_value = []
+        scored = report.challengers.context_scores(validation, model, lambda: None)
+        tagged = dict(data, pairs=scored)
+        for name, arm in (("ownership", "learned"), ("dialogue_validation", "greedy")):
+            tagged[name] = {lang: {arm: items["rules"]} for lang, items in data[name].items()}
+        report_raw = report.results(tagged, False)
+        for topic in report.privacy.TOPICS:
+            for metric in report.RAW.split():
+                self.assertEqual(report_raw["topics"][topic][metric], scored[topic][metric])
+        # Swapping two topics preserves the overall counts.
+        swapped = dict(pairs, age=pairs["amount"], amount=pairs["age"])
+        with self.assertRaises(ValueError):
+            report.results(dict(data, pairs=swapped), True)
         base = data["ownership"]["all"]["rules"]
         for bad in (
             {"exact": 37},
             {"follow_link_right": 31},
+            {"ambiguous_returned": 0, "ambiguous_kept": 0},
+            {"ambiguous_overwritten": 13},
+            {"probed_returns": 0, "exposed": 1},
+            {"link_cases_returned": 0},
+            {"follow_returned": 0},
+            {"both_returned": 0},
+            {"both_link_cases_right": 31},
+            {"both_follow_right": 0, "follow_link_right": 0},
+            {"non_mention_overwritten": 72},
             {"returned": 0, "refused": 72, "link_cases_right": 1},
             {"returned": 0, "refused": 72, "ambiguous_kept": 1},
         ):
@@ -314,6 +370,8 @@ class ComparisonTests(unittest.TestCase):
                     }
                     if c["marks"] == 4:
                         c["keep"] = 4
+                    if r["scope"] == "detector_only":
+                        c["other_return"] = 4
                     if not baseline:
                         c["raw_scored"] = 4
                     counts[r["group"]] = c
@@ -395,6 +453,17 @@ class ComparisonTests(unittest.TestCase):
                 result = report.compare([rules, parent], trials, lambda: None, suite=suite)
                 self.assertEqual(result["input_audit_sha256"], digest(audit))
                 self.assertEqual(len(result["runs"]), 2 + len(trials))
+                for key in ("peak_mib", "python", "limits"):
+                    for run in result["runs"].values():
+                        self.assertEqual(run[key], rules[key])
+                for field in ("scope", "suite", "edition", "decoder", "implementation"):
+                    with self.assertRaises(ValueError):
+                        report.compare(
+                            [{k: v for k, v in rules.items() if k != field}, parent],
+                            [],
+                            lambda: None,
+                            suite=suite,
+                        )
             if suite == "bindings":
                 self.assertEqual(result["binding_audit_sha256"], digest(binding_id))
                 paired = result["paired_bindings"]
@@ -604,7 +673,15 @@ class ComparisonTests(unittest.TestCase):
             report.role_results(dict(score, role_edition={}), True)
         with self.assertRaises(ValueError):
             report.compare(
-                [{"size": "rules", "scope": "development", "suite": "all"}],
+                [
+                    {
+                        "size": "rules",
+                        "scope": "development",
+                        "suite": "all",
+                        "python": "3.11.9",
+                        "peak_mib": 32,
+                    }
+                ],
                 [],
                 lambda: None,
                 suite="roles",

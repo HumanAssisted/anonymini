@@ -204,6 +204,7 @@ class BindingTests(unittest.TestCase):
 
     def test_disclosure_checks_apply_to_all_detector_only_records(self):
         outcomes = Counter()
+        decisions = {s: {} for s in self.split}
         for rows in self.split.values():
             for row in rows:
                 if row["scope"] != "detector_only":
@@ -214,7 +215,15 @@ class BindingTests(unittest.TestCase):
                     self.assertNotIn("[ETHNICITY_", draft)
                     self.assertEqual(draft, target.replace("[ETHNICITY_1]", "[ORIGIN_1]"))
                 outcomes[draft is None] += 1
+                decisions[row["split"]][row["id"]] = draft
         self.assertEqual(outcomes, {False: 138, True: 342})
+        self.assertEqual({k: b.digest(v) for k, v in decisions.items()}, b.IDENTITY_POLICY)
+        # A change between two legal actions also requires a new policy review.
+        with (
+            patch.object(b, "verify_identity_policy", return_value=None),
+            self.assertRaisesRegex(Reject, "binding_policy_changed"),
+        ):
+            b.reviewed_by_frame()
         row = next(r for r in self.split["train"] if r["scope"] == "detector_only")
         original = row["text"]
         expected = b.ticket(row)["target"]

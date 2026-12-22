@@ -56,6 +56,10 @@ def measure(row, model):
                     and list(expected.values()) == list(found.values())[::-1]
                 ),
                 raw_marks_right=len(expected.items() & found.items()),
+                raw_reversed=int(
+                    ordinary is not None
+                    and found == {(ordinary["start"], ordinary["end"]): gold[0].kind}
+                ),
                 raw_changed_keep=int(
                     any(
                         ordinary and s.start < ordinary["end"] and ordinary["start"] < s.end
@@ -81,6 +85,18 @@ def measure(row, model):
     changed = any(
         ordinary and s.start < ordinary["end"] and ordinary["start"] < s.end for s, _ in edits[0]
     )
+    if row["scope"] == "detector_only":
+        # An origin is the only permitted generalization for these reference
+        # spans. An invented person, city or other label can also hide the
+        # literal word. Count those errors independently from missed clues.
+        allowed = target.replace("[ETHNICITY_1]", "[ORIGIN_1]")
+        correct = output == allowed and not (changed or exposed or covered["incomplete"])
+        wrong_type = any(s.overlaps(gold[0]) and tag != "[ORIGIN_1]" for s, tag in edits[0])
+        stats.update(
+            origin_generalized=int(correct),
+            wrong_type_return=int(wrong_type),
+            other_return=int(not correct and not wrong_type),
+        )
     stats.update(
         returned=1,
         exposed=int(exposed),
@@ -135,6 +151,7 @@ def validate(counts, row, rules):
         "raw_exchanged",
         "raw_marks_right",
         "raw_changed_keep",
+        "raw_reversed",
     }
     keys = {
         "rows",
@@ -147,6 +164,9 @@ def validate(counts, row, rules):
         "changed_keep",
         "exact",
     }
+    detector_only = row["scope"] == "detector_only"
+    if detector_only:
+        keys.update(("origin_generalized", "wrong_type_return", "other_return"))
     keys.update("refusal/" + reason for reason in REASONS)
     if not rules:
         keys.update(raw)
@@ -158,8 +178,15 @@ def validate(counts, row, rules):
     ):
         raise ValueError("invalid binding counts")
     c = Counter(counts)
-    if row["scope"] == "detector_only" and c["exact"]:
-        raise ValueError("unverified demographic label")
+    if detector_only:
+        if c["exact"]:
+            raise ValueError("unverified demographic label")
+        if (
+            c["origin_generalized"] + c["wrong_type_return"] + c["other_return"] != c["returned"]
+            or c["origin_generalized"] + max(c["exposed"], c["changed_keep"], c["incomplete"])
+            > c["returned"]
+        ):
+            raise ValueError("invalid identity outcomes")
     keep = 4 if "KEEP" in bindings.TYPES[row["topic"]] else 0
     marks = 8 - keep
     if not (
@@ -173,13 +200,16 @@ def validate(counts, row, rules):
         raise ValueError("invalid binding outcomes")
     if not rules and not (
         c["raw_refused"] + c["raw_scored"] == 4
+        and all(c["raw_refusal/" + why] <= c["refusal/" + why] for why in REASONS)
         and c["raw_refused"] <= c["refused"]
         and sum(c["raw_refusal/" + reason] for reason in REASONS) == c["raw_refused"]
         and c["raw_exact"] + c["raw_exchanged"] <= c["raw_boundaries"] <= c["raw_scored"]
-        and c["raw_changed_keep"] <= min(keep, c["raw_scored"] - c["raw_boundaries"])
+        and c["raw_reversed"]
+        <= c["raw_changed_keep"]
+        <= min(keep, c["raw_scored"] - c["raw_boundaries"])
         and c["raw_exact"] * len(row["spans"])
         <= c["raw_marks_right"]
-        <= (c["raw_scored"] - c["raw_exchanged"]) * len(row["spans"])
+        <= (c["raw_scored"] - c["raw_exchanged"] - c["raw_reversed"]) * len(row["spans"])
         - (c["raw_boundaries"] - c["raw_exact"] - c["raw_exchanged"])
         and (not keep or not c["raw_exchanged"])
     ):
@@ -205,12 +235,25 @@ def summary(rows, counts, rules):
         if ceilings["surface"] or ceilings["ordinal"]:
             raise ValueError("unbalanced binding group")
         ceilings["cue_order"] = int(r["order"] == "same")
+        # Only raw detector metrics have a common target across both scopes.
+        # In particular a perfect detector can never produce the ethnicity
+        # label as a rewrite. Keep end-to-end denominators separate.
+        pooled = {
+            k: v
+            for k, v in c.items()
+            if k.startswith("raw_") or k in {"rows", "groups", "marks", "keep", "group_raw_exact"}
+        }
+        for label in ("all", r["language"], r["order"]):
+            totals[label].update(pooled)
+            possible_counts[label].update(ceilings)
+        if r["scope"] == "detector_only":
+            for k in ("group_exact", "exact", "raw_exchanged"):
+                c.pop(k, None)
         for label in (
-            "all",
             r["scope"],
-            r["language"],
+            r["scope"] + "/" + r["language"],
+            r["scope"] + "/" + r["order"],
             r["topic"],
-            r["order"],
             r["language"] + "/" + r["topic"],
         ):
             totals[label].update(c)
@@ -289,7 +332,15 @@ def paired(rows, left, right, check=None):
         or Counter(scopes.values()) != {"pipeline": 40, "detector_only": 8}
     ):
         raise ValueError("incomplete binding clusters")
-    raw = ("group_raw_exact", "raw_exchanged", "raw_changed_keep", "raw_refused")
+    raw = (
+        "group_raw_exact",
+        "raw_exact",
+        "raw_marks_right",
+        "raw_exchanged",
+        "raw_reversed",
+        "raw_changed_keep",
+        "raw_refused",
+    )
     merged = (
         "group_exact",
         "group_returned",
@@ -299,11 +350,20 @@ def paired(rows, left, right, check=None):
         "incomplete",
         "changed_keep",
     )
+    identity = tuple(k for k in raw if k != "raw_exchanged") + (
+        "refused",
+        "exposed",
+        "incomplete",
+        "changed_keep",
+        "origin_generalized",
+        "wrong_type_return",
+        "other_return",
+    )
     all_runs = _intervals(families, raw, check)
     by_scope = {
         scope: _intervals(
             {k: v for k, v in families.items() if scopes[k] == scope},
-            raw + merged if scope == "pipeline" else raw,
+            raw + merged if scope == "pipeline" else identity,
             check,
         )
         for scope in ("pipeline", "detector_only")

@@ -321,6 +321,7 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(manifest["changes"]["places"], digest(review._PLACE_TARGETS))
             self.assertEqual(manifest["changes"]["exhibitions"], digest(review._EXHIBITS))
             self.assertEqual(manifest["changes"]["time_clauses"], digest(review._SEED_REVIEWS))
+            self.assertEqual(manifest["changes"]["identity_outcomes"], bindings.IDENTITY_POLICY)
             from research.review import ticket
 
             holdouts = {t for suite in SUITES for case, _ in fixtures(suite) for t in case["turns"]}

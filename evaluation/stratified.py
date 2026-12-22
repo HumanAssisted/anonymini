@@ -332,6 +332,10 @@ def validate_replay(overall, parity, mode):
         and not stats["changed_traces"]
         or stats["changed_traces"] > min(stats["changed_calls"], overall["screen_passed"])
         or stats["changed_metrics"] > stats["changed_traces"]
+        # Each screened document accounts for at least one call. Only
+        # additional calls can differ again within an already changed trace.
+        or stats["changed_calls"] - stats["changed_traces"]
+        > stats["compared"] - overall["screen_passed"]
     ):
         raise ValueError("invalid replay counts")
 

@@ -17,6 +17,13 @@ EDITION = "fiction-bindings-v1"
 DATA = Path(__file__).with_name("binding-frames.jsonl")
 LEDGER = Path(__file__).with_name("binding-review.jsonl")
 LEDGER_SHA256 = "62cd577f9b11ee06cdf313221cef711c67df3e93f5c2a2db69fd19a98bfe5bae"
+# Record the exact permitted policy response to each identity proposal.
+# These pins supplement v1 detector receipts without changing their labels.
+# Each digest covers {row id: approved origin text or None for unsupported_detail}.
+IDENTITY_POLICY = {
+    "train": "fc118191766a458090b2d17144cdb45b9c887c98be264b8f100e68c7cbb94989",
+    "validation": "7b16bd11585ccb3ee0b849e6aea07e5966458b916139aa165d9472fe20043336",
+}
 COUNTS = {"train": (16, 6), "validation": (8, 2)}
 TYPES = {
     "pickup": ("ID", "KEEP"),
@@ -337,7 +344,7 @@ def verify_identity_policy(row, target):
     return allowed
 
 
-def review_frame(examples):
+def review_frame(examples, *, outcomes=None):
     checks = []
     for r, target in examples:
         if r.get("scope") != scope_for(r["topic"]):
@@ -351,7 +358,9 @@ def review_frame(examples):
             if info["target"] != target or residual([target]) or probe_hits([target], protected):
                 raise Reject("binding_target")
             if not info["seed"]:
-                verify_identity_policy(r, target)
+                response = verify_identity_policy(r, target)
+                if outcomes is not None:
+                    outcomes[r["split"]][r["id"]] = response
         else:
             info = privacy.review(r, target)
         if info["seed"]:
@@ -367,9 +376,10 @@ def review_frame(examples):
 def reviewed_by_frame(path=LEDGER, data=DATA):
     receipts = decisions(Path(path), expected_sha256=LEDGER_SHA256)
     reviewed_by = {}
+    outcomes = {s: {} for s in COUNTS}
     split = {k: [] for k in COUNTS}
     for examples in proposals(data):
-        proposal = review_frame(examples)
+        proposal = review_frame(examples, outcomes=outcomes)
         receipt = receipts.pop(proposal["id"], None)
         if (
             not receipt
@@ -393,6 +403,8 @@ def reviewed_by_frame(path=LEDGER, data=DATA):
             for order in ("same", "reverse")
         }:
             raise Reject("binding_balance")
+    if {name: digest(values) for name, values in outcomes.items()} != IDENTITY_POLICY:
+        raise Reject("binding_policy_changed")
     check_separation(split)
     return split, reviewed_by
 

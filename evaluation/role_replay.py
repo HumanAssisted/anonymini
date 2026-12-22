@@ -15,16 +15,25 @@ from research.infer import MODELS
 
 from . import fresh, fresh_stats, frontier
 from .diagnostics import vacant, write_new
-from .fresh_stats import aggregate, checked, paired, read, require
+from .fresh_stats import aggregate, checked, paired, require
+from .privacy_compare import read_payload
+
+
+def read(path):
+    return read_payload(path, 2**22)
 
 
 def pinned(path, expected):
     payload = read(path)
     require(frontier.sha(payload) == expected)
-    return strict_json(payload)
+    data = strict_json(payload)
+    require(isinstance(data, dict))
+    return data
 
 
 def analysis(paths, development, comparison, answers):
+    require(isinstance(comparison, dict) and isinstance(development, dict))
+    require(isinstance(comparison.get("binding"), dict))
     inputs = fresh.fingerprint()
     require(
         comparison["primary"] == fresh.PRIMARY
@@ -51,6 +60,7 @@ def analysis(paths, development, comparison, answers):
     for path in paths:
         raw = read(path)
         run = strict_json(raw)
+        require(isinstance(run, dict) and isinstance(run.get("system"), str))
         key = run["system"]
         size, slash, arm = key.partition("/")
         require(size in MODELS and key not in observations)
@@ -76,6 +86,7 @@ def analysis(paths, development, comparison, answers):
     require(inputs == fresh.fingerprint())
     return {
         "scope": "exploratory-role-replay",
+        "archived_binding": comparison["binding"],
         "binding": inputs,
         "analysis_sha256": frontier.sha(Path(__file__).read_bytes()),
         "reference_sha256": frontier.sha(answers),

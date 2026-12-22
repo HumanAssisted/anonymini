@@ -35,6 +35,25 @@ class Scores(unittest.TestCase):
         # Representability is a policy decision. Any change needs explicit review.
         self.assertEqual(res["counts"]["detector_only"]["exact"], 0)
         self.assertEqual(res["counts"]["detector_only"]["refused"], 64)
+        self.assertEqual(res["counts"]["detector_only"]["origin_generalized"], 32)
+        self.assertEqual(res["counts"]["detector_only"]["wrong_type_return"], 0)
+        for key in ("all", "en", "sv", "es", "same", "reverse"):
+            for name in (
+                "exact",
+                "returned",
+                "group_exact",
+                "exposed",
+                "incomplete",
+                "refused",
+                "changed_keep",
+            ):
+                self.assertNotIn(name, res["counts"][key])
+        for lang in LANGUAGES:
+            self.assertEqual(res["counts"]["pipeline/" + lang]["exact"], 160)
+            self.assertEqual(res["counts"]["detector_only/" + lang]["rows"], 32)
+        for order in ("same", "reverse"):
+            self.assertEqual(res["counts"]["pipeline/" + order]["groups"], 60)
+            self.assertEqual(res["counts"]["detector_only/" + order]["groups"], 12)
         identity = next(r for r in self.rows if r["scope"] == "detector_only")
         with self.assertRaisesRegex(ValueError, "unverified demographic label"):
             score.validate(dict(res["groups"][identity["group"]], exact=1), identity, False)
@@ -64,6 +83,19 @@ class Scores(unittest.TestCase):
         self.assertEqual(paired["pipeline"]["group_exact"]["delta"], 0)
         self.assertEqual(paired["detector_only"]["group_raw_exact"]["delta"], 24)
         self.assertNotIn("group_exact", paired["detector_only"])
+        self.assertNotIn("raw_exchanged", paired["detector_only"])
+        for metric in (
+            "refused",
+            "exposed",
+            "incomplete",
+            "changed_keep",
+            "origin_generalized",
+            "wrong_type_return",
+            "other_return",
+        ):
+            self.assertEqual(paired["detector_only"][metric]["delta"], 0)
+        for metric in ("raw_marks_right", "raw_exact"):
+            self.assertEqual(paired["all"][metric]["delta"], 144)
         with self.assertRaises(ValueError):
             score.score(self.rows[:-1], model, lambda: None)
         invalid = dict(self.rows[0], split="train")
@@ -128,6 +160,7 @@ class Scores(unittest.TestCase):
             if r["scope"] == "detector_only":
                 # A legal returned generalization cannot match a detector label.
                 valid.pop("exact")
+                valid["origin_generalized"] = 4
             left[key], right[key] = dict(valid), dict(valid)
             if r["topic"] in {"age", "price"}:
                 loss = (left if r["topic"] == "price" else right)[key]
@@ -153,6 +186,44 @@ class Scores(unittest.TestCase):
             with self.assertRaises(ValueError):
                 score.paired(self.rows, bad, right)
 
+    def test_wrong_demographic_replacement_does_not_pass_by_hiding_the_term(self):
+        example = next(row for row in self.rows if row["topic"] == "identity")
+        model = Mock()
+        (span,) = annotations(example)
+        model.detect.return_value = [Span(span.start, span.end, "PERSON")]
+        outcome = score.measure(example, model)
+        self.assertEqual(outcome["returned"], 1)
+        self.assertEqual(outcome["exposed"], 0)
+        self.assertEqual(outcome["origin_generalized"], 0)
+        self.assertEqual(outcome["wrong_type_return"], 1)
+        self.assertEqual(outcome["other_return"], 0)
+        counts = {
+            "rows": 4,
+            "marks": 4,
+            "keep": 4,
+            "returned": 3,
+            "refused": 1,
+            "refusal/size": 1,
+            "raw_scored": 3,
+            "raw_refused": 1,
+            "raw_refusal/size": 1,
+            "wrong_type_return": 1,
+            "origin_generalized": 1,
+            "other_return": 1,
+        }
+        score.validate(counts, example, False)
+        for changed in (
+            {"origin_generalized": 2},
+            {"wrong_type_return": 3},
+            {"exposed": 3},
+            {"raw_reversed": 1},
+        ):
+            with self.assertRaises(ValueError):
+                score.validate({**counts, **changed}, example, False)
+        counts["refusal/residual"] = counts.pop("refusal/size")
+        with self.assertRaisesRegex(ValueError, "detector"):
+            score.validate(counts, example, False)
+
     def test_right_boundaries_and_swapped_types(self):
         row = next(r for r in self.rows if r["topic"] == "price")
         model = Mock()
@@ -172,6 +243,7 @@ class Scores(unittest.TestCase):
         model.detect.return_value = [Span(ordinary["start"], ordinary["end"], "PERSON")]
         counts = score.measure(r, model)
         self.assertEqual(counts["raw_changed_keep"], 1)
+        self.assertEqual(counts["raw_reversed"], 1)
         self.assertEqual(counts["changed_keep"], 1)
         self.assertEqual(counts["exposed"], 1)
         model.detect.side_effect = Reject("size")

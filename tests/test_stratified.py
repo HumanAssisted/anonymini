@@ -228,6 +228,25 @@ class SampleTests(unittest.TestCase):
                         counts["raw_complete"] = 0
                     reject(changed)
 
+    def test_each_screened_document_requires_a_distinct_replay_trace(self):
+        from evaluation.stratified import block_results, validate_replay
+
+        docs = [doc("I need to think."), doc("It seems fair.")]
+        part = block_results(docs, NoSpans(), "paired", check)
+        overall = part["scores"]["all"]
+        parity = part["parity"]
+        self.assertEqual((overall["screen_passed"], parity["compared"]), (2, 2))
+        validate_replay(overall, dict(parity, changed_calls=2, changed_traces=2), "paired")
+        for calls, traces, metrics in ((1, 2, 0), (1, 1, 2), (2, 1, 0)):
+            with self.assertRaises(ValueError):
+                validate_replay(
+                    overall,
+                    dict(
+                        parity, changed_calls=calls, changed_traces=traces, changed_metrics=metrics
+                    ),
+                    "paired",
+                )
+
     def test_screen_runs_before_inference(self):
         from evaluation.stratified import block_results
 
