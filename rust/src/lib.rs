@@ -255,11 +255,18 @@ impl Anonymizer {
 
     /// Validate and process one complete typed view. Neither aliases nor
     /// inputs are cached across calls. The output still requires review.
+    /// Once a shared backend failure is known, every well-formed view is
+    /// withheld as unavailable, even on a busy worker. Recycle the process.
     pub fn review(&self, view: &View) -> Outcome {
         // Bound caller-supplied strings before claiming a slot. Keep the
         // more expensive regex screening and inference under the same lock.
         if let Err(reason) = view.validate() {
             return Outcome::Abstain { reason };
+        }
+        if model::backend_status() == SlotStatus::Unavailable {
+            return Outcome::Abstain {
+                reason: "unavailable",
+            };
         }
         outcome(self.slot.run(|| {
             if self.model.failed() {
@@ -333,6 +340,9 @@ impl Anonymizer {
     ) -> Outcome {
         outcome((|| {
             view.validate()?;
+            if model::backend_status() == SlotStatus::Unavailable {
+                return Err("unavailable");
+            }
             let p = policy::policy()?;
             rules::screen_view(p, view)?;
             model::single_shot(|| {

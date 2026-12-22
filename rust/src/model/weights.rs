@@ -338,7 +338,7 @@ pub(super) mod tests {
             // rejected even if the architecture's size cap were removed.
             let limit = if graph == Gemma4E2b { 4 } else { 2 } * 1024 * 1024;
             let header = u64::from_le_bytes(valid[..8].try_into().unwrap()) as usize;
-            for length in [limit, limit + 8] {
+            for length in [limit, limit + 1, limit + 8] {
                 let extra = length - valid.len();
                 let mut padded = Vec::with_capacity(length);
                 padded.extend_from_slice(&((header + extra) as u64).to_le_bytes());

@@ -328,6 +328,16 @@ impl Model {
         // The loader enforces WIDTH. Using the checked embedding width here
         // lets the miniature regression exercise this same forward path.
         let width = self.positions.ncols();
+        if width == 0
+            || !width.is_multiple_of(HEAD)
+            || self.token_type.len() != width
+            || paragraphs.iter().any(|p| p.len() > self.positions.nrows())
+            || ids
+                .iter()
+                .any(|&id| id as usize >= self.words.len() / 4 / width)
+        {
+            return Err("alignment");
+        }
         let mut state = Matrix::zeros((ids.len(), width));
         for p in paragraphs {
             for (position, index) in p.clone().enumerate() {
@@ -459,14 +469,19 @@ mod tests {
         let (_, early) = model.forward(&ids, &sections)?;
         assert_eq!(early, mid);
         assert_eq!(model.forward(&ids, &[0..2, 2..7]), Err("alignment"));
+        let mut invalid = ids;
+        invalid[1] = 110;
+        assert_eq!(model.forward(&invalid, &sections), Err("alignment"));
+        for (rows, cols) in [(3, TEST_WIDTH), (8, 0), (8, TEST_WIDTH - 1)] {
+            model.positions = Matrix::zeros((rows, cols));
+            assert_eq!(model.forward(&ids, &sections), Err("alignment"));
+        }
         Ok(())
     }
 
-    #[test]
-    fn offline_worker_releases_local_slot_and_holds_blas_across_batches() -> Checked<()> {
-        use crate::model::{Encoder, Tagger, with_blas};
-        use crate::{Anonymizer, Gate, Outcome, SlotStatus};
-        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    fn make_worker() -> Checked<crate::Anonymizer> {
+        use crate::model::{Encoder, Tagger};
+        use crate::{Anonymizer, Gate};
         let tokenizer = Tokenizer::from_bytes(serde_json::to_vec(&serde_json::json!({
             "version":"1.0",
             "pre_tokenizer":{"type":"WhitespaceSplit"},
@@ -474,17 +489,22 @@ mod tests {
             "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
                     "max_input_chars_per_word":100,"vocab":{"[UNK]":100,"[CLS]":101,"[SEP]":102}}
         })).unwrap()).unwrap();
-        let make_worker = || -> Checked<Anonymizer> {
-            Ok(Anonymizer {
-                policy: crate::policy::policy()?,
-                slot: Gate::new(),
-                model: Tagger {
-                    tokenizer: tokenizer.clone(),
-                    classifier: weights::tests::zero_classifier(TEST_WIDTH)?,
-                    encoder: Encoder::Mbert(Box::new(tiny_encoder())),
-                },
-            })
-        };
+        Ok(Anonymizer {
+            policy: crate::policy::policy()?,
+            slot: Gate::new(),
+            model: Tagger {
+                tokenizer,
+                classifier: weights::tests::zero_classifier(TEST_WIDTH)?,
+                encoder: Encoder::Mbert(Box::new(tiny_encoder())),
+            },
+        })
+    }
+
+    #[test]
+    fn offline_worker_releases_local_slot_and_holds_blas_across_batches() -> Checked<()> {
+        use crate::model::with_blas;
+        use crate::{Outcome, SlotStatus};
+        let _run = crate::MODEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let worker = make_worker()?;
         let mut view = crate::schema::parse(include_bytes!("../../../examples/city.json"))?;
         for (turn, phrase) in
@@ -508,6 +528,7 @@ mod tests {
                 assert!(actual.speaker.starts_with("Speaker "));
                 assert_eq!(actual.text, expected.text);
             }
+            turns[0].speaker.clone()
         };
         assert_eq!(worker.status(), SlotStatus::Ready);
         // Screening and rendering reserve only the local worker.
@@ -551,6 +572,20 @@ mod tests {
                 reason: "instruction"
             }
         ));
+        let previous = check_draft(worker.review(&view));
+        assert_ne!(check_draft(worker.review(&view)), previous);
+        let sibling = make_worker()?;
+        let slot = &sibling.slot;
+        let crash = std::panic::catch_unwind(|| slot.run::<()>(|| panic!("worker failure")));
+        assert!(crash.is_err());
+        assert_eq!(sibling.status(), SlotStatus::Unavailable);
+        assert!(matches!(
+            sibling.review(&view),
+            Outcome::Abstain {
+                reason: "unavailable"
+            }
+        ));
+        assert_eq!(crate::model::backend_status(), SlotStatus::Ready);
         check_draft(worker.review(&view));
         view.turns[1].text = "we can meet ".repeat(90);
         assert!(matches!(
@@ -558,6 +593,76 @@ mod tests {
             Outcome::Abstain { reason: "size" }
         ));
         assert_eq!(worker.status(), SlotStatus::Ready);
+        Ok(())
+    }
+
+    // A shared backend failure is permanent within one process. Exercise the
+    // production gate in its own test process, without a test-only reset.
+    #[cfg(all(target_os = "linux", feature = "openblas"))]
+    #[test]
+    fn shared_failure_precedes_worker_contention() -> Checked<()> {
+        use crate::model::{backend_status, single_shot, with_blas};
+        use crate::{Anonymizer, Outcome, SlotStatus};
+        const CHILD: &str = "ANONYMINI_TEST_SHARED_FAILURE";
+        if std::env::var_os(CHILD).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "model::mbert::tests::shared_failure_precedes_worker_contention",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "isolated backend failure test failed: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&run.stdout).contains("checked permanent backend failure")
+            );
+            return Ok(());
+        }
+        let worker = make_worker()?;
+        let valid = include_bytes!("../../../examples/city.json");
+        let refused = include_bytes!("../../../examples/decline.json");
+        let check = || {
+            assert_eq!(backend_status(), SlotStatus::Unavailable);
+            assert_eq!(worker.status(), SlotStatus::Unavailable);
+            assert_eq!(single_shot(|| Ok(())), Err("unavailable"));
+            assert_eq!(with_blas(|_| Ok(())), Err("unavailable"));
+            for raw in [valid.as_slice(), refused.as_slice()] {
+                assert!(matches!(
+                    worker.review_json(raw),
+                    Outcome::Abstain {
+                        reason: "unavailable"
+                    }
+                ));
+                assert!(matches!(
+                    Anonymizer::review_once("missing", "missing", raw),
+                    Outcome::Abstain {
+                        reason: "unavailable"
+                    }
+                ));
+            }
+        };
+        let guard = worker.slot.reserve()?;
+        single_shot(|| {
+            let failure = std::panic::catch_unwind(|| {
+                with_blas::<()>(|_| panic!("synthetic backend failure"))
+            });
+            assert!(failure.is_err());
+            check();
+            Ok(())
+        })?;
+        drop(guard);
+        check();
+        assert_eq!(worker.slot.status(), SlotStatus::Ready);
+        assert!(
+            matches!(worker.review_json(b"{"),Outcome::Abstain{reason} if reason!="unavailable")
+        );
+        println!("checked permanent backend failure");
         Ok(())
     }
 

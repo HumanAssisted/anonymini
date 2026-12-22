@@ -346,18 +346,24 @@ mod tests {
             let combined = 0..input.nrows();
             let joined = run(input.clone(), std::slice::from_ref(&combined));
             assert!((&packed - &joined).iter().any(|x| x.abs() > 0.001));
-            let query = layer.query.lora.take();
-            let value = layer.value.lora.take();
-            let mut base = input.clone();
-            layer.forward(
-                &mut base,
-                &rotary,
-                &sections,
-                &mut Workspace::new(input.nrows()),
-            );
-            assert!((&packed - &base).iter().any(|x| x.abs() > 0.0001));
-            layer.query.lora = query;
-            layer.value.lora = value;
+            for (disable_query, disable_value) in [(true, true), (true, false), (false, true)] {
+                let query = disable_query.then(|| layer.query.lora.take().unwrap());
+                let value = disable_value.then(|| layer.value.lora.take().unwrap());
+                let mut base = input.clone();
+                layer.forward(
+                    &mut base,
+                    &rotary,
+                    &sections,
+                    &mut Workspace::new(input.nrows()),
+                );
+                assert!((&packed - &base).iter().any(|x| x.abs() > 0.0001));
+                if let Some(update) = query {
+                    layer.query.lora = Some(update);
+                }
+                if let Some(update) = value {
+                    layer.value.lora = Some(update);
+                }
+            }
         }
     }
 
