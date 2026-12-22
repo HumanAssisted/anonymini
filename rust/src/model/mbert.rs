@@ -459,6 +459,20 @@ mod tests {
                 assert!((&slice - &one).iter().all(|v| v.abs() < 0.0005));
             }
         }
+        for disable_query in [true, false] {
+            let mut partial = tiny_encoder();
+            for layer in &mut partial.blocks[ADAPTED..] {
+                let delta = layer.update.as_mut().unwrap();
+                if disable_query {
+                    delta.query.up.fill(0.);
+                } else {
+                    delta.value.up.fill(0.);
+                }
+            }
+            let (same, reduced) = partial.forward(&ids, &sections)?;
+            assert_eq!(same, mid);
+            assert!((&reduced - &last).iter().any(|v| v.abs() > 1e-6));
+        }
         for layer in &mut model.blocks[ADAPTED..] {
             assert!(layer.update.take().is_some());
         }
@@ -602,7 +616,7 @@ mod tests {
     #[test]
     fn shared_failure_precedes_worker_contention() -> Checked<()> {
         use crate::model::{backend_status, single_shot, with_blas};
-        use crate::{Anonymizer, Outcome, SlotStatus};
+        use crate::{Anonymizer, Architecture, LoadError, Outcome, SlotStatus};
         const CHILD: &str = "ANONYMINI_TEST_SHARED_FAILURE";
         if std::env::var_os(CHILD).is_none() {
             let run = std::process::Command::new(std::env::current_exe().unwrap())
@@ -627,8 +641,37 @@ mod tests {
         let worker = make_worker()?;
         let valid = include_bytes!("../../../examples/city.json");
         let refused = include_bytes!("../../../examples/decline.json");
+        let invalid =
+            br#"{"language":"xx","view":"shared","turns":[{"speaker":"A","text":"Test."}]}"#;
+        let typed = crate::schema::parse(invalid)?;
         let check = || {
             assert_eq!(backend_status(), SlotStatus::Unavailable);
+            for load in [
+                Anonymizer::load("missing", "missing"),
+                Anonymizer::load_for(Architecture::Gemma4E2b, "missing", "missing", ""),
+            ] {
+                assert!(matches!(load, Err(LoadError("unavailable"))));
+            }
+            for outcome in [
+                worker.review_json(b"{"),
+                Anonymizer::review_once("missing", "missing", b"{"),
+            ] {
+                assert!(matches!(outcome, Outcome::Abstain { reason: "schema" }));
+            }
+            for outcome in [
+                worker.review_json(invalid),
+                worker.review(&typed),
+                Anonymizer::review_once("missing", "missing", invalid),
+                Anonymizer::review_once_view_for(
+                    Architecture::MultilingualBert,
+                    "missing",
+                    "missing",
+                    "",
+                    &typed,
+                ),
+            ] {
+                assert!(matches!(outcome, Outcome::Abstain { reason: "language" }));
+            }
             assert_eq!(worker.status(), SlotStatus::Unavailable);
             assert_eq!(single_shot(|| Ok(())), Err("unavailable"));
             assert_eq!(with_blas(|_| Ok(())), Err("unavailable"));
@@ -659,9 +702,6 @@ mod tests {
         drop(guard);
         check();
         assert_eq!(worker.slot.status(), SlotStatus::Ready);
-        assert!(
-            matches!(worker.review_json(b"{"),Outcome::Abstain{reason} if reason!="unavailable")
-        );
         println!("checked permanent backend failure");
         Ok(())
     }

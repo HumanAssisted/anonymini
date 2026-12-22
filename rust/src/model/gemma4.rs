@@ -446,15 +446,24 @@ mod tests {
 
     fn miniature(i: usize) -> Block {
         let h = if global(i) { 8 } else { 4 };
+        let mut query = projection(D, HEADS * h);
         let mut output = projection(HEADS * h, D);
         if i >= ADAPTED {
+            query.update = Some(LowRank {
+                a: Matrix::from_shape_fn((RANK, D), |(r, c)| {
+                    ((r + 2 * c) % 5) as f32 * 0.03 - 0.04
+                }),
+                b: Matrix::from_shape_fn((HEADS * h, RANK), |(r, c)| {
+                    ((r + c) % 7) as f32 * 0.04 - 0.09
+                }),
+            });
             output.update = Some(LowRank {
                 a: Matrix::from_elem((RANK, HEADS * h), 0.02),
                 b: Matrix::from_elem((D, RANK), 0.05),
             });
         }
         Block {
-            query: projection(D, h * HEADS),
+            query,
             query_norm: unit(h),
             projections: (i < SHARED).then(|| Projections {
                 key: projection(D, h),
@@ -521,9 +530,24 @@ mod tests {
         let (tap, no_ple) = model.forward(&ids, &sections)?;
         assert_eq!(mid, tap);
         assert_ne!(no_ple, last);
-        model.blocks[LAYERS - 1].output.update = None;
-        let (_, no_update) = model.forward(&ids, &sections)?;
-        assert_ne!(no_ple, no_update);
+        for disable_query in [true, false] {
+            let block = &mut model.blocks[LAYERS - 1];
+            let delta = if disable_query {
+                block.query.update.take()
+            } else {
+                block.output.update.take()
+            };
+            assert!(delta.is_some());
+            let (tap, partial) = model.forward(&ids, &sections)?;
+            assert_eq!(mid, tap);
+            assert!((&partial - &no_ple).iter().any(|v| v.abs() > 1e-6));
+            let block = &mut model.blocks[LAYERS - 1];
+            if disable_query {
+                block.query.update = delta;
+            } else {
+                block.output.update = delta;
+            }
+        }
         Ok(())
     }
 

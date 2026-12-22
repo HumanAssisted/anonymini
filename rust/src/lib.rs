@@ -116,6 +116,7 @@ pub enum SlotStatus {
     Busy,
     /// A weight read or integrity check failed, or a request panicked.
     /// Stop routing work here. Check the installation and replace this worker.
+    /// A failed shared OpenBLAS backend requires a process restart.
     Unavailable,
 }
 
@@ -225,16 +226,27 @@ impl Anonymizer {
     /// E2B verifies the selected token rows on each call. Keep the open
     /// checkpoint immutable. A read error or row mismatch disables this
     /// instance. Verify the installation and load a fresh instance to recover.
+    /// A permanent shared backend failure returns `unavailable` even with
+    /// fresh weights. Restart the process before trying again.
     pub fn load_for(
         architecture: Architecture,
         base: impl AsRef<Path>,
         adapter: impl AsRef<Path>,
         pin: &str,
     ) -> Result<Self, LoadError> {
+        let check = || {
+            if model::backend_status() == SlotStatus::Unavailable {
+                return Err(LoadError("unavailable"));
+            }
+            Ok(())
+        };
+        check()?;
         let policy = policy::policy().map_err(LoadError)?;
         let model =
             model::Tagger::for_architecture(architecture, base.as_ref(), adapter.as_ref(), pin)
                 .map_err(LoadError)?;
+        // Another worker can fail while the checkpoint is being read.
+        check()?;
         Ok(Self {
             policy,
             model,
