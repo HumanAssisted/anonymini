@@ -505,8 +505,8 @@ class DistributionTests(unittest.TestCase):
                     ("bindings", "train"): 2304,
                     ("bindings", "validation"): 576,
                     ("disputes", "codex"): 2880,
-                    ("disputes", "train"): 1560,
-                    ("disputes", "validation"): 412,
+                    ("disputes", "train"): 1561,
+                    ("disputes", "validation"): 406,
                 },
             )
             self.assertEqual(suggestions, {"all": 332, "some": 334, "none": 1638, "ordinary": 576})

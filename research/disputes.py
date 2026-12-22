@@ -18,10 +18,10 @@ from . import bindings, privacy, roles
 from .corpus import annotations, digest, serialized
 from .review import decisions
 
-EDITION = "fiction-disputes-v2"
+EDITION = "fiction-disputes-v3"
 DATA = Path(__file__).with_name("dispute-frames.jsonl")
 LEDGER = Path(__file__).with_name("dispute-review.jsonl")
-LEDGER_SHA256 = "578c8056da166f364a71529f03d86ff5bf0d97d8ae8475c014c73f45c86f8600"
+LEDGER_SHA256 = "c95eac2999807dfd39154197db0eba5476db96d218027b5123462207c7b5ed8b"
 # Each assignment refers to the named slots @ and %, irrespective of
 # their order in the source. Denials and counteroffers still contain facts.
 REVERSALS = {
@@ -61,11 +61,11 @@ BOTH_CHANGE = frozenset({0, 3, 5, 10, 13, 15})
 OTHER_LAST = frozenset({4, 6, 9, 11, 16, 17})
 DETERMINERS = {
     "en": {"a", "my", "our", "the"},
-    "sv": set(),
-    "es": {"mi", "el", "la", "un", "una", "nuestra", "esa"},
+    "sv": {"min", "mitt", "vår", "vårt"},
+    "es": {"mi", "el", "la", "un", "una", "nuestra", "nuestro", "esa"},
 }
 CONNECTORS = {"en": {"with", "bearing"}, "sv": {"med"}, "es": {"con"}}
-OWNED = {"my", "our", "mi", "nuestra"}
+OWNED = {"my", "our", "mi", "nuestra", "nuestro"} | DETERMINERS["sv"]
 
 
 def age_word(lang, word):
@@ -78,8 +78,8 @@ def check_feature(lang, category, choice):
     prefix = None
     for term in choice:
         words = term.split()
-        start = int(bool(DETERMINERS[lang]))
-        if start and words[0] not in DETERMINERS[lang]:
+        start = int(words[0] in DETERMINERS[lang])
+        if not start and lang != "sv":
             raise Reject("dispute_noun")
         end = next((i for i, w in enumerate(words) if w in CONNECTORS[lang]), 0)
         if (
@@ -212,6 +212,14 @@ def check_choices(frame):
         if len(names) != arity or names in used:
             raise Reject("dispute_choice")
         used.add(names)
+        for variant, source in enumerate(frame["pair"]):
+            terms = (choice[variant],) if topic == "feature" else choice
+            for position, value in enumerate(terms):
+                source = source.replace("@%"[position], value)
+            if (lang == "es" and re.search(r"\b(?:de|a) el\b", source, re.I)) or (
+                lang == "sv" and re.search(r"\blösenord\w*\b", source, re.I)
+            ):
+                raise Reject("dispute_wording")
         subject = frame.get("subject", topic)
         if subject == "sense":
             if not choice[0].isalpha() or choice[0] not in (
@@ -249,7 +257,8 @@ def check_choices(frame):
             if (
                 topic == "correction"
                 and frame["index"] == 13
-                and roles.age_value(choice[0], lang) >= roles.age_value(choice[1], lang)
+                and roles.age_value(age_word(lang, choice[0]), lang)
+                >= roles.age_value(age_word(lang, choice[1]), lang)
             ):
                 raise Reject("dispute_chronology")
 
@@ -303,6 +312,13 @@ def inventory(path=DATA):
             )
             or (pair[0] == pair[1]) != (topic == "feature")
             or (topic == "sense" and pair[0].startswith("@") != pair[1].startswith("@"))
+            or (
+                topic == "linkage"
+                and (
+                    pair[0].count("?") != pair[1].count("?")
+                    or SLOTS.findall(pair[0]) != SLOTS.findall(pair[1])
+                )
+            )
             or (
                 topic in {"handover", "pickup"}
                 and any(re.search(r"[«»“”‘’'\"][@%]|[@%][«»“”‘’'\"]", s) for s in pair)
@@ -450,6 +466,28 @@ def reviewed(path=LEDGER, data=DATA):
     return reviewed_by_frame(path, data)[0]
 
 
+def trace(path=LEDGER, data=DATA):
+    """Resolve receipts to source keys and all row IDs without printing any text."""
+    _, approved = reviewed_by_frame(path, data)
+    for (topic, index, language), frame in sorted(inventory(data).items()):
+        rows = [r["id"] for r, _ in fill(frame)]
+        decision = approved.get(rows[0])
+        if not decision or any(approved.pop(row, None) != decision for row in rows):
+            raise Reject("dispute_review")
+        yield {
+            "edition": EDITION,
+            "topic": topic,
+            "index": index,
+            "language": language,
+            "split": frame["split"],
+            "receipt": decision["id"],
+            "binding": decision["binding"],
+            "rows": rows,
+        }
+    if approved:
+        raise Reject("review_unmatched")
+
+
 def lineage():
     return {
         "edition": EDITION,
@@ -462,11 +500,18 @@ def lineage():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--queue", action="store_true", help="write proposals for review without issuing decisions"
     )
+    mode.add_argument(
+        "--trace", action="store_true", help="map verified receipts to source keys and row IDs"
+    )
     args = parser.parse_args()
-    if args.queue:
+    if args.trace:
+        for record in trace():
+            print(serialized(record))
+    elif args.queue:
         for examples in proposals():
             print(serialized(review_frame(examples)))
     else:

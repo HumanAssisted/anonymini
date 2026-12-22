@@ -6,10 +6,28 @@ from research.corpus import digest
 from . import binding_overlap, overlap, role_overlap
 
 DISPUTES = {
-    "train": "dab70822ee10daa90d5424486f1f73ac773806e00a3e7d1e91d62b92c6975b6e",
-    "validation": "06f1c82c4d530befbe326e5fad9055c866fe96325f6c14575f7066f215b76521",
+    "train": "4e94770f90884f9d19674ab50685da0e4d7590587a195addc3d96e180d04db8f",
+    "validation": "70140d48ef2afaac4f4486e569463fb7472c76889a4ee971707b223543283365",
 }
-SHARED = "ea0f5f6cb55f6635c0d7713facf8c98a0f280e002a5805d2d3e4318a51491422"
+SHARED = "a64aaf815575e6233801f7fa103de9da8e53076afd06a748f0fa29c518064bac"
+
+
+RESERVED = "cb08c8b518b07ad987130add0422f76566286248050532536cd2f4c75ed7b71a"
+
+
+def focus_keys(rows):
+    for row in rows:
+        for focus in row["focuses"]:
+            phrase = role_overlap.key(bindings.value(row, focus))
+            yield phrase
+            # The job remains distinctive with the leading article removed,
+            # including when the same phrase has an ordinary use.
+            if (
+                row.get("language") == "en"
+                and row.get("topic") == "linkage"
+                and phrase[:1] in {("a",), ("an",)}
+            ):
+                yield phrase[1:]
 
 
 def separate(rows, other):
@@ -27,7 +45,7 @@ def separate(rows, other):
         or overlap.grams(texts, 4) & overlap.grams(other, 4)
     ):
         raise ValueError("reused dispute context")
-    terms = {role_overlap.key(bindings.value(r, f)) for r in rows for f in r["focuses"]}
+    terms = set(focus_keys(rows))
     if not all(terms) or any(not r["focuses"] for r in rows):
         raise ValueError("empty dispute term")
     # For a term of four or more words the paragraph test above already
@@ -71,6 +89,26 @@ def exclude(rows, held, clues):
     }
 
 
+def reserved_overlap(rows, cases):
+    """Check short clues inside longer spans and pin the remaining shared words."""
+    rows = list(rows)
+    cases = list(cases)
+    probes = [p for case in cases for p in case.probes]
+    turns = [t for case in cases for t in case.turns]
+    if not probes or not all(map(role_overlap.key, probes)):
+        raise ValueError("missing reserved probes")
+    if overlap.role_clues(rows, probes, whole_text=True):
+        raise ValueError("reserved probe overlap")
+    report = role_overlap.footprint(rows, turns)
+    if report["shared_phrases"] or report["four_shared"] or report["overlap_sha256"] != RESERVED:
+        raise ValueError("unexpected reserved overlap")
+    return {
+        "probe_occurrences": len(probes),
+        "distinct_probes": len(set(map(role_overlap.key, probes))),
+        **report,
+    }
+
+
 def audit(split, earlier, roles, previous):
     """Only counts and fingerprints leave the audit. Reference answers never enter any training batch."""
     from . import fresh
@@ -102,7 +140,8 @@ def audit(split, earlier, roles, previous):
     texts = [r["text"] for r in (*train, *dev)]
     role_overlap.separate(roles["validation"], texts)
     binding_overlap.separation(previous["validation"], texts)
-    reserved = [t for case in fresh.cases() for t in case.turns]
+    cases = list(fresh.cases())
+    reserved = [t for case in cases for t in case.turns]
     if len(reserved) != 255 or not all(map(role_overlap.key, reserved)):
         raise ValueError("incomplete reserved turns")
     held = [*reserved, *(r["text"] for r in prior)]
@@ -120,5 +159,6 @@ def audit(split, earlier, roles, previous):
         "public": overlap.evidence(split, extra_check=exclude),
         "earlier_validation_terms": prior_values(earlier["validation"], texts),
         "reserved_turns": len(reserved),
+        "reserved_overlap": reserved_overlap([*train, *dev], cases),
         "reserved_sha256": digest(sorted(reserved)),
     }

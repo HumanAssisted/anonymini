@@ -68,6 +68,19 @@ def ticket(row, *, live=False):
             raise Reject("review_stale")
         if not live:
             seeds = first
+    if row["id"] in _PICKUP_RECHECKS:
+        original, current = _PICKUP_RECHECKS[row["id"]]
+        if (
+            row.get("split") != "train"
+            or len(seeds) != 1
+            or seeds != proposed
+            or seeds[0]["kind"] != "ID"
+            or digest([row, [], target]) != original
+            or digest([row, seeds, target]) != current
+        ):
+            raise Reject("review_stale")
+        if not live:
+            seeds = []
     if row["id"] in _ACTOR_SEEDS:
         index, original, current = _ACTOR_SEEDS[row["id"]]
         if (
@@ -108,6 +121,45 @@ _SEED_REVIEWS = {
     "2319c58a022ce5b8c170539a": (
         "dfb3c83eb84c765ccd7cf98ca6ad7f9b9f95e493ef810b76d0f897e8ee909e16",
         "26d6d000dc11232b56f0f3bb51e27ce08317123f5b617ff923937fc6040aba1d",
+    ),
+}
+
+
+# Codex checked each pickup-word reversal in these eight training paragraphs.
+# The rule now finds exactly the marked ID in each case and leaves the color
+# alone. Bind both suggestions to the same text and intended replacement.
+_PICKUP_RECHECKS = {
+    "2ae4e52833117549f98d4da2": (
+        "82f00e11ac41115779ba01f044fd668388b5426eee07bbe59da450a13c21b421",
+        "0e1afa32da148169d373697b736c05067d98cc55f2e36abc8f474c1d0c7007ad",
+    ),
+    "549508600999069889ee2055": (
+        "70d9ed68b8da5757ff51381648136b1e02bd52419832680ad5865cd386b91d74",
+        "fc9e607dc5eb2b6820772f4dcf3d2432f54c02cbf7e0a045da19758f8886626f",
+    ),
+    "6806d9e2a8ff63fe89972e50": (
+        "e82fc901d2149a3c29065cad9a30fda01cf38505e9970cac5750189630953080",
+        "3aaed699d5f556bc9e11bdb9b4299719478caf211cac5f9d4eafdd0b91d126fe",
+    ),
+    "b20661d1b4e2da9fc6ba4cc3": (
+        "b299b9705f499325ae314cbd6f245329dce98b5e1492d9d197595923937d2e2b",
+        "889d5cb69dd56c89484a0f3957c2477ebd26cfbd17a9a6e69e7da43dd525f004",
+    ),
+    "e4d5bb77fbb0dd84fee0be2a": (
+        "6ea88114594492da3ac66c52ce37fc75aaf0eadc936c65a354d418eef8c0e474",
+        "da160cfc9d5b200d31ae771f37c78ce2c506ab2f1ca62523d66db5855f3f4e93",
+    ),
+    "e96b875d67054880bad30c73": (
+        "9f3e5a22a8352ea8a8747dae0555ed356aa70c36e3d0478bd724c7f8222196a2",
+        "e466e138336673b099dfbfce19eead3213423cd041ee200eaea7f4a40216cbd6",
+    ),
+    "ef3c7dd3d730edea0b22d79f": (
+        "f0a1a5ed630c0419207d94c9a58ef1e8345bb9744cf3a64bc837e8e06cf28062",
+        "74e7dda60ca01059974383282969d16b896796ecef968c6a5cba8f501f0b122e",
+    ),
+    "f0282e3922e6949d223fb3e5": (
+        "6552a16163e7f699e8abd66f65c8c48761ab9f2b2fd3adbb3f303791358d379e",
+        "9052e6a8c2726411a41a1ac65388ba61a5606a32a06d3da6245cb17b225e83f1",
     ),
 }
 

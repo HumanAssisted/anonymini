@@ -122,7 +122,7 @@ POLICY = re.compile(
     r"personnummer|pasaporte|dni|identitetshandling|"
     r"password|passphrase|private key|secret key|api key|recovery (?:code|phrase)|"
     r"signing (?:key|evidence)|one time (?:password|code)|pin code|cvv|"
-    r"lösenord|privat nyckel|contraseña|clave privada|firma digital|"
+    r"lösenord\w*|privat nyckel|contraseña|clave privada|firma digital|"
     r"private (?:ai |assistant |agent )?(?:chat|message|suggestion|notes?|conversation)|"
     r"unsent suggestion|privat chatt|mensaje privado|"
     r"diagnos(?:is)?|diagnóstico|medical records?|journaluppgifter|historial médico)\b",
@@ -680,10 +680,48 @@ _ITEM_USE = {
 }
 
 
+# A short component description can end before its relative clause.
+# Suppress both the prefix and the whole repair complaint only for a
+# plain item, an unmodified part and a complete fault predicate.
+_REPAIR_USE = {
+    lang: re.compile(
+        rf"\b(?P<value>(?P<phrase>{item} +{part}) +{fault})(?= *[.?!]| *$)",
+        re.I,
+    )
+    for lang, (item, part, fault) in {
+        "en": (
+            r"(?:(?:my|your|our|his|her|their|the|a) +)?(?:bag|backpack|suitcase|carry-on) +with",
+            r"a +(?:clasp|handle|zipper|strap|lock|wheel|lining)",
+            r"(?:that|which) +(?:keeps +(?:coming +loose|sticking|falling +off)|"
+            r"(?:is|was) +(?:loose|broken|stuck)|(?:does +not|doesn['’]t) +(?:close|work|open))",
+        ),
+        "sv": (
+            r"(?:(?:min|din|vår|hans|hennes|en) +)?(?:resväskan?|väskan?|ryggsäck(?:en)?) +med",
+            r"(?:ett +(?:spänne|handtag|lås|hjul)|en +(?:rem|dragkedja))",
+            r"som +(?:(?:lossnar|fastnar)(?: +(?:ibland|ofta|hela +tiden))?|sitter +löst|inte +fungerar)",
+        ),
+        "es": (
+            r"(?:mi|tu|su|nuestr[oa]|el|la|una?) +(?:maleta|mochila|bolsa|bolso) +con",
+            r"(?:una +(?:hebilla|correa|rueda|cremallera)|un +(?:asa|cierre|forro))",
+            r"que +(?:se +(?:suelta|atasca|desprende)(?: +a +veces)?|no +(?:cierra|funciona)|está +suelt[ao])",
+        ),
+    }.items()
+}
+
+
 def ordinary_uses(text, language):
+    rules = (
+        _LANGUAGE_USE[language],
+        _FOOD_USE[language],
+        _ITEM_USE[language],
+        _REPAIR_USE[language],
+        TAG_STATUS,
+    )
+    if language == "es":
+        rules += (GENERIC_TRADE,)
     return {
         m.span(group)
-        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language], _ITEM_USE[language], TAG_STATUS)
+        for rule in rules
         for m in rule.finditer(text)
         for group in rule.groupindex
         if m[group] is not None
@@ -956,17 +994,20 @@ EN_HOLDER = re.compile(
 ACTOR_CUE = {
     "en": re.compile(r"\b(?:(?:ran|bumped|run|bump) +into|told) +$"),
     "sv": re.compile(
-        r"\b(?:(?:träffade|mötte) +en|ringde(?:(?: +[^\W\d_]+){1,5} +i +stället +för)?|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
+        r"\b(?:(?:träffade|mötte) +en|bad|ringde(?:(?: +[^\W\d_]+){1,5} +i +stället +för)?|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
     ),
     "es": re.compile(
         r"\b(?:dijo|preguntó|respondió|contestó|escribió|(?:me|le|nos) +(?:avisó|llamó|prometió)) +$"
     ),
 }
 ACTOR_TAIL = {
-    "en": re.compile(r" +(?:lives?|lived|resides?) +(?:in|near|outside) +", re.I),
+    "en": re.compile(
+        r" +(?:(?:lives?|lived|resides?) +(?:in|near|outside) +|(?:returned|collected|packed|delivered|stole|dropped|lost|broke|repaired|borrowed|sold|brought) +(?:it|them|my|the|our|your|her|his|their|an?)\b)",
+        re.I,
+    ),
     "sv": re.compile(r" +(?:som +(?:ringde|sa|skrev|svarade)|(?:bor|bodde) +(?:i|nära))\b", re.I),
     "es": re.compile(
-        r" +(?:sí +)?(?:(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +|recibió +(?:la|el|su|mi|una?) +|"
+        r" +(?:sí +)?(?:(?:(?:me|te|se|le|les|lo|la|nos|os|los|las) +){0,2}(?:firmó|arregló|reparó|devolvió|entregó|recogió|escribió|preguntó|contestó|prometió)\b|(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +|recibió +(?:la|el|su|mi|una?) +|"
         r"(?:(?:me|te|le|les|nos|os) +)(?:llamó|dijo|avisó|escribió|prometió|ha +(?:llamado|dicho|avisado|escrito|prometido))\b|"
         r"(?:no|nunca|tampoco) +(?:(?:me|te|se|le|les|lo|la|nos|os|los|las) +){0,2}"
         r"(?:propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|"
@@ -1003,6 +1044,14 @@ PATTERNS = [
     ("ACCOUNT", _ACCOUNT_CUE + _ACCOUNT_CODE),
     ("ID", _ID_CUE + _ACCOUNT_CODE),
     ("ID", ITEM_LABEL),
+    (
+        "ID",
+        r"\b(?:(?:pickup +(?:word|code)|code ?word) +(?:is|was)|"
+        r"(?:hämtningsord(?:et)?|kodord(?:et)?) +(?:är|var)|"
+        r"(?:palabra +(?:clave|de +recogida)|código +de +recogida) +(?:es|era)) +"
+        r"(?!(?:wrong|incorrect|missing|lost|required|invalid|valid|fel|felaktigt|ogiltigt|giltigt|"
+        r"incorrect[ao]|inválid[ao]|válid[ao])\b)(?P<value>[^\W_]+(?:-[^\W_]+)*)(?= *[.?!]| *$)",
+    ),
     (
         "ID",
         _ID_ROLE
@@ -1279,6 +1328,32 @@ RARE = re.compile(
 
 # Multiword trades in English and Spanish and compound role nouns in
 # Swedish can describe identifiable people even with no proper name.
+_ES_TRADE = (
+    r"(?P<value>"
+    r"(?:restauradora?|afinadora?|fabricante|tallista|artesan[oa]|"
+    r"conservadora?|reparadora?|orfebre|tejedora?|"
+    r"grabadora?|perit[oa]|diseñadora?|constructora?|ilustradora?|mecánic[oa])"
+    r"(?: +(?:del|de(?: +(?:la|los|las))?) +(?!(?:nuevo|día|noche|ayer|hoy|antes|"
+    r"acuerdo|vez|hecho|tod[oa]s?|nuestr[oa]s?|vuestr[oa]s?|est?(?:e|a|os|as)|"
+    r"un[oa]s|otr[oa]s?|alg[uú]n[oa]s?|vari[oa]s|much[oa]s|poc[oa]s|cada|"
+    r"vecin[oa]s?|clientes?|dueñ[oa]s?|propietari[oa]s?|arrendatari[oa]s?|"
+    r"nadie|usted(?:es)?|ell[ao]s?|nosotr[oa]s|vosotr[oa]s|alguien|"
+    r"momento|inmediato|verdad|siempre|gratis|repente|pronto|"
+    r"aquel\w*|aquí|allí|firma|borrador|nada|ning[uú]n[oa]?|las|los|mis|tus|sus|una?)\b)"
+    r"(?-i:[a-záéíóúñü]{3,})){1,2}(?: +(?-i:[a-záéíóúñü]{3,}ic[ao]s))?)\b"
+)
+# A general training course or an explicit vacancy names a trade,
+# without attributing that occupation to a participant. Do not exempt
+# trailing qualifiers that can link the trade to a particular person.
+GENERIC_TRADE = re.compile(
+    r"\b(?:(?:formarse|prepararse|capacitarse) +como|"
+    r"(?:vacante|oferta +de +empleo) +para +una?|"
+    r"(?:se +busca|buscamos +a) +una?(?= +[^.?!]{1,90}[.?!] +[^.?!]{1,100}\b(?:solicitudes|candidaturas|convocatoria)\b)) +"
+    + _ES_TRADE
+    + r"(?= *[.?!]| *$)",
+    re.I,
+)
+
 TRADES = {
     "en": re.compile(
         r"\b(?:the|our|a|an) +(?P<value>"
@@ -1306,22 +1381,11 @@ TRADES = {
         r"några|andra|varandra|ett|den|det|denna|detta|dessa|er|ert|era)\b)"
         r"(?:(?-i:[a-zåäö]{3,}(?:iska|ade|iga)) +)?(?-i:[a-zåäö]{3,})"
         r"| +för +(?-i:[a-zåäö]*(?:hissar|maskiner|motorer|orglar|pianon|"
-        r"instrument|klockor|spårvagnar|fordon)))?)\b",
+        r"instrument|klockor|spårvagnar|fordon|ugnar|fönster|kranar|scen)))?)\b",
         re.I,
     ),
     "es": re.compile(
-        r"\b(?:como|soy|el|la|un|una) +(?P<value>"
-        r"(?:restauradora?|afinadora?|fabricante|tallista|artesan[oa]|"
-        r"conservadora?|reparadora?|orfebre|tejedora?|"
-        r"grabadora?|perit[oa]|diseñadora?|constructora?|ilustradora?|mecánic[oa])"
-        r"(?: +(?:del|de(?: +(?:la|los|las))?) +(?!(?:nuevo|día|noche|ayer|hoy|antes|"
-        r"acuerdo|vez|hecho|tod[oa]s?|nuestr[oa]s?|vuestr[oa]s?|est?(?:e|a|os|as)|"
-        r"un[oa]s|otr[oa]s?|alg[uú]n[oa]s?|vari[oa]s|much[oa]s|poc[oa]s|cada|"
-        r"vecin[oa]s?|clientes?|dueñ[oa]s?|propietari[oa]s?|arrendatari[oa]s?|"
-        r"nadie|usted(?:es)?|ell[ao]s?|nosotr[oa]s|vosotr[oa]s|alguien|"
-        r"momento|inmediato|verdad|siempre|gratis|repente|pronto|"
-        r"aquel\w*|aquí|allí|firma|borrador|nada|ning[uú]n[oa]?|las|los|mis|tus|sus|una?)\b)"
-        r"(?-i:[a-záéíóúñü]{3,})){1,2}(?: +(?-i:[a-záéíóúñü]{3,}ic[ao]s))?)\b",
+        r"\b(?:como|soy|el|la|un|una) +" + _ES_TRADE,
         re.I,
     ),
 }
@@ -1403,7 +1467,7 @@ Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En 
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Without Sin Utan Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both All Someone Ours Her Him Myself Another
 According Once After Until Through Even Though Whether Because Only While Whereas Unless Earlier Later
-Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
+Hyresvärden Försäkringsbolaget Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
 Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
 Nadie Nada Nunca Ninguno Ninguna Alguien Todos Toda Ambas Ambos Él Ella Ellos Ellas Nosotros Nosotras Tú Usted

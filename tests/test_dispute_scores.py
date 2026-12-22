@@ -29,7 +29,7 @@ class DisputeTest(unittest.TestCase):
         self.assertEqual(totals["private"]["exact"], 456)
         self.assertEqual(totals["ordinary"]["exact"], 120)
         self.assertEqual(
-            [totals["seed/" + k]["exact"] for k in ("none", "partial", "all")], [332, 80, 44]
+            [totals["seed/" + k]["exact"] for k in ("none", "partial", "all")], [328, 78, 50]
         )
         self.assertEqual(totals["correction"]["group_exact"], 36)
         self.assertEqual(totals["all"]["changed_keep"], 0)
@@ -43,28 +43,68 @@ class DisputeTest(unittest.TestCase):
         self.assertTrue(all(type(v) is int for c in raw.values() for v in c.values()))
 
     def test_preserved_possessive_counts_for_raw_boundaries_but_is_not_a_leak(self):
-        row = next(
-            r
-            for r in self.rows
-            if r["topic"] == "feature"
-            and r["language"] == "es"
-            and r["spans"]
-            and r["text"][r["spans"][0]["start"] :].startswith("mi ")
-        )
-        s = row["spans"][0]
-        raw = self.oracle["observations"][row["id"]]
-        self.assertEqual((raw["raw_exact"], raw["exact"]), (1, 1))
+        for lang, owner in (("en", "my"), ("sv", "min"), ("es", "mi")):
+            with self.subTest(lang=lang):
+                row = next(
+                    r
+                    for r in self.rows
+                    if r["topic"] == "feature"
+                    and r["language"] == lang
+                    and r["spans"]
+                    and r["text"][r["spans"][0]["start"] :].startswith(owner + " ")
+                )
+                s = row["spans"][0]
+                raw = self.oracle["observations"][row["id"]]
+                self.assertEqual((raw["raw_exact"], raw["exact"]), (1, 1))
+                m = Mock()
+                m.detect.return_value = [Span(s["start"] + len(owner) + 1, s["end"], "DETAIL")]
+                measured = binding_scores.measure(row, m)
+                self.assertEqual(
+                    (measured["raw_exact"], measured["exact"], measured["incomplete"]), (0, 1, 0)
+                )
+                m.detect.return_value = []
+                measured = binding_scores.measure(row, m)
+                self.assertEqual(
+                    (measured["exact"], measured["exposed"], measured["incomplete"]), (0, 1, 1)
+                )
+
+    def test_rule_conflict_on_ordinary_source_invalidates_summary_and_pairing(self):
+        row = next(r for r in self.rows if not r["spans"])
+        good = self.oracle["observations"]
+        baseline = score.deterministic
+
+        def conflict(text, lang):
+            return [Span(0, 1, "PERSON")] if text == row["text"] else baseline(text, lang)
+
+        with patch.object(score, "deterministic", side_effect=conflict):
+            with self.assertRaisesRegex(ValueError, "rule conflict"):
+                score.summary(self.rows, good, False)
+            with self.assertRaisesRegex(ValueError, "rule conflict"):
+                score.paired(self.rows, good, good)
+
+    def test_paired_unseeded_rows_and_language_counts(self):
+        good = self.oracle["observations"]
+        other = dict(good)
         m = Mock()
-        m.detect.return_value = [Span(s["start"] + 3, s["end"], "DETAIL")]
-        measured = binding_scores.measure(row, m)
-        self.assertEqual(
-            (measured["raw_exact"], measured["exact"], measured["incomplete"]), (0, 1, 0)
-        )
-        m.detect.return_value = []
-        measured = binding_scores.measure(row, m)
-        self.assertEqual(
-            (measured["exact"], measured["exposed"], measured["incomplete"]), (0, 1, 1)
-        )
+        m.detect.side_effect = Reject("ambiguous")
+        for lang in ("en", "sv", "es"):
+            r = next(
+                x for x in self.rows if x["language"] == lang and score.seed_status(x) == "none"
+            )
+            other[r["id"]] = {k: v for k, v in binding_scores.measure(r, m).items() if v}
+        with patch.object(binding_scores, "DRAWS", 400):
+            result = score.paired(self.rows, good, other)
+        self.assertEqual(result["seed_none_rows"], self.oracle["counts"]["seed/none"]["rows"])
+        self.assertEqual(result["seed/none/exact"]["delta"], 3)
+        self.assertEqual(result["seed/none/refused"]["delta"], -3)
+        self.assertEqual(result["seed/none/raw_exact"]["delta"], 3)
+        self.assertEqual(result["families_in_smallest_stratum"], 2)
+        self.assertEqual(result["language_rows"], {"en": 192, "sv": 192, "es": 192})
+        for lang in result["language_rows"]:
+            self.assertEqual(result[lang + "/group_exact"]["delta"], 1)
+            self.assertEqual(result[lang + "/refused"]["delta"], -1)
+        for side in ("ordinary", "private"):
+            self.assertEqual(result[side + "/changed_keep"]["interval95"], [0, 0])
 
     def test_control_both_ordinary_values_count_as_one_damaged_row(self):
         row = next(r for r in self.rows if r["topic"] == "linkage" and not r["spans"])

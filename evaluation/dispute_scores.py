@@ -38,6 +38,16 @@ def groups(rows, observations, rules):
         yield a, b, pair, results
 
 
+def seed_status(row):
+    """Recompute rule coverage from the source, including false hits on ordinary rows."""
+    seeds = [asdict(s) for s in deterministic(row["text"], row["language"])]
+    if any(s not in row["spans"] for s in seeds):
+        raise ValueError("unexpected rule conflict")
+    if not row["spans"]:
+        return "ordinary"
+    return "none" if not seeds else "all" if seeds == row["spans"] else "partial"
+
+
 def summary(rows, observations, rules):
     totals = defaultdict(Counter)
     for a, b, pair, results in groups(rows, observations, rules):
@@ -48,11 +58,8 @@ def summary(rows, observations, rules):
             totals["variant/" + str(r["variant"])].update(c)
             # A rule-only success can hide a weak model. Compute the
             # strata independently of the detector and its predictions.
-            if r["spans"]:
-                seeds = [asdict(s) for s in deterministic(r["text"], r["language"])]
-                if any(s not in r["spans"] for s in seeds):
-                    raise ValueError("unexpected rule conflict")
-                status = "none" if not seeds else "all" if seeds == r["spans"] else "partial"
+            status = seed_status(r)
+            if status != "ordinary":
                 totals["seed/" + status].update(c)
     if (totals["all"]["groups"], totals["ordinary"]["rows"], totals["private"]["rows"]) != (
         288,
@@ -74,18 +81,29 @@ def score(rows, model, check):
 
 
 def paired(rows, left, right, check=None):
-    """Compare exact pairs, probes, refusals and ordinary information on fixed denominators."""
+    """Report count differences. The number of unseeded rows may vary across draws."""
+    validate_split(rows)
+    coverage = {r["id"]: seed_status(r) for r in rows}
+    outcomes = ("raw_exact", "exact", "refused", "changed_keep", "raw_changed_keep")
+    unseeded = (*outcomes, "incomplete", "exposed")
+    by_language = (*unseeded, "group_exact", "group_raw_exact", "group_returned")
 
     def collect(observations):
         totals = defaultdict(Counter)
         for a, b, pair, results in groups(rows, observations, False):
             family = totals[a["family"]]
             family.update(pair)
-            family["pairs/" + a["language"]] += 1
+            lang = a["language"]
+            family["pairs/" + lang] += 1
+            for label in by_language:
+                family[lang + "/" + label] += pair[label]
             for r, c in zip((a, b), results, strict=True):
                 kind = "private" if r["spans"] else "ordinary"
-                for label in ("raw_exact", "exact", "refused"):
+                for label in outcomes:
                     family[kind + "/" + label] += c[label]
+                if coverage[r["id"]] == "none":
+                    for label in unseeded:
+                        family["seed/none/" + label] += c[label]
         return totals
 
     clusters = collect(left)
@@ -111,12 +129,9 @@ def paired(rows, left, right, check=None):
         "incomplete",
         "exposed",
         "changed_keep",
-        "private/exact",
-        "private/raw_exact",
-        "private/refused",
-        "ordinary/exact",
-        "ordinary/raw_exact",
-        "ordinary/refused",
+        *(kind + "/" + key for kind in ("private", "ordinary") for key in outcomes),
+        *("seed/none/" + key for key in unseeded),
+        *(lang + "/" + key for lang in sorted(LANGUAGES) for key in by_language),
     )
     # Keep all translations and substitutions together. The correction
     # topic includes both mixed and fully private pairs. Resample those
@@ -130,5 +145,8 @@ def paired(rows, left, right, check=None):
         "resampling": "family_by_topic_and_ordinary_count",
         "private_rows": len(rows) - sum(ordinary.values()),
         "ordinary_rows": sum(ordinary.values()),
+        "seed_none_rows": sum(v == "none" for v in coverage.values()),
+        "families_in_smallest_stratum": min(Counter(strata.values()).values()),
+        "language_rows": dict(sorted(Counter(r["language"] for r in rows).items())),
         **common._intervals(clusters, measures, check, groups_per_family=6, strata=strata),
     }

@@ -115,11 +115,17 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
 /// Match the exact ranges, never erase adjacent or wider private clues.
 pub(crate) fn ordinary_uses(p: &Policy, text: &str, lang: &str) -> Checked<Vec<(usize, usize)>> {
     let mut uses = Vec::new();
+    if lang == "es" {
+        for m in p.regex["GENERIC_TRADE"].groups(text)? {
+            let word = field(&m, "value")?;
+            uses.push((word.start(), word.end()));
+        }
+    }
     for m in p.regex["TAG_STATUS"].groups(text)? {
         let word = field(&m, "value")?;
         uses.push((word.start(), word.end()));
     }
-    for name in ["LANGUAGE_USE", "FOOD_USE", "ITEM_USE"] {
+    for name in ["LANGUAGE_USE", "FOOD_USE", "ITEM_USE", "REPAIR_USE"] {
         for c in p.local(name, lang)?.groups(text)? {
             let value = if let Some(device) = c.name("device") {
                 device

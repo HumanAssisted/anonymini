@@ -282,3 +282,24 @@
 {"language":"en","text":"The due date is before April.","mark":"April","kind":"PERSON","output":"The due date is before April."}
 {"language":"en","text":"He called Braydon.","mark":"raydon","kind":"PERSON","reject":"invalid_spans"}
 {"language":"es","text":"Porque no firmé.","mark":"Porque","kind":"ORG","output":"Porque no firmé."}
+{"language":"es","text":"Hay una vacante para una restauradora de tapices.","mark":"restauradora de tapices","kind":"JOB","output":"Hay una vacante para una restauradora de tapices."}
+{"language":"es","text":"Un curso para capacitarse como mecánico de barcos.","mark":"mecánico de barcos","kind":"JOB","output":"Un curso para capacitarse como mecánico de barcos."}
+{"language":"es","text":"Mi hermano trabaja como mecánico de barcos.","mark":"mecánico de barcos","kind":"JOB","output":"Mi hermano trabaja como [JOB_1]."}
+{"language":"es","text":"Buscamos a un restaurador de tapices. Llamó ayer.","mark":"restaurador de tapices","kind":"JOB","output":"Buscamos a un [JOB_1]. Llamó ayer."}
+{"language":"en","text":"I returned my suitcase with a clasp that resembles a hummingbird.","mark":"my suitcase with a clasp","kind":"DETAIL","output":"I returned my [SUITCASE_1]."}
+{"language":"en","text":"I returned my bag with a clasp that keeps coming loose.","mark":"my bag with a clasp","kind":"DETAIL","output":"I returned my bag with a clasp that keeps coming loose."}
+{"language":"en","text":"I returned my bag with a clasp that keeps coming loose.","mark":"my bag with a clasp that keeps coming loose","kind":"DETAIL","output":"I returned my bag with a clasp that keeps coming loose."}
+{"language":"en","text":"I returned my suitcase with a brass clasp that keeps coming loose.","mark":"my suitcase with a brass clasp","kind":"DETAIL","output":"I returned my [SUITCASE_1] that keeps coming loose."}
+{"language":"sv","text":"Jag glömde väskan med ett handtag som liknar en fisk.","mark":"väskan med ett handtag","kind":"DETAIL","output":"Jag glömde [BAG_1]."}
+{"language":"sv","text":"Jag tappade väskan med ett handtag som sitter löst.","mark":"väskan med ett handtag som sitter löst","kind":"DETAIL","output":"Jag tappade väskan med ett handtag som sitter löst."}
+{"language":"sv","text":"Butiken hade aldrig mitt tillstånd att sälja väskan med ett spänne som lossnar ibland.","mark":"väskan med ett spänne","kind":"DETAIL","output":"Butiken hade aldrig mitt tillstånd att sälja väskan med ett spänne som lossnar ibland."}
+{"language":"sv","text":"Jag lämnade min ryggsäck med ett spänne som föreställer en drake.","mark":"min ryggsäck med ett spänne","kind":"DETAIL","output":"Jag lämnade min [BACKPACK_1]."}
+{"language":"es","text":"Perdí mi maleta con una hebilla que parece un cisne.","mark":"mi maleta con una hebilla","kind":"DETAIL","output":"Perdí mi [SUITCASE_1]."}
+{"language":"es","text":"Perdí mi maleta con una hebilla que se suelta.","mark":"mi maleta con una hebilla","kind":"DETAIL","output":"Perdí mi maleta con una hebilla que se suelta."}
+{"language":"es","text":"Encontré una mochila con un cierre que se atasca a veces.","mark":"una mochila con un cierre que se atasca a veces","kind":"DETAIL","output":"Encontré una mochila con un cierre que se atasca a veces."}
+{"language":"en","text":"Our pickup word was asters.","mark":"asters","kind":"PERSON","output":"Our pickup word was [ID_1]."}
+{"language":"sv","text":"Vårt kodord är falk.","mark":"falk","kind":"PERSON","output":"Vårt kodord är [ID_1]."}
+{"language":"es","text":"La palabra de recogida es abeja.","mark":"abeja","kind":"PERSON","output":"La palabra de recogida es [ID_1]."}
+{"language":"sv","text":"Försäkringsbolaget vill ha en offert.","mark":"Försäkringsbolaget","kind":"PERSON","output":"Försäkringsbolaget vill ha en offert."}
+{"language":"es","text":"La lámpara no funciona. Rubén la arregló.","mark":"Rubén","kind":"PERSON","output":"La lámpara no funciona. [PERSON_1] la arregló."}
+{"language":"es","text":"La lámpara no funciona. Ana la devolvió.","mark":"Ana","kind":"PERSON","output":"La lámpara no funciona. [PERSON_1] la devolvió."}

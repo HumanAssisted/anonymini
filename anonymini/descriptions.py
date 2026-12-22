@@ -348,7 +348,7 @@ RELATIVE_VERB = re.compile(
     r" +(?:borrowed|sold|packed|brought|checked|dented|scratched|cracked|bent|stained|"
     r"lost|ripped|painted|shipped|delivered|handled|hired|collected|dropped|sent|"
     r"lånade|sålde|packade|hämtade|glömde|bucklade|repade|skadade|böjde|skickade|"
-    r"vendió|alquiló|trajo|recogió|olvidó|guardó|llevó|dañó|rayó|abolló|entregó|"
+    r"vendió|alquiló|trajo|recogió|arregló|olvidó|guardó|llevó|dañó|rayó|abolló|entregó|"
     r"kept|bought|found|took|left|returned|lost|broke|damaged|repaired|carried|stole|opened|closed|"
     r"köpte|hittade|tog|lämnade|behöll|tappade|bar|öppnade|stängde|förstörde|lagade|compró|encontró|dejó|perdió|rompió|abrió|reparó)\b",
     re.I,
@@ -360,11 +360,11 @@ _END = {
         r"\b(?:if|but|unless|so|because|and|or|until|before|after|once|to|"
         + _SUBJECT[language]
         + "|"
-        + r"here|there|too|also|still|inside|without|that|which|who|when|where|by (?:the|a) (?:door|desk|counter)|"
+        + r"here|there|too|also|still|inside|without|(?:that|which)(?! +(?:resembles?|looks? +like|depicts?)\b)|who|when|where|by (?:the|a) (?:door|desk|counter)|"
         r"should|shall|could|would|might|may|can|cannot|must|will|did|does|contains?|containing|holds?|held|full of|"
-        r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som|ska|skulle|måste|finns|kommer|"
+        r"igår|idag|imorgon|där|här|dit|hit|också|nu|sedan|efter|senare|utan|som(?! +(?:liknar|föreställer|ser +ut +som)\b)|ska|skulle|måste|finns|kommer|"
         r"behöver|hade|innehåller|innehöll|rymmer|tills|får|kan|kvar|medan|när|av misstag|"
-        r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que|hasta|después|"
+        r"ayer|mañana|hoy|allí|aquí|también|dentro(?! +(?:del|de la) +(?:asa|cierre|tapa|hebilla|forro)\b)|ahora|además|sin|que(?! +(?:parece[n]?|representa[n]?|se +parece[n]? +a)\b)|hasta|después|"
         r"pueden?|podrían?|deben?|contienen?|necesitan?|llevan?|siguen?|desde|"
         r"yesterday|today|tomorrow|again|later|now|last|"
         r"(?<!the )(?<!its )(?<! on )back(?=[.,!?;:]|$)|"

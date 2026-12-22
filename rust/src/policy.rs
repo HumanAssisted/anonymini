@@ -402,7 +402,7 @@ impl Policy {
             SWEDISH_SUBJECT TRAIT_LEAD TRAIT_DESCRIPTOR TRAIT_END TRADE_AT_WORKPLACE TRAILING_SCALE MONETARY_RATE UNIT_TAIL UNSAFE_STORY WRITTEN_AGE";
         const LOCALIZED: &str =
             "AFTER AFTER_OWNER BRANDED BRAND_TAIL CLAIM_INTRO CLAIM_LEAD COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT EXHIBIT
-            FEATURE_CUE FOOD_USE ITEM_REFERENCE IMPERATIVE ITEM_USE LANGUAGE_USE LUGGAGE MARKED MODIFIER OCCASIONS
+            FEATURE_CUE FOOD_USE ITEM_REFERENCE IMPERATIVE ITEM_USE REPAIR_USE LANGUAGE_USE LUGGAGE MARKED MODIFIER OCCASIONS
             OPENERS LOCAL_CONTEXT ACTOR_CUE ACTOR_TAIL PLACE_BEFORE DIRECT_ACTOR QUALIFIER REF SECOND_GENDER TRADES TRAIT_SUBJECT TRAIT_LINK";
         if RULES.split_whitespace().count() != self.regex.len()
             || LOCALIZED.split_whitespace().count() != self.localized.len()
@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 85);
+        assert_eq!(p.seeds.len(), 86);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "EVENT" && rule.full("la Feria de los Faroles").unwrap_or(false)
         }));

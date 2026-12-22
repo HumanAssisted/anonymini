@@ -23,6 +23,30 @@ class BindingTests(unittest.TestCase):
         cls.split, cls.approved = b.reviewed_by_frame()
         cls.groups = list(b.siblings(cls.split["validation"]))
 
+    def test_pickup_rechecks_preserve_original_and_live_suggestions(self):
+        from research import review
+
+        rows = [
+            r for rows in self.split.values() for r in rows if r["id"] in review._PICKUP_RECHECKS
+        ]
+        self.assertEqual(len(rows), 8)
+        for row in rows:
+            self.assertEqual((row["split"], row["topic"]), ("train", "pickup"))
+            original, current = review._PICKUP_RECHECKS[row["id"]]
+            self.assertNotEqual(original, current)
+            old, new = b.ticket(row), b.ticket(row, live=True)
+            self.assertEqual((old["binding"], new["binding"]), (original, current))
+            self.assertEqual(old["seed"], [])
+            self.assertEqual(new["seed"], row["spans"])
+            self.assertEqual(old["target"], new["target"])
+        with (
+            patch.object(review, "deterministic", return_value=[]),
+            self.assertRaisesRegex(Reject, "review_stale"),
+        ):
+            b.ticket(rows[0])
+        with self.assertRaisesRegex(Reject, "review_stale"):
+            b.ticket(dict(rows[0], split="validation"), live=True)
+
     def test_checks_and_coverage(self):
         self.assertEqual(len(self.approved), 2880)
         self.assertEqual(len({r["binding"] for r in self.approved.values()}), 432)

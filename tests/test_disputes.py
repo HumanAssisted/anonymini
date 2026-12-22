@@ -70,6 +70,22 @@ class DisputeTests(unittest.TestCase):
                     a, b = roles(left), roles(right)
                     self.assertTrue(all(a[w] != b[w] for w in a))
 
+    def test_receipts_resolve_to_each_source_key_and_all_rows(self):
+        records = list(d.trace())
+        self.assertEqual(len(records), len(self.frames))
+        self.assertEqual(len({v["receipt"] for v in records}), len(records))
+        for record in records:
+            key = record["topic"], record["index"], record["language"]
+            f = self.frames[key]
+            self.assertEqual(record["split"], f["split"])
+            self.assertEqual(record["edition"], d.EDITION)
+            self.assertEqual(record["rows"], [r["id"] for r, _ in d.fill(f)])
+            self.assertNotIn("text", record)
+            for row in record["rows"]:
+                receipt = self.approved[row]
+                self.assertEqual(record["receipt"], receipt["id"])
+                self.assertEqual(record["binding"], receipt["binding"])
+
     def test_target_evidence(self):
         def pair(topic, index=0, lang="en"):
             return d.fill(self.frames[topic, index, lang])[:2]
@@ -154,6 +170,46 @@ class DisputeTests(unittest.TestCase):
             "I filed a claim for [SUITCASE_1]. My ticket is intact.",
         )
         self.assertIn("mi [SUITCASE_1]", d.fill(self.frames["feature", 0, "es"])[0][1])
+
+    def test_private_and_ordinary_examples_use_the_same_question_and_relative_forms(self):
+        for lang, words in (("en", ("that", "of")), ("sv", ("som", "ett", "av")), ("es", ("que",))):
+            counts = [Counter(), Counter()]
+            question = Counter()
+            for i in range(18):
+                features = self.frames["feature", i, lang]
+                for choice in features["choices"]:
+                    for n, phrase in enumerate(choice):
+                        counts[n].update(set(phrase.split()))
+                a, b = self.frames["linkage", i, lang]["pair"]
+                self.assertEqual(d.SLOTS.findall(a), d.SLOTS.findall(b))
+                self.assertEqual(a.count("?"), b.count("?"))
+                question["?" in a] += 1
+            self.assertEqual(question, {True: 8, False: 10})
+            for w in words:
+                self.assertGreaterEqual(min(c[w] for c in counts), 5, (lang, w))
+                self.assertLessEqual(abs(counts[0][w] - counts[1][w]), 5, (lang, w))
+            for w in ("ordinary", "some", "algo"):
+                self.assertFalse(any(c[w] for c in counts))
+
+    def test_spelling_and_chronology_across_slots(self):
+        f = copy.deepcopy(self.frames["feature", 3, "es"])
+        f["choices"][0][1] = f["choices"][0][1].replace("en un", "de el")
+        with self.assertRaisesRegex(Reject, "dispute_wording"):
+            d.check_choices(f)
+        f = copy.deepcopy(self.frames["pickup", 0, "sv"])
+        f["pair"][0] += " Spara lösenordet."
+        with self.assertRaisesRegex(Reject, "dispute_wording"):
+            d.check_choices(f)
+        f = copy.deepcopy(self.frames["correction", 13, "es"])
+        f["pair"] = [
+            "Antes tenía @ años y ahora tengo % años.",
+            "Hay @ taburetes y faltan % taburetes.",
+        ]
+        f["choices"][0] = ["veintiún", "treinta"]
+        d.check_choices(f)
+        f["choices"][0].reverse()
+        with self.assertRaisesRegex(Reject, "dispute_chronology"):
+            d.check_choices(f)
 
     def test_reject_connectors_length_order_and_age_errors(self):
         for topic, index, lang, which, before, after in (
@@ -291,6 +347,23 @@ class DisputeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             checks.audit(bad, {}, {}, {})
 
+    def test_embedded_probes_and_job_stems_are_checked_in_both_readings(self):
+        from types import SimpleNamespace
+
+        for r, _ in d.fill(self.frames["linkage", 0, "en"])[:2]:
+            with self.assertRaisesRegex(ValueError, "value"):
+                checks.separate([r], ["Concert piano technician positions."])
+        r, _ = d.fill(self.frames["feature", 0, "en"])[0]
+        case = SimpleNamespace(probes=["índigo"], turns=["A different paragraph."])
+        with self.assertRaisesRegex(ValueError, "contrast clue"):
+            checks.reserved_overlap([r], [case])
+        case.probes = ["cascade of indigo"]
+        with self.assertRaisesRegex(ValueError, "contrast clue"):
+            checks.reserved_overlap([r], [case])
+        case.probes = ["unrelated"]
+        with self.assertRaisesRegex(ValueError, "reserved overlap"):
+            checks.reserved_overlap([r], [case])
+
     def test_prior_membership_and_input_exclusions(self):
         earlier = {s: list(paragraphs(s)) for s in d.COUNTS}
         earlier["train"].extend(r for r, _ in supplement())
@@ -314,12 +387,20 @@ class DisputeTests(unittest.TestCase):
             *({s: iter(rows) for s, rows in source.items()} for source in sources)
         )
         self.assertEqual(report["reserved_turns"], 255)
+        detail = report["reserved_overlap"]
+        self.assertEqual(detail["distinct_probes"], 157)
+        self.assertEqual((detail["shared_phrases"], detail["four_shared"]), (0, 0))
+        self.assertEqual(detail["shared_words"], 88)
+        self.assertEqual(detail["overlap_sha256"], checks.RESERVED)
         self.assertEqual(report["earlier_validation_terms"], 274)
         self.assertEqual(report["shared_training"]["shared"], 72)
-        self.assertEqual(report["shared_training"]["four"], 97)
+        self.assertEqual(report["shared_training"]["four"], 89)
         self.assertEqual(report["public"]["probes"], 2227)
         for s in d.COUNTS:
             self.assertEqual(report["public"][s]["four_word_fragments_shared"], 0)
+            self.assertEqual(
+                report["public"][s]["common_public_terms_shared"], 9 if s == "train" else 4
+            )
             for i, source in enumerate(sources):
                 bad = sources.copy()
                 bad[i] = {**source, s: source[s][1:]}
