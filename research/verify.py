@@ -101,6 +101,7 @@ def _replay(cases, detector, show, check):
 
 def verify_dataset(directory, *, code_revision=None, adapter=None):
     """Independently rebuild every published split and its card. Ignore local Hub metadata."""
+    from . import supplement
     from .corpus import serialized
     from .pack import dataset_binding, stage
     from .review import TRAIN_REVIEW, VALIDATION_REVIEW
@@ -144,10 +145,15 @@ def verify_dataset(directory, *, code_revision=None, adapter=None):
             reference = dataset_binding(dataset, ids)
             payload = (serialized(reference) + "\n").encode()
             checked(adapter / "dataset.json", hashlib.sha256(payload).hexdigest(), len(payload))
-            # Take both decision hashes from the independently rebuilt copy.
+            # The expanded default split also includes 6,480 paragraphs
+            # reviewed separately from the original training material.
             receipts = strict_json((dataset / "review.json").read_bytes())["receipts"]
+            source = supplement.lineage()
+            if receipts.get(supplement.LEDGER.name) != source["files"][supplement.LEDGER.name]:
+                raise ValueError("supplement review mismatch")
             return {
                 **reference["default_fit"],
+                "supplement": source,
                 "review_sha256": receipts[TRAIN_REVIEW.name],
                 "validation_review_sha256": receipts[VALIDATION_REVIEW.name],
             }
@@ -169,7 +175,10 @@ def verify(args):
     if args.adapter is None:
         result = _replay(cases, None, args.show, lambda: None)
     else:
-        with model_session(args, expected_fit=expected_fit) as (detector, check):
+        with model_session(args, expected_fit=expected_fit, regular_files=True) as (
+            detector,
+            check,
+        ):
             result = _replay(cases, detector, args.show, check)
     result["method"] = args.size or "rules"
     result["dataset_verified"] = args.dataset is not None

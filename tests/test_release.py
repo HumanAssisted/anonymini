@@ -93,6 +93,8 @@ class CardTests(unittest.TestCase):
             "bindings",
             "disputes",
             '(cd "$ADAPTER" && shasum -a 256 -c SHA256SUMS)',
+            '(cd "$DATASET" && shasum -a 256 -c SHA256SUMS)',
+            "supplemental training review",
             "dataset.json",
             "SHA256SUMS",
             "review.json",
@@ -198,7 +200,9 @@ class CardTests(unittest.TestCase):
         self.assertIn("tree/" + VERSION, text)
         self.assertNotIn("canary", text)
         self.assertNotIn("{{", text)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "unfilled template"):
+            card("model-gemma4", code=VERSION)
+        with self.assertRaisesRegex(Reject, "source_changed"):
             card("model-gemma4")
 
 
@@ -235,6 +239,9 @@ class DraftTests(unittest.TestCase):
             patch("research.expanded.load_experiment") as load,
         ):
             root = Path(tmp)
+            for bad in (None, "", VERSION[:-1], VERSION.upper()):
+                with self.assertRaisesRegex(Reject, "source_changed"):
+                    release.stage_model(root, root, PIN, IDS, bad)
             for pin in (None, " ", PIN.upper(), PIN[:-1], PIN + "\n"):
                 with self.assertRaises(Reject):
                     release.stage(root / "out", root, pin)

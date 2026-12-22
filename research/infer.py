@@ -4,9 +4,12 @@ import io
 import json
 import os
 import re
+import stat
 import sys
 from contextlib import contextmanager
+from copy import copy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from anonymini.__main__ import _Once, _Parser, _quiet_dependencies, _text_view
 from anonymini.pipeline import draft
@@ -61,9 +64,50 @@ def validate_arguments(args, *, optional=False):
         raise Reject("arguments")
 
 
-def load_pinned(args):
+def _snapshot(source, destination):
+    """Read a bounded regular file through the descriptor we actually checked.
+
+    The pinned historical training loader accepts paths. Give it a private
+    copy so a later reopen cannot pick up a changed download or follow a
+    symbolic link. Only the two adapter files are needed by the loader.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        directory = os.open(source, flags | os.O_DIRECTORY)
+        try:
+            for name, limit in (("adapter.json", 65536), ("adapter.safetensors", 16_000_000)):
+                fd = os.open(name, flags, dir_fd=directory)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                        raise Reject("incompatible_adapter")
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        data = stream.read(info.st_size + 1)
+                    if len(data) != info.st_size:
+                        raise Reject("incompatible_adapter")
+                finally:
+                    os.close(fd)
+                with (destination / name).open("xb") as out:
+                    out.write(data)
+        finally:
+            os.close(directory)
+    except OSError:
+        raise Reject("incompatible_adapter") from None
+
+
+def load_pinned(args, *, regular_files=False):
     """Only the operator may select the model. Never dispatch from file content."""
     validate_arguments(args)
+    if regular_files:
+        with TemporaryDirectory(prefix="anonymini-check-") as root:
+            local = copy(args)
+            local.adapter = Path(root)
+            _snapshot(args.adapter, local.adapter)
+            return _load(local)
+    return _load(args)
+
+
+def _load(args):
     if args.size == "qwen2b":
         from .qwen import check_load, load
 
@@ -97,21 +141,25 @@ def load_pinned(args):
 
 
 @contextmanager
-def model_session(args, *, expected_fit=None):
+def model_session(args, *, expected_fit=None, regular_files=False):
     """For a standalone CLI process. Do not mutate BLAS settings in an embedding host."""
     validate_arguments(args)
     if expected_fit is not None:
+        from .supplement import lineage
+
+        source = lineage()
         keys = {"train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256"}
         if (
             not isinstance(expected_fit, dict)
-            or expected_fit.keys() != keys
+            or expected_fit.keys() != keys | {"supplement"}
+            or expected_fit["supplement"] != source
             or not all(
                 isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
-                for value in expected_fit.values()
+                for value in (expected_fit[key] for key in keys)
             )
         ):
             raise Reject("dataset_mismatch")
-        expected_fit = dict(expected_fit)
+        expected_fit = {**expected_fit, "supplement": source}
     python_version()
     from .resources import THREADS, check_pressure, single_job
 
@@ -126,7 +174,9 @@ def model_session(args, *, expected_fit=None):
         pin_replay()
         # Unlike a fit, replay does not reserve any checkpoint space.
         check_pressure()
-        instance, meta = load_pinned(args)
+        instance, meta = (
+            load_pinned(args, regular_files=regular_files) if regular_files else load_pinned(args)
+        )
         try:
             if expected_fit is not None:
                 # Check the very same manifest decoded with the pinned weights.

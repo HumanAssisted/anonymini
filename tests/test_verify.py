@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 from anonymini.pipeline import draft
 from anonymini.schema import MAX_BYTES, Reject
-from research import infer, verify
+from research import infer, supplement, verify
 
 
 class VerificationTests(unittest.TestCase):
@@ -171,7 +171,11 @@ class VerificationTests(unittest.TestCase):
 
         code = "1" * 40
         ids = {"train": "a" * 64, "validation": "b" * 64}
-        receipts = {"train-review.jsonl": "c" * 64, "validation-review.jsonl": "d" * 64}
+        receipts = {
+            "train-review.jsonl": "c" * 64,
+            "validation-review.jsonl": "d" * 64,
+            supplement.LEDGER.name: supplement.lineage()["files"][supplement.LEDGER.name],
+        }
 
         def rebuild(root, *, supplement, card_revision):
             self.assertTrue(supplement)
@@ -202,8 +206,17 @@ class VerificationTests(unittest.TestCase):
                 verify_pair()
             bind_dataset(root, ids)
             fit = {k + "_sha256": v for k, v in ids.items()}
-            fit.update(review_sha256="c" * 64, validation_review_sha256="d" * 64)
+            fit.update(
+                review_sha256="c" * 64,
+                validation_review_sha256="d" * 64,
+                supplement=supplement.lineage(),
+            )
             self.assertEqual(verify_pair(), fit)
+            with patch.object(
+                supplement, "lineage", return_value={"files": {supplement.LEDGER.name: "f" * 64}}
+            ):
+                with self.assertRaisesRegex(ValueError, "supplement review"):
+                    verify_pair()
             original = path.read_bytes()
             record = json.loads(original)
             for key in ("inventory_sha256", "review_sha256", "default_fit"):
@@ -246,13 +259,58 @@ class VerificationTests(unittest.TestCase):
                 path.touch()
             stage.assert_not_called()
 
-    def test_paired_session_needs_four_well_formed_digests_before_loading(self):
+    def test_replay_opens_regular_adapter_files_once_before_the_pinned_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "model"
+            directory.mkdir()
+            args = Namespace(size="e2b", adapter=directory, expected_sha256="d" * 64)
+            names = ("adapter.json", "adapter.safetensors")
+            for name in names:
+                (directory / name).write_bytes(b"original")
+
+            seen = []
+
+            def load(local):
+                seen.append(local.adapter)
+                self.assertNotEqual(local.adapter, directory)
+                for name in names:
+                    (directory / name).write_bytes(b"replaced")
+                    self.assertEqual((local.adapter / name).read_bytes(), b"original")
+                return "checked"
+
+            with patch.object(infer, "_load", side_effect=load):
+                self.assertEqual(infer.load_pinned(args, regular_files=True), "checked")
+            self.assertFalse(seen[0].exists())
+            self.assertEqual(args.adapter, directory)
+            with patch.object(infer, "_load") as load:
+                for name in names:
+                    path = directory / name
+                    path.rename(root / name)
+                    path.symlink_to(root / name)
+                    with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                        infer.load_pinned(args, regular_files=True)
+                    path.unlink()
+                    os.mkfifo(path)
+                    with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                        infer.load_pinned(args, regular_files=True)
+                    path.unlink()
+                    (root / name).rename(path)
+                alias = root / "alias"
+                alias.symlink_to(directory, target_is_directory=True)
+                args.adapter = alias
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    infer.load_pinned(args, regular_files=True)
+                load.assert_not_called()
+
+    def test_paired_session_checks_four_digests_and_supplement_before_loading(self):
         args = Namespace(size="e2b", adapter=Path("local"), expected_sha256="f" * 64)
         good = {
             "train_sha256": "a" * 64,
             "validation_sha256": "b" * 64,
             "review_sha256": "c" * 64,
             "validation_review_sha256": "d" * 64,
+            "supplement": supplement.lineage(),
         }
         with patch.object(infer, "load_pinned") as load:
             for bad in (
@@ -261,6 +319,8 @@ class VerificationTests(unittest.TestCase):
                 {"train_sha256": "a" * 64},
                 good | {"other": "a" * 64},
                 good | {"review_sha256": None},
+                {k: v for k, v in good.items() if k != "supplement"},
+                good | {"supplement": {}},
                 good | {"validation_sha256": "g" * 64},
             ):
                 with (
@@ -276,6 +336,7 @@ class VerificationTests(unittest.TestCase):
             "validation_sha256": "b" * 64,
             "review_sha256": "c" * 64,
             "validation_review_sha256": "d" * 64,
+            "supplement": supplement.lineage(),
         }
         for size in ("e2b", "mbert", "270m"):
             for valid in (True, False):
@@ -317,6 +378,7 @@ class VerificationTests(unittest.TestCase):
             "validation_sha256": "b" * 64,
             "review_sha256": "c" * 64,
             "validation_review_sha256": "d" * 64,
+            "supplement": supplement.lineage(),
         }
         args = Namespace(
             size="e2b",
@@ -333,6 +395,14 @@ class VerificationTests(unittest.TestCase):
             {"experiment": expected | {"train_sha256": "c" * 64}},
             {"experiment": {"train_sha256": "a" * 64}},
             {"experiment": expected | {"validation_review_sha256": "1" * 64}},
+            {"experiment": {k: v for k, v in expected.items() if k != "supplement"}},
+            {
+                "experiment": expected
+                | {
+                    "supplement": supplement.lineage()
+                    | {"files": {supplement.LEDGER.name: "0" * 64}}
+                }
+            },
             {"experiment": {k: v for k, v in expected.items() if k != "review_sha256"}},
         ):
             model = Mock()

@@ -30,7 +30,7 @@ The default expanded training split contains 12,906 fictional paragraphs and {{s
 
 The format is `anonymini-mbert-cased-bio-v1`. The SHA-256 of `adapter.safetensors` is `{{artifact}}`. Check against an independent trusted copy. `adapter.json` contains the fit history and input digests. `evaluation.json` records the reloaded adapter's results, source revision and implementation digest `{{implementation}}`. The results use the key `mbert` for this detector with the rules.
 
-`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and verifies training, validation and both default review digests in the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
+`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and checks training and validation digests, both original review digests and the supplemental training review and source files against the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
 
 ## Replay offline
 

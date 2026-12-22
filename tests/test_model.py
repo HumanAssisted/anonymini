@@ -18,7 +18,7 @@ class CodeProvenanceTests(unittest.TestCase):
 
         root = Path(__file__).resolve().parents[1]
         evidence = code_provenance()
-        for folder in ("anonymini", "research"):
+        for folder in ("anonymini", "research", "evaluation"):
             files = {p.relative_to(root).as_posix() for p in (root / folder).glob("*.py")}
             self.assertFalse(files - evidence["files"].keys())
         self.assertEqual(evidence["sha256"], digest(evidence["files"]))
@@ -265,12 +265,20 @@ class LocalGemmaTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(self.model, "save", side_effect=simulate_corruption),
-            patch("anonymini.model.load_with_manifest", side_effect=use_loaded_original),
+            patch.object(self.model, "save", side_effect=simulate_corruption) as save,
+            patch("anonymini.model.load_with_manifest", side_effect=use_loaded_original) as opened,
             patch("evaluation.report.replay") as replay,
         ):
             with self.assertRaisesRegex(Reject, "incompatible_adapter"):
-                model(Path(tmp) / "model", adapter, ids, expected_sha256=self.meta["sha256"])
+                model(
+                    Path(tmp) / "model",
+                    adapter,
+                    ids,
+                    expected_sha256=self.meta["sha256"],
+                    code="a" * 40,
+                )
+            save.assert_called_once()
+            self.assertEqual(opened.call_count, 2)
             replay.assert_not_called()
 
     def test_cpu_wheel_suffix_keeps_release_pins(self):

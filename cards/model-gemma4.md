@@ -28,7 +28,7 @@ The training split contains 12,906 fictional paragraphs in English, Swedish and 
 
 The adapter format is `anonymini-gemma4-e2b-bio-v1`. `adapter.safetensors` contains only trainable tensors. Its SHA-256 is `{{artifact}}`. Check this against an independent trusted copy. `adapter.json` records the training history, input digests, label order and runtime versions. `evaluation.json` includes the reloaded adapter's scores and the checksums of the Python files for the experiment. The combined implementation digest is `{{implementation}}`.
 
-`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and verifies training, validation and both default review digests in the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
+`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and checks training and validation digests, both original review digests and the supplemental training review and source files against the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
 
 ## Replay locally
 

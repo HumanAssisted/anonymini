@@ -41,16 +41,10 @@ def experiment_provenance():
     files.update(
         (name, source_checksum(root / name))
         for name in (
-            "research/scale.py",
             "research/train-review.jsonl",
             "research/validation-review.jsonl",
             "research/supplement-review.jsonl",
             "research/dialogue-review.jsonl",
-            "research/resources.py",
-            "evaluation/field.py",
-            "evaluation/experiment.py",
-            "evaluation/hardware.py",
-            "evaluation/sources.py",
             "evaluation/sources.json",
         )
     )
@@ -63,7 +57,7 @@ def code_provenance():
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
         "research": "__init__ adaptation bindings binding_training disputes export_rust roles role_training blend contextual edge privacy reasons context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 mbert qwen release verify infer",
-        "evaluation": "__init__ binding_scores binding_overlap dispute_overlap dispute_scores fresh frontier frontier_stats sources role_overlap report score utility validation pairs stress field hardware diagnostics ownership overlap attribution contextual decoding challengers objects narratives",
+        "evaluation": "__init__ attribution binding_overlap binding_scores challengers compare contextual decoding diagnostics dispute_overlap dispute_scores experiment field fresh fresh_stats frontier frontier_stats hardware narratives native objects overlap ownership pairs performance privacy_compare report role_overlap role_replay sample_compare score sensitivity sources startup stratified stress utility validation",
     }
     values = {
         f"{package}/{module}.py": source_checksum(root / package / f"{module}.py")
