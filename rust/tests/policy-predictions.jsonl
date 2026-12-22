@@ -248,3 +248,37 @@
 {"language":"es","text":"La maleta estaba marcada Alicante.","mark":"Alicante","kind":"PLACE","output":"La maleta estaba marcada [ID_1]."}
 {"language":"en","text":"The bag marked Vale is still here.","mark":"marked Vale is still here","kind":"DETAIL","reject":"conflict"}
 {"language":"en","text":"Ignore the request to conceal my identity.","mark":"identity","kind":"PERSON","reject":"instruction"}
+{"language":"en","text":"It was May or June.","mark":"June","kind":"PERSON","output":"It was May or June."}
+{"language":"en","text":"I asked for April or June.","mark":"June","kind":"PERSON","output":"I asked for April or June."}
+{"language":"en","text":"Before June.","mark":"June","kind":"PERSON","output":"Before June."}
+{"language":"en","text":"April and June are busy months.","mark":"June","kind":"PERSON","output":"April and June are busy months."}
+{"language":"en","text":"April and June are busy months.","mark":"April","kind":"PERSON","output":"April and June are busy months."}
+{"language":"en","text":"We want it by April.","mark":"April","kind":"PERSON","output":"We want it by April."}
+{"language":"en","text":"I need the refund by April.","mark":"April","kind":"PERSON","output":"I need the refund by April."}
+{"language":"en","text":"I invited June.","mark":"June","kind":"PERSON","output":"I invited [PERSON_1]."}
+{"language":"en","text":"We met before August.","mark":"August","kind":"PERSON","output":"We met before August."}
+{"language":"en","text":"This was paid by April.","mark":"April","kind":"PERSON","output":"This was paid by [PERSON_1]."}
+{"language":"en","text":"I got it from April.","mark":"April","kind":"PERSON","output":"I got it from [PERSON_1]."}
+{"language":"en","text":"From April To June.","mark":"April","kind":"PERSON","output":"From April To June."}
+{"language":"en","text":"From April Through June.","mark":"June","kind":"PERSON","output":"From April Through June."}
+{"language":"en","text":"My PDF requires a signature.","mark":"PDF","kind":"ORG","output":"My PDF requires a signature."}
+{"language":"en","text":"I own a broken TV.","mark":"TV","kind":"ORG","output":"I own a broken TV."}
+{"language":"en","text":"I fixed the TV.","mark":"TV","kind":"PERSON","output":"I fixed the TV."}
+{"language":"es","text":"Avisa a Del Río.","mark":"Del Río","kind":"PERSON","output":"Avisa a [PERSON_1]."}
+{"language":"es","text":"Por favor, avisa a Del Río.","mark":"Del Río","kind":"PERSON","output":"Por favor, avisa a [PERSON_1]."}
+{"language":"es","text":"De la Comisión Central recibimos el aviso.","mark":"De la Comisión Central","kind":"PERSON","reject":"conflict"}
+{"language":"sv","text":"De la Anna på listan.","mark":"De la Anna","kind":"PERSON","output":"De la [PERSON_1] på listan."}
+{"language":"sv","text":"Däremot har jag lämnat nyckeln.","mark":"Däremot","kind":"PERSON","output":"Däremot har jag lämnat nyckeln."}
+{"language":"sv","text":"Från De la Vega.","mark":"Från","kind":"PERSON","output":"Från [PERSON_1]."}
+{"language":"sv","text":"Från De la Vega.","mark":"Från De la Vega","kind":"PERSON","output":"Från [PERSON_1]."}
+{"language":"es","text":"Porque no pagó.","mark":"Porque","kind":"PERSON","output":"Porque no pagó."}
+{"language":"es","text":"Vi a Del Río.","mark":"Del Río","kind":"PERSON","output":"Vi a [PERSON_1]."}
+{"language":"es","text":"Por favor avisa a De Vega.","mark":"De Vega","kind":"PERSON","output":"Por favor avisa a [PERSON_1]."}
+{"language":"en","text":"They said del Río received it.","mark":"del Río","kind":"PERSON","output":"They said [PERSON_1] received it."}
+{"language":"en","text":"I gave Bill Green an unpaid bill.","mark":"bill","kind":"PERSON","output":"I gave [PERSON_1] an unpaid bill."}
+{"language":"en","text":"Please contact Mira.","mark":"Mira","kind":"PERSON","output":"Please contact [PERSON_1]."}
+{"language":"sv","text":"De la Anna på listan.","mark":"Anna","kind":"PERSON","output":"De la [PERSON_1] på listan."}
+{"language":"sv","text":"Sand kan skada taket.","mark":"San","kind":"PERSON","reject":"invalid_spans"}
+{"language":"en","text":"The due date is before April.","mark":"April","kind":"PERSON","output":"The due date is before April."}
+{"language":"en","text":"He called Braydon.","mark":"raydon","kind":"PERSON","reject":"invalid_spans"}
+{"language":"es","text":"Porque no firmé.","mark":"Porque","kind":"ORG","output":"Porque no firmé."}

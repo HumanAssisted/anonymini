@@ -706,7 +706,7 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 82);
+        assert_eq!(p.seeds.len(), 85);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "EVENT" && rule.full("la Feria de los Faroles").unwrap_or(false)
         }));

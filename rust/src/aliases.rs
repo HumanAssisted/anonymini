@@ -130,6 +130,14 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
         }
     }
     // Build compound surname aliases before visiting partial mentions.
+    let mut mentions = values.clone();
+    if sv {
+        for t in &view.turns {
+            for m in p.regex["PROPER"].all(&t.text)? {
+                mentions.insert(clean(m.as_str()));
+            }
+        }
+    }
     let mut families = HashSet::new();
     for name in &values {
         let actor = name
@@ -140,21 +148,20 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             let family = crate::policy::field(&found, "family")?.as_str();
             let family = family
                 .strip_suffix('s')
-                .filter(|stem| possessives.contains(actor) && values.contains(*stem))
+                .filter(|stem| {
+                    possessives.contains(actor)
+                        && (values.contains(*stem)
+                            || stem
+                                .rsplit(' ')
+                                .next()
+                                .is_some_and(|last| mentions.contains(last)))
+                })
                 .unwrap_or(family);
             families.insert(family.to_owned());
             people
                 .entry(family.into())
                 .or_default()
                 .insert(actor.to_owned());
-        }
-    }
-    let mut mentions = values.clone();
-    if sv {
-        for t in &view.turns {
-            for m in p.regex["PROPER"].all(&t.text)? {
-                mentions.insert(clean(m.as_str()));
-            }
         }
     }
     let mut stems = HashSet::new();
@@ -238,17 +245,18 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             let name = key(raw);
             if view.language == "en"
                 && p.regex["EN_DUAL"].full(&name)?
-                && p.regex["EN_CALENDAR"].has(&clean(&text[..m.start]))?
+                && crate::rules::calendar_use(p, text, m.start, m.name_end)?
             {
+                if rx!(r"\b(?:sent|forwarded|transferred|handed|paid|passed|delivered)\b[^.!?]{0,48}\bfrom +(?:[a-z]+ +to +)?$").has(&clean(&text[..m.start]))?{
+                    return Err("ambiguous");
+                }
                 continue;
             }
             if view.language == "en" && raw.chars().all(char::is_lowercase) {
                 let prior = clean(&text[..m.start]);
                 if (name == "al" && rx!(r"\bet +$").has(&prior)?)
                     || (name == "min" && rx!(r"\b(?:a|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|per|few|\d+) +$").has(&prior)?)
-                    || (matches!(name.as_str(), "den" | "page" | "bill" | "rose")
-                        && rx!(r"\b(?:the|this|that|a|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$")
-                            .has(&prior)?)
+                    || crate::rules::ordinary_noun(&prior,&name)?
                 {
                     continue;
                 }

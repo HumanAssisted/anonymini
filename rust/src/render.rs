@@ -282,6 +282,10 @@ impl<'a> Renderer<'a> {
             "DETAIL" => detail_kind(p, original, self.lang)?.to_owned(),
             _ => kind.to_owned(),
         };
+        if kind == "EVENT" && self.lang == "es" {
+            value =
+                rx!(r"^el +(?=(?:festival|desfile|carnaval) +(?:de |del ))").replace(&value, "")?;
+        }
         let mut suffix = "";
         match label.as_str() {
             "PERSON" => {
@@ -876,7 +880,7 @@ mod tests {
         }
         let p = policy()?;
         let rows = include_str!("../tests/policy-predictions.jsonl");
-        assert_eq!(rows.lines().count(), 250);
+        assert_eq!(rows.lines().count(), 284);
         for (i, line) in rows.lines().enumerate() {
             let case: Probe = serde_json::from_str(line).map_err(|_| "fixture")?;
             let start = case.text.find(&case.mark).ok_or("offset")?;

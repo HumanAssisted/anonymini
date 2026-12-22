@@ -106,7 +106,9 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
         && p.regex["CLAUSE_START"].has(before)?
         && (p.regex["SWEDISH_SUBJECT"].full(s.source(text))?
             && p.regex["PERSON_VERB"].begins(&text[s.end..])?
-            || !s.source(text).contains(' ') && p.regex["SV_WEATHER"].begins(&text[s.start..])?))
+            || !s.source(text).contains(' ')
+                && text[s.end..].starts_with(' ')
+                && p.regex["SV_WEATHER"].begins(&text[s.start..])?))
 }
 
 /// Phrases with a bounded, non-personal language or commodity context.
@@ -152,6 +154,26 @@ pub(crate) fn hans_actor(p: &Policy, tail: &str) -> Checked<bool> {
     Ok(p.regex["HANS_SUBJECT"].begins(tail)? || p.regex["PERSON_VERB"].begins(tail)?)
 }
 
+pub(crate) fn ordinary_noun(prior: &str, word: &str) -> Checked<bool> {
+    Ok(matches!(word,"den"|"page"|"bill"|"rose") && rx!(r"\b(?:the|this|that|an?|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$").has(prior)?)
+}
+
+pub(crate) fn calendar_use(p: &Policy, text: &str, a: usize, b: usize) -> Checked<bool> {
+    let value = clean(&text[a..b]);
+    let before = clean(&text[..a]);
+    let after = clean(&text[b..]);
+    if matches!(value.as_str(), "may" | "will")
+        && rx!(r"^ +(?:i|we|you|they|he|she|it)\b").has(&after)?
+    {
+        return Ok(true);
+    }
+    if value == "will" || p.regex["EN_REPORTS"].begins(&text[b..])? {
+        return Ok(false);
+    }
+    Ok(p.regex["EN_CALENDAR"].has(&before)? || p.regex["EN_MONTH_USE"].begins(&text[b..])?
+        || rx!(r"^ +(?:or|and|until|through|to) +(?:january|february|march|april|may|june|july|august|september|october|november|december)\b").has(&after)? && rx!(r"\b(?:was|is|for|from|between|by) +$").has(&before)?)
+}
+
 fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
     let mut verbs = std::collections::BTreeSet::new();
     let mut actors = std::collections::BTreeSet::new();
@@ -183,7 +205,13 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
                 || p.regex["EN_TRANSFER"].has(&text[..s.start])?
                     && p.regex["EN_RECIPIENT"].begins(&text[end..])?
                 || rx!(r"\b(?:saw|from) +$").has(&clean(&text[..s.start]))?
-                    && p.regex["PROPER"].begins(text[end..].trim_start_matches(' '))?);
+                    && p.regex["PROPER"]
+                        .prefix_groups(text[end..].trim_start_matches(' '))?
+                        .is_some_and(|following| {
+                            following
+                                .get(0)
+                                .is_some_and(|word| !p.non_names.contains(&clean(word.as_str())))
+                        }));
         if verbs.contains(&s.start)
             || (p.non_names.contains(&value)
                 && !dual
@@ -261,7 +289,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
             s.kind="PLACE";
         } else if !(relative_subject || hans || actors.contains(&s.start)
                 || (lang=="en" && (
-                    p.regex["EN_DUAL"].full(s.source(text))? && (p.regex["EN_ADDRESS"].has(prior)? || p.regex["EN_REPORTS"].begins(tail)? || p.regex["EN_TRANSFER"].has(prior)? && p.regex["EN_RECIPIENT"].begins(tail)?)
+                    p.regex["EN_ADDRESS"].has(prior)? || rx!(r"\bsaw +$").has(&before)? && rx!(r"^(?:[.?!]|$| +(?:yesterday|today|again|outside|at|near)\b)").has(tail)? || p.regex["EN_TRANSFER"].has(prior)? && p.regex["EN_RECIPIENT"].begins(tail)? || p.regex["EN_DUAL"].full(s.source(text))? && p.regex["EN_REPORTS"].begins(tail)?
                     || p.regex["EN_QUERY"].has(prior)? && p.regex["EN_REQUEST"].begins(tail)?))
                 || p.local("ACTOR_CUE",lang)?.has(&lead)?
                 || p.local("ACTOR_TAIL",lang)?.begins(tail)?
@@ -451,6 +479,12 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
         }
     }
     for s in distinctive(p, text, lang)? {
+        if lang == "sv"
+            && clean(s.source(text)).starts_with("den ")
+            && rx!(r"\bvan +$").has(&clean(&text[..s.start]))?
+        {
+            continue;
+        }
         // Promote only an exact, single mark such as a city name on a bag.
         let mut hits = found.iter().enumerate().filter(|(_, v)| v.overlaps(&s));
         if let Some((index, old)) = hits.next() {

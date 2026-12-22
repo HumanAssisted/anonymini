@@ -662,10 +662,10 @@ _ITEM_USE = {
     )
     for lang, (owner, predicate) in {
         "en": (
-            r"my|your|our|his|her|their|bought +a +new|(?:the|a)(?= +\w+ +\w)",
+            r"(?:my|your|our|his|her|their|the|a)(?: +(?:new|old|broken|damaged|used|missing))?",
             r"has +(?:a|an|broken|stopped)|broke|stopped|arrived|"
             r"(?:won['’]t|will +not) +(?:start|open|turn +on|work)|"
-            r"needs +(?:(?:a|an) +)?(?:repair|repairs|signature|service|replacement)|"
+            r"(?:needs|requires) +(?:(?:a|an) +)?(?:repair|repairs|signature|service|replacement)|"
             r"is +(?:broken|damaged|blue|red|black|white|green|missing)",
         ),
         "sv": (
@@ -900,7 +900,7 @@ DURATION_ID = re.compile(rf"(?:{_ACCOUNT_CUE}|{_ID_CUE})$", re.I)
 # Give a complete alphanumeric identifier precedence over its apparent
 # currency prefix. Leave numeric amounts, grouping and dotted addresses to
 # the unit-aware patterns before checking digit-only accounts and IDs.
-_CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}}(?: (?:de )?|(?:st|nd|rd|th)? +of +)(?:{MONTH})(?: (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
+_CALENDAR = rf"\b(?:\d{{4}}[-/.]\d{{1,2}}[-/.]\d{{1,2}}|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}|(?:{MONTH}) \d{{4}}|(?:{MONTH}) \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?|\d{{1,2}}(?: (?:de )?|(?:st|nd|rd|th)? +of +)(?:{MONTH})(?:,? (?:de )?\d{{4}})?|{DAY}|\d{{1,2}}:\d{{2}}(?: ?[ap]m)?)\b"
 # An explicit code wins even when it happens to look like a date.
 _EXPLICIT = rf"(?:(?: number| no\.?| nr)(?: is| är| es)?{_SEPARATOR}|(?: is| är| es)? *[#:][ :#-]*)"
 _NOT_TIME = rf"(?!(?:\d{{1,2}}{RANGE_CONNECTOR})?(?:{_CALENDAR})(?!-)|(?:\d+ *(?:[-–—]|to|till|a|or|eller|o) *)?{DURATION}\b)"
@@ -956,7 +956,7 @@ EN_HOLDER = re.compile(
 ACTOR_CUE = {
     "en": re.compile(r"\b(?:(?:ran|bumped|run|bump) +into|told) +$"),
     "sv": re.compile(
-        r"\b(?:(?:träffade|mötte) +en|ringde(?: +[^\W\d_]+ +i +stället +för)?|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
+        r"\b(?:(?:träffade|mötte) +en|ringde(?:(?: +[^\W\d_]+){1,5} +i +stället +för)?|tillhör(?:de)? +(?:den|det|de)(?:(?: +[^\W\d_]+){1,5} +eller)?) +$"
     ),
     "es": re.compile(
         r"\b(?:dijo|preguntó|respondió|contestó|escribió|(?:me|le|nos) +(?:avisó|llamó|prometió)) +$"
@@ -1137,6 +1137,21 @@ PATTERNS = [
         rf"\b(?:returned|borrowed|bought|taken|damaged|packed|delivered|collected) +by +(?P<value>(?-i:(?:{NAME_JOIN} +)?{NAME}))\b",
     ),
     # A named public event and a compound surname can share a connector.
+    # At a clause boundary "De la" can start a Swedish action or a
+    # Spanish prepositional phrase. Keep the verb or preposition intact.
+    (
+        "PERSON",
+        rf"(?-i:\bDe +la +(?P<value>{NAME}))(?= +(?:(?:bok|brev|jacka|kuvert|väska|nycklar) +)?(?:på|i|vid|under|över|till|bland|som|först|sist)\b)",
+    ),
+    (
+        "ORG",
+        rf"\bde +la +(?-i:(?P<value>(?:Junta|Comisión|Oficina|Asociación|Fundación|"
+        rf"Universidad|Agencia|Cooperativa|Federación|Secretaría) +(?:(?:de +(?:la +)?|del +))?{CAP}(?: +{CAP})?))\b",
+    ),
+    (
+        "PERSON",
+        rf"\b(?:vi|avisa|avisé|avise|llamé|llama|invité|conocí|dile) +a +(?P<value>(?-i:del? +{CAP}))\b",
+    ),
     # Capture the complete title before considering possible name parts.
     (
         "EVENT",
@@ -1387,7 +1402,7 @@ Quién Quien Quiénes Quienes Qué Cuál Cuáles Cómo Dónde Cuándo Cuánto Cu
 Skriv Ring Sedan Har Är För Till El La Los Las Mi Mis Me Soy Un Una Nos Es En Por Si No Yo
 Tengo Usted Como Para Su Desde Al Dile Señor Señora Puede Puedo Manda
 Without Sin Utan Nobody Somebody Anyone Everyone Anybody Everybody Never None Nothing Both All Someone Ours Her Him Myself Another
-According Once After Until Even Though Whether Because Only While Whereas Unless Earlier Later
+According Once After Until Through Even Though Whether Because Only While Whereas Unless Earlier Later
 Hyresvärden Färgen Personalen När Enligt Tiden Hälsa Efter Innan Nu Omkring Fråga När Då Vid Angående
 Ese Esa Esas Esos Este Esta Estos Estas Esto Eso Aquella Aquel Cuando Según Fue Antes Después Dijo Señorita Además Ayer Desde Mientras Aunque Tras Pregunta Gracias
 Ingen Ingenting Någon Inga Aldrig Inte Han Hon Hen De Ni Jag Alla Båda Aldrig Vi Varken Endast
@@ -1470,15 +1485,18 @@ ES_USE = re.compile(
 ES_USE_ACTOR = re.compile(rf" +(?:(?:no|nunca) +)?(?-i:usa){ES_USE.pattern}", re.I)
 ES_USE_PRONOUN = re.compile(r"\b(?:lo|la|los|las) +$", re.I)
 PROPER = re.compile(rf"\b{CAP}\b")
-FAMILY_LEAD = re.compile(rf"{DOUBLE_JOIN} +{CAP}\b")
-NAME_GAP = re.compile(rf" +(?:{NAME_JOIN} +)?")
+FAMILY_LEAD = re.compile(rf"(?:{DOUBLE_JOIN}|[Dd]el?) +{CAP}\b")
+NAME_GAP = re.compile(rf" +(?:(?:{NAME_JOIN}|Del?) +)?")
 # A calendar word may be a given name. Require a clear person use.
 # A name containing a consent cue such as May still goes through PROTECTED.
 EN_DUAL = re.compile(r"April|May|June|August|Will", re.I)
 EN_CALENDAR = re.compile(
-    r"\b(?:in|during|throughout|last|next|early|late|month +of|beginning +of|end +of|"
+    r"\b(?:(?:was|is|for|from|by|between) +(?:january|february|march|april|may|june|july|august|september|october|november|december) +(?:and|or|through|to|until) +$|"
+    r"(?:in|during|throughout|last|next|early|late|until|before|after|since|through|"
+    r"(?:pay|due|finish|arrive|ready|deliver|return|completed|complete|check|cheque|receipt|payment|refund|delivery|reply|it|done|meeting +is) +by|"
+    r"month +of|beginning +of|end +of|"
     r"\d{1,2}(?:(?:st|nd|rd|th)? +of)?) +"
-    r"(?:(?:january|february|march|april|may|june|july|august|september|october|november|december) +(?:and|or|through|to) +)?$"
+    r"(?:(?:january|february|march|april|may|june|july|august|september|october|november|december) +(?:and|or|through|to|until) +)?$)"
 )
 # Require a capitalized first addressee. 'I met in April and June'
 # contains two months, while 'I met April and June' can name two people.
@@ -1493,7 +1511,8 @@ EN_ADDRESS = re.compile(
 EN_TRANSFER = re.compile(r"\b(?:sent|gave|handed|showed|promised|forwarded|offered|owed) +$", re.I)
 EN_RECIPIENT = re.compile(r" +(?:an?|the|this|that|my|our|your|her|his|their|another) +", re.I)
 EN_MONTH_USE = re.compile(
-    r" +(?:as +(?:a|the|our) +(?:new +|better +)?(?:date|month|deadline)|(?:was|is|looks) +(?:a +)?(?:better|hot|cold|too +(?:late|early)))\b",
+    r" +(?:(?:(?:or|and) +(?:april|may|june|august) +)?are +(?:busy +|good +|bad +)?months|"
+    r"as +(?:a|the|our) +(?:new +|better +)?(?:date|month|deadline)|(?:was|is|looks) +(?:a +)?(?:better|hot|cold|too +(?:late|early)))\b",
     re.I,
 )
 EN_REPORTS = re.compile(
@@ -1516,7 +1535,7 @@ OPENERS = {
         rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}|"
         r"todavía|todavia|aún|aun|ya|ahora|primero|aquí|aqui|sí|incluso|pero|"
         r"tampoco|jamás|jamas|entonces|ayer|después|finalmente|últimamente|recién|"
-        r"luego|antes|nunca|porqué|quizá|quizás|apenas|casi|allí|así"
+        r"luego|antes|nunca|porqu[eé]|quizá|quizás|apenas|casi|allí|así"
     ),
 }
 # "Min TV" and "Mi Toyota" alone do not establish a new person.
@@ -1610,6 +1629,7 @@ def role_subject(text, span, language):
             SWEDISH_SUBJECT.fullmatch(span.source(text)) is not None
             and PERSON_VERB.match(text[span.end :]) is not None
             or " " not in span.source(text)
+            and text[span.end :].startswith(" ")
             and SV_WEATHER.match(text[span.start :]) is not None
         )
     )
@@ -1639,7 +1659,8 @@ def proper_names(text, found, language):
                 or (EN_TRANSFER.search(text[: s.start]) and EN_RECIPIENT.match(text[end:]))
                 or (
                     re.search(r"\b(?:saw|from) +$", clean(text[: s.start]))
-                    and PROPER.match(text[end:].lstrip(" "))
+                    and (following := PROPER.match(text[end:].lstrip(" ")))
+                    and clean(following[0]) not in NON_NAME_KEYS
                 )
             )
         )
@@ -1717,12 +1738,17 @@ def proper_names(text, found, language):
             or (
                 language == "en"
                 and (
-                    EN_DUAL.fullmatch(s.source(text))
-                    and (
-                        EN_ADDRESS.search(prior)
-                        or EN_REPORTS.match(text[s.end :])
-                        or (EN_TRANSFER.search(prior) and EN_RECIPIENT.match(text[s.end :]))
+                    EN_ADDRESS.search(prior)
+                    or (
+                        re.search(r"\bsaw +$", before)
+                        and re.match(
+                            r"(?:[.?!]|$| +(?:yesterday|today|again|outside|at|near)\b)",
+                            text[s.end :],
+                        )
                     )
+                    or (EN_TRANSFER.search(prior) and EN_RECIPIENT.match(text[s.end :]))
+                    or EN_DUAL.fullmatch(s.source(text))
+                    and EN_REPORTS.match(text[s.end :])
                     or EN_QUERY.search(prior)
                     and EN_REQUEST.match(text[s.end :])
                 )
@@ -1873,6 +1899,14 @@ def deterministic(text, language="en"):
                 if not any(candidate.overlaps(s) for s in found):
                     found.append(candidate)
     for start, end in distinctive_objects(text, language):
+        # "den Linds bil" may be a Swedish product expression. Inside
+        # a compound surname "van den Linds bil", den belongs to the owner.
+        if (
+            language == "sv"
+            and clean(text[start:end]).startswith("den ")
+            and re.search(r"\bvan +$", clean(text[:start]))
+        ):
+            continue
         candidate = Span(start, end, "DETAIL")
         overlaps = [s for s in found if candidate.overlaps(s)]
         if not overlaps:

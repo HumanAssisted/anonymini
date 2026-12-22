@@ -164,18 +164,17 @@ fn refine(p: &Policy, lang: &str, text: &str, s: Span) -> Checked<Option<Span>> 
     }
     if s.kind == "PERSON"
         && lang == "en"
+        && text[a..b].chars().all(char::is_lowercase)
+        && crate::rules::ordinary_noun(&clean(&text[..a]), &text[a..b])?
+    {
+        return Ok(None);
+    }
+    if s.kind == "PERSON"
+        && lang == "en"
         && text[a..b].starts_with(char::is_uppercase)
         && p.regex["EN_DUAL"].full(&text[a..b])?
     {
-        let before = clean(&text[..a]);
-        let after = clean(&text[b..]);
-        if p.regex["EN_CALENDAR"].has(&before)?
-            || p.regex["EN_MONTH_USE"].begins(&text[b..])?
-            || matches!(&text[a..b], "May" | "Will")
-                && rx!(r"^ +(?:i|we|you|they|he|she|it)\b").has(&after)?
-            || rx!(r"^ +(?:or|and) +(?:april|may|june|august)\b").has(&after)?
-                && rx!(r"\b(?:was|is|for) +$").has(&before)?
-        {
+        if crate::rules::calendar_use(p, text, a, b)? {
             return Ok(None);
         }
         return Ok(Some(Span::new(a, b, s.kind)));
@@ -332,6 +331,20 @@ fn combine(
             .copied()
             .filter(|s| s.overlaps(&pred))
             .collect();
+        if lang == "sv"
+            && hits.len() == 1
+            && hits[0].kind == "PERSON"
+            && pred.kind == "PERSON"
+            && pred.start < hits[0].start
+            && pred.end == hits[0].end
+            && matches!(
+                clean(&text[pred.start..hits[0].start]).trim(),
+                "de la" | "från"
+            )
+            && p.regex["CLAUSE_START"].has(&text[..pred.start])?
+        {
+            continue;
+        }
         let covers = |s: &Span| s.start <= pred.start && pred.end <= s.end;
         if hits.iter().any(|s| covers(s) && direct(s.kind)) {
             continue;
@@ -651,14 +664,26 @@ fn check_actor_changes(
 }
 
 fn grammatical_use(p: &Policy, text: &str, s: Span, lang: &str) -> Checked<bool> {
+    // A custom detector must not leave a partial name visible.
+    if s.kind == "PERSON"
+        && [s.start, s.end].iter().any(|&i| {
+            text[..i].ends_with(crate::schema::is_letter)
+                && text[i..].starts_with(crate::schema::is_letter)
+        })
+    {
+        return Err("invalid_spans");
+    }
     if s.kind == "AGE" && counted(p, text, s.start, s.end, lang)? {
         return Ok(true);
     }
-    if lang == "es"
+    if matches!(lang,"es"|"sv")
         && matches!(s.kind, "PERSON" | "ORG")
         && p.regex["CLAUSE_START"].has(&text[..s.start])?
         && p.local("OPENERS", lang)?.full(&clean(s.source(text)))?
-        && p.local("ACTOR_TAIL", lang)?.begins(&text[s.end..])?
+        && (p.local("ACTOR_TAIL", lang)?.begins(&text[s.end..])?
+        || lang=="es" && matches!(clean(s.source(text)).as_str(),"porque"|"porqué") && text[s.end..].starts_with(' ')
+        || lang=="sv" && rx!(r"(?i)^ +(?:har|hade|blev|är|var|vill|ville|kom|måste|ska|skulle|kan|kunde|får|fick|kräver|behöver|säger|sa)\b").has(&text[s.end..])?
+        || lang=="sv" && clean(s.source(text))=="från" && p.regex["FAMILY_LEAD"].begins(text[s.end..].trim_start_matches(' '))?)
     {
         return Ok(true);
     }

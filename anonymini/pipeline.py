@@ -42,6 +42,7 @@ from .rules import (
     EN_MONTH_USE,
     EN_NAME,
     EN_QUERY,
+    EN_REPORTS,
     EN_REQUEST,
     FAMILY_LEAD,
     GROUP,
@@ -293,6 +294,31 @@ def prefix_name(token, language):
     )
 
 
+def ordinary_noun(prior, word):
+    return word in {"den", "page", "bill", "rose"} and re.search(
+        r"\b(?:the|this|that|an?|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$",
+        prior,
+    )
+
+
+def calendar_use(text, a, b):
+    """Use the same context for a single predicted name and a later alias."""
+    before, after = clean(text[:a]), clean(text[b:])
+    if clean(text[a:b]) in {"may", "will"} and re.match(r" +(?:i|we|you|they|he|she|it)\b", after):
+        return True
+    if clean(text[a:b]) == "will" or EN_REPORTS.match(text[b:]):
+        return False
+    return bool(
+        EN_CALENDAR.search(before)
+        or EN_MONTH_USE.match(text, b)
+        or re.match(
+            r" +(?:or|and|until|through|to) +(?:january|february|march|april|may|june|july|august|september|october|november|december)\b",
+            after,
+        )
+        and re.search(r"\b(?:was|is|for|from|between|by) +$", before)
+    )
+
+
 def refine(text, s, language=None):
     """Advance offsets when trimming. Searching again can hit an earlier letter."""
     a, b = s.start, s.end
@@ -408,21 +434,19 @@ def refine(text, s, language=None):
         # Trimming a trailing clause can expose a comma or closing quote.
         b = a + len(text[a:b].rstrip(punctuation))
     value = text[a:b]
+    if (
+        s.kind == "PERSON"
+        and language == "en"
+        and value.islower()
+        and ordinary_noun(clean(text[:a]), value)
+    ):
+        return None
     if s.kind == "PERSON" and language == "sv" and (value == "Hans" or value.startswith("Hans ")):
         before = text[:a].rstrip()
         if CLAUSE_START.search(before) and not hans_actor(text, a + 4):
             raise Reject("ambiguous")
     if s.kind == "PERSON" and language == "en" and value[:1].isupper() and EN_DUAL.fullmatch(value):
-        if (
-            EN_CALENDAR.search(clean(text[:a]))
-            or EN_MONTH_USE.match(text, b)
-            or (
-                value in {"May", "Will"}
-                and re.match(r" +(?:i|we|you|they|he|she|it)\b", clean(text[b:]))
-            )
-            or re.match(r" +(?:or|and) +(?:april|may|june|august)\b", clean(text[b:]))
-            and re.search(r"\b(?:was|is|for) +$", clean(text[:a]))
-        ):
+        if calendar_use(text, a, b):
             return None
         return Span(a, b, s.kind)
     if s.kind == "PERSON" and prefix_name(value, language):
@@ -500,7 +524,7 @@ def refine(text, s, language=None):
 # A day before "may" needs a year to distinguish it from "15 may refuse".
 # Do not relax the auxiliary-verb guard on ambiguous bare phrases.
 MAY_DATE = re.compile(
-    r"(?:may +(?:\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:,? +\d{4})?)|\d{1,2} +may +\d{4}|\d{1,2}(?:st|nd|rd|th)? +of +may(?: +\d{4})?)"
+    r"(?:may +(?:\d{4}|\d{1,2}(?:st|nd|rd|th)?(?:,? +\d{4})?)|\d{1,2} +may,? +\d{4}|\d{1,2}(?:st|nd|rd|th)? +of +may(?:,? +\d{4})?)"
 )
 
 
@@ -587,6 +611,17 @@ def combine(text, seeds, predictions, *, language=None):
         if pred is None:
             continue
         overlaps = [s for s in merged if s.overlaps(pred)]
+        if (
+            language == "sv"
+            and len(overlaps) == 1
+            and overlaps[0].kind == "PERSON"
+            and pred.kind == "PERSON"
+            and pred.start < overlaps[0].start
+            and pred.end == overlaps[0].end
+            and clean(text[pred.start : overlaps[0].start]).strip() in {"de la", "från"}
+            and CLAUSE_START.search(text[: pred.start])
+        ):
+            continue
         if any(s.start <= pred.start and pred.end <= s.end and s.kind in DIRECT for s in overlaps):
             continue
         if (
@@ -831,6 +866,9 @@ def aliases(view, groups):
             ):
                 possessives.add(name)
 
+    mentions = set(values)
+    if view.language == "sv":
+        mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
     families = set()
     for name in values:
         # Bind compound surnames to the same actor as the full name
@@ -838,13 +876,14 @@ def aliases(view, groups):
         actor = name[:-1] if name in possessives and name[:-1] in values else name
         if matched := FAMILY_NAME.fullmatch(actor):
             family = matched["family"]
-            if actor in possessives and family[:-1] in values:
+            # A genitive can be the only occurrence of the full name.
+            # A surname in running text might have no independent seed.
+            if actor in possessives and (
+                family[:-1] in values or family.rsplit(" ", 1)[-1][:-1] in mentions
+            ):
                 family = family[:-1]
             families.add(family)
             people[family].add(actor)
-    mentions = set(values)
-    if view.language == "sv":
-        mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
     stems = set()
     genitives = {}
     for name in values:
@@ -904,8 +943,15 @@ def aliases(view, groups):
             if (
                 view.language == "en"
                 and EN_DUAL.fullmatch(key)
-                and EN_CALENDAR.search(clean(turn.text[: match.start()]))
+                and calendar_use(turn.text, match.start(), match.end())
             ):
+                # "from April to June" can be a transfer between people
+                # after one was introduced as an actor. Do not guess.
+                if re.search(
+                    r"\b(?:sent|forwarded|transferred|handed|paid|passed|delivered)\b[^.!?]{0,48}\bfrom +(?:[a-z]+ +to +)?$",
+                    clean(turn.text[: match.start()]),
+                ):
+                    raise Reject("ambiguous")
                 continue
             if view.language == "en" and match["name"].islower():
                 prior = clean(turn.text[: match.start()])
@@ -918,13 +964,7 @@ def aliases(view, groups):
                             prior,
                         )
                     )
-                    or (
-                        key in {"den", "page", "bill", "rose"}
-                        and re.search(
-                            r"\b(?:the|this|that|a|another|my|our|your|his|her|their) +(?:(?:final|next|last|new|old|first|previous|unpaid|original|red|white|pink|front|back|total) +)?$",
-                            prior,
-                        )
-                    )
+                    or ordinary_noun(prior, key)
                 ):
                     continue
             if view.language == "sv" and key == "bo" and match["name"].islower():
@@ -1086,6 +1126,10 @@ class Renderer:
         elif kind == "DETAIL":
             kind = detail_kind(original, LANGUAGES[self.index])
         suffix = ""
+        if kind == "EVENT" and LANGUAGES[self.index] == "es":
+            # "al" and "del" contain the article that otherwise stays
+            # inside a masculine event span. Use the same identity for both.
+            value = re.sub(r"^el +(?=(?:festival|desfile|carnaval) +(?:de |del ))", "", value)
         if kind == "PERSON":
             if value.endswith("'s"):
                 suffix = original[-2:]
@@ -1337,14 +1381,35 @@ _DAMAGE_WORDS = {
 
 
 def grammatical_use(text, span, language):
+    # Model spans align to whole words. A partial person fragment from
+    # a custom detector could otherwise expose the rest of a surname.
+    a, b = span.start, span.end
+    if span.kind == "PERSON" and (
+        a and text[a - 1 : a + 1].isalpha() or b < len(text) and text[b - 1 : b + 1].isalpha()
+    ):
+        raise Reject("invalid_spans")
     if span.kind == "AGE" and counted(text, span.start, span.end, language):
         return True
     if (
         span.kind in {"PERSON", "ORG"}
-        and language == "es"
+        and language in {"es", "sv"}
         and CLAUSE_START.search(text[: span.start])
         and OPENERS[language].fullmatch(clean(span.source(text)))
-        and ACTOR_TAIL[language].match(text, span.end)
+        and (
+            ACTOR_TAIL[language].match(text, span.end)
+            or language == "es"
+            and clean(span.source(text)) in {"porque", "porqué"}
+            and text[span.end :].startswith(" ")
+            or language == "sv"
+            and re.match(
+                r" +(?:har|hade|blev|är|var|vill|ville|kom|måste|ska|skulle|kan|kunde|får|fick|kräver|behöver|säger|sa)\b",
+                text[span.end :],
+                re.I,
+            )
+            or language == "sv"
+            and clean(span.source(text)) == "från"
+            and FAMILY_LEAD.match(text[span.end :].lstrip(" "))
+        )
     ):
         return True
     if (
