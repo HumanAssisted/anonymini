@@ -6,6 +6,7 @@ import hashlib
 import math
 import os
 import re
+import subprocess
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,19 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def card(name, **fields):
     result = (ROOT / "cards" / f"{name}.md").read_text(encoding="utf-8")
+    if name == "dataset":
+        code = fields.get("code")
+        if code is None:
+            # An unpacked source archive or dirty research tree has no verified
+            # checkout to link to. Keep the description without a stale URL.
+            fields.pop("code", None)
+            result = re.sub(
+                r"\[([^\]]+)\]\(https://github\.com/HumanAssisted/anonymini/(?:blob|tree)/\{\{code\}\}[^)]*\)",
+                r"\1",
+                result,
+            )
+        elif not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{40}", code):
+            raise Reject("source_changed")
     for key, value in fields.items():
         result = result.replace("{{" + key + "}}", str(value))
     if "{{" in result:
@@ -161,7 +175,7 @@ def bind_dataset(root, ids):
     )
 
 
-def dataset(root, *, supplement=False):
+def dataset(root, *, supplement=False, code=None):
     decision_snapshot = review_manifest()
     edition = EDITION
     extra = {}
@@ -215,6 +229,7 @@ def dataset(root, *, supplement=False):
         root / "README.md",
         card(
             "dataset",
+            code=code,
             **counts,
             reviewed=sum(counts.values()),
             disagreements=disagreements,
@@ -494,6 +509,18 @@ def staging(output, *, with_model, size="270m"):
             root.rename(output)
 
 
+def source_version():
+    """Use the same card as the paired Apache drafts in a clean checkout."""
+    if (ROOT / ".git").exists():
+        from .release import revision
+
+        try:
+            return revision()
+        except (OSError, subprocess.SubprocessError, Reject):
+            pass
+    return None
+
+
 def stage(output, adapter=None, *, supplement=False, expected_sha256=None):
     from evaluation.hardware import python_version
 
@@ -503,12 +530,15 @@ def stage(output, adapter=None, *, supplement=False, expected_sha256=None):
     elif expected_sha256 is not None:
         raise Reject("unexpected_digest")
     with staging(output, with_model=adapter is not None) as root:
-        ids = dataset(root / "dataset", supplement=supplement)
+        version = source_version()
+        ids = dataset(root / "dataset", supplement=supplement, code=version)
         checksums(root / "dataset")
         if adapter is not None:
             model(root / "model", adapter, ids, expected_sha256=expected_sha256)
             bind_dataset(root, ids)
             checksums(root / "model")
+        if version is not None and source_version() != version:
+            raise Reject("source_changed")
 
 
 if __name__ == "__main__":

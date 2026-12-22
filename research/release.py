@@ -39,6 +39,8 @@ SCOPE = (
     "cards",
     "LICENSE",
     "README.md",
+    ".gitignore",
+    "CHANGELOG.md",
 )
 
 
@@ -135,7 +137,7 @@ def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
         return load_experiment(size, directory, expected)
 
     budget(root.parent, size)
-    original, meta = load(adapter)
+    original, meta = load(Path(adapter))
     try:
         safe = experiment(meta, ids, size=size)
         original.save(root, safe)
@@ -165,11 +167,12 @@ def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
         title, origin = "multilingual BERT", "BERT Base Multilingual Cased by Google"
         # The common replay schema historically named the learned column
         # gemma. Publish the actual model name without touching example IDs.
-        for suite in report.values():
+        report = dict(report)
+        for key, suite in report.items():
             if isinstance(suite, dict) and "gemma" in suite:
                 if size in suite:
                     raise Reject("ambiguous_result")
-                suite[size] = suite.pop("gemma")
+                report[key] = {(size if k == "gemma" else k): v for k, v in suite.items()}
     write_text(root / "evaluation.json", serialized({**report, "code_revision": version}) + "\n")
     write_text(root / "README.md", text)
     write_text(root / "LICENSE", (ROOT / "LICENSE").read_text(encoding="utf-8"))
@@ -191,11 +194,14 @@ def stage(output, adapter, expected, *, size="e2b"):
     if size not in {"e2b", "mbert"}:
         raise Reject("arguments")
     require_digest(expected)
+    output, adapter = Path(output), Path(adapter)
     vacant(output)
+    if output.resolve().is_relative_to(adapter.resolve()):
+        raise Reject("overlapping_paths")
     python_version()
     version = revision()
     with staging(output, with_model=True, size=size) as root:
-        ids = dataset(root / "dataset", supplement=True)
+        ids = dataset(root / "dataset", supplement=True, code=version)
         checksums(root / "dataset")
         stage_model(root / "model", adapter, expected, ids, version, size=size)
         bind_dataset(root, ids)

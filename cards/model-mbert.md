@@ -24,7 +24,7 @@ The [multilingual BERT cased base](https://huggingface.co/google-bert/bert-base-
 
 The adapter contains {{parameters}} newly trained parameters. Rank-8 LoRA updates the query and value projections of the final three blocks. A projection, bidirectional GRU and classifier use intermediate and final states to label words in 15 span categories. Windows are bounded. Unsupported input is withheld. This custom adapter requires Anonymini, including the matching label order and policy.
 
-The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy and object configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
+The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy, objects and roles configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
 
 The format is `anonymini-mbert-cased-bio-v1`. The SHA-256 of `adapter.safetensors` is `{{artifact}}`. Check against an independent trusted copy. `adapter.json` contains the fit history and input digests. `evaluation.json` records the reloaded adapter's results, source revision and implementation digest `{{implementation}}`. The results use the key `mbert` for this detector with the rules.
 
@@ -45,9 +45,13 @@ The verifier exits with code 1 for a mismatch against a fictional example. Check
 
 ### Rust on Linux or macOS
 
-Build in the matching checkout. The runner reads the verified local weights without Python. A caller can use `Anonymizer::load_for` once and call `review` separately on each view.
+Use Rust 1.88 or newer in the matching checkout. The experimental CPU runner reads local weights without Python. Verify `ANONYMINI_BASE_MBERT`, `ADAPTER` and the expected digest independently. A caller can use `Anonymizer::load_for` once and call `review` separately on each view. Withhold the entire view on refusal. Treat output as sensitive. Keep input and output out of logs.
+
+The default build uses Accelerate on macOS and the portable CPU backend on Linux. To use a separately installed OpenBLAS on Linux, add `--no-default-features --features openblas` to the build. Keep the thread limits in effect before starting the process.
 
 ```sh
+export RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 cargo build --release --locked --manifest-path rust/Cargo.toml
 ./rust/target/release/anonymini --size mbert --base "$ANONYMINI_BASE_MBERT" \
   --adapter "$ADAPTER" --expected-sha256 {{artifact}} < examples/city.json

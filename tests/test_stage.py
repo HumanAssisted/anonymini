@@ -25,6 +25,34 @@ class DistributionTests(unittest.TestCase):
                 stage(target, expected_sha256="a" * 64)
             self.assertFalse(target.exists())
 
+    def test_dataset_links_use_only_the_clean_packaging_revision(self):
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research.pack import card, source_version
+
+        fields = {"edition": "test", "train": 2, "validation": 1, "reviewed": 3, "disagreements": 1}
+        plain = card("dataset", **fields)
+        self.assertIn("Release on hold", plain)
+        self.assertIn("Gemini 4 Neon XHigh", plain)
+        self.assertNotIn("github.com/HumanAssisted/anonymini/", plain)
+        pin = "e" * 40
+        stamped = card("dataset", code=pin, **fields)
+        self.assertIn("tree/" + pin + "/research", stamped)
+        self.assertIn("blob/" + pin + "/research/actor-rechecks.jsonl", stamped)
+        self.assertNotIn("{{", stamped)
+        with self.assertRaisesRegex(Reject, "source_changed"):
+            card("dataset", code="main", **fields)
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("research.pack.ROOT", Path(root)),
+            patch("research.release.revision", side_effect=[pin, Reject("source_changed")]),
+        ):
+            self.assertIsNone(source_version())
+            (Path(root) / ".git").touch()
+            self.assertEqual(source_version(), pin)
+            self.assertIsNone(source_version())
+
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
             ("train", TRAIN_REVIEW, 6426, 1080),

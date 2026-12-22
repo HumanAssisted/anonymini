@@ -78,6 +78,9 @@ class LocalGemmaTests(unittest.TestCase):
 
         root = Path(__file__).resolve().parents[1]
         evidence = code_provenance()
+        for folder in ("anonymini", "research"):
+            files = {p.relative_to(root).as_posix() for p in (root / folder).glob("*.py")}
+            self.assertFalse(files - evidence["files"].keys())
         self.assertEqual(evidence["sha256"], digest(evidence["files"]))
         self.assertTrue(
             {

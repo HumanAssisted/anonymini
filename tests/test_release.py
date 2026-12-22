@@ -98,12 +98,45 @@ class CardTests(unittest.TestCase):
         with patch("subprocess.check_output", side_effect=[VERSION.encode() + b"\n", b""]):
             self.assertEqual(release.revision(), VERSION)
 
+    def test_mbert_dispatch_and_overlap_rejection(self):
+        with (
+            patch(
+                "sys.argv",
+                [
+                    "release",
+                    "--size",
+                    "mbert",
+                    "--adapter",
+                    "source",
+                    "--output",
+                    "new",
+                    "--expected-sha256",
+                    PIN,
+                ],
+            ),
+            patch.object(release, "stage") as stage,
+        ):
+            release.main()
+        stage.assert_called_once_with(Path("new"), Path("source"), PIN, size="mbert")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "fit"
+            source.mkdir()
+            link = root / "alias"
+            link.symlink_to(source)
+            for dest in (source / "draft", link / "draft"):
+                with self.assertRaisesRegex(Reject, "overlapping_paths"):
+                    release.stage(dest, source, PIN, size="mbert")
+            self.assertEqual(list(source.iterdir()), [])
+
     def test_encoder_card_identifies_the_pinned_runner_and_license(self):
         sample = report()
         text = release.describe(sample, VERSION, 182, size="mbert")
         self.assertIn("google-bert/bert-base-multilingual-cased", text)
         self.assertIn("license: apache-2.0", text)
         self.assertIn("--size mbert", text)
+        self.assertIn("Rust 1.88", text)
+        self.assertIn("VECLIB_MAXIMUM_THREADS=1", text.split("### Rust")[1])
         self.assertIn("mBERT with rules, Spanish", text)
         self.assertIn("tree/" + VERSION, text)
         self.assertIn("anonymini-mbert-cased-bio-v1", text)
@@ -129,6 +162,8 @@ class CardTests(unittest.TestCase):
         self.assertIn("19,790 reviewed spans", text)
         self.assertIn("anonymini-gemma4-e2b-bio-v1", text)
         self.assertIn("README.md", release.SCOPE)
+        self.assertIn(".gitignore", release.SCOPE)
+        self.assertIn("SlotStatus::Unavailable", text)
         self.assertIn("rust", release.SCOPE)
         self.assertIn("tests", release.SCOPE)
         self.assertIn("--size e2b", text)
@@ -217,7 +252,9 @@ class DraftTests(unittest.TestCase):
             root = Path(tmp) / "model"
             adapter = Path(tmp) / "source"
             original.save.side_effect = lambda path, meta: path.mkdir()
-            release.stage_model(root, adapter, PIN, IDS, VERSION, size="mbert")
+            release.stage_model(root, str(adapter), PIN, IDS, VERSION, size="mbert")
+            self.assertIn("gemma", evidence["transfer"])
+            self.assertNotIn("mbert", evidence["transfer"])
             original.save.assert_called_once_with(root, clean)
             self.assertEqual([c.args[0].adapter for c in load.call_args_list], [adapter, root])
             self.assertTrue(
@@ -235,13 +272,81 @@ class DraftTests(unittest.TestCase):
             self.assertIn("BERT", (root / "NOTICE").read_text())
             self.assertEqual(data["code_revision"], VERSION)
 
+    def test_atomic_encoder_reload_and_rejection(self):
+        from research import mbert
+        from research.train import expanded_code
+
+        meta = manifest()
+        meta.update(base=mbert.BASE, revision=mbert.REVISION)
+        meta["experiment"].update(
+            expanded_code=expanded_code(mbert.BASE), challenger_code=mbert.implementation()
+        )
+        clean = release.experiment(meta, IDS, size="mbert")
+
+        def dataset(path, *, supplement, code):
+            self.assertEqual((supplement, code), (True, VERSION))
+            path.mkdir(parents=True)
+            (path / "review.json").write_text("{}\n")
+            return IDS
+
+        for mode, reason in [
+            ("ok", None),
+            ("digest", "checkpoint_changed"),
+            ("experiment", "checkpoint_changed"),
+            ("duplicate", "ambiguous_result"),
+            ("revision", "source_changed"),
+        ]:
+            initial, checked = Mock(), Mock()
+            initial.save.side_effect = lambda path, experiment: path.mkdir()
+            checked.adapter.return_value = {"head": Mock(numel=lambda: 901)}
+            evidence = report()
+            evidence["base_revision"] = mbert.REVISION
+            if mode == "digest":
+                evidence["adapter_sha256"] = "1" * 64
+            if mode == "duplicate":
+                evidence["transfer"]["mbert"] = {}
+            readonly = {"experiment": {} if mode == "experiment" else clean}
+            with (
+                self.subTest(mode=mode),
+                tempfile.TemporaryDirectory() as tmp,
+                patch("research.release.dataset", side_effect=dataset),
+                patch(
+                    "research.release.revision",
+                    side_effect=[VERSION, "2" * 40 if mode == "revision" else VERSION],
+                ),
+                patch("research.resources.single_job"),
+                patch("research.resources.check_pressure"),
+                patch("evaluation.diagnostics.budget"),
+                patch("evaluation.report.pin_replay"),
+                patch(
+                    "research.infer.load_pinned", side_effect=[(initial, meta), (checked, readonly)]
+                ),
+                patch("evaluation.report.replay", return_value=evidence) as replay,
+            ):
+                root = Path(tmp)
+                output = root / "draft"
+                if reason is None:
+                    release.stage(output, root / "source", PIN, size="mbert")
+                    row = json.loads((output / "model/evaluation.json").read_bytes())
+                    self.assertIn("mbert", row["transfer"])
+                    self.assertIn("  dataset.json\n", (output / "model/SHA256SUMS").read_text())
+                    self.assertTrue((output / "dataset/SHA256SUMS").is_file())
+                else:
+                    with self.assertRaisesRegex(Reject, reason):
+                        release.stage(output, root / "source", PIN, size="mbert")
+                    self.assertEqual(list(root.iterdir()), [])
+                self.assertEqual(replay.call_count, int(mode != "experiment"))
+                initial.close.assert_not_called()
+                checked.close.assert_not_called()
+
     def test_atomic_reload_and_public_card(self):
         from huggingface_hub import ModelCard
 
         meta = manifest()
         clean = release.experiment(meta, IDS)
 
-        def dataset(path, *, supplement):
+        def dataset(path, *, supplement, code):
+            self.assertEqual(code, VERSION)
             self.assertTrue(supplement)
             path.mkdir(parents=True)
             (path / "fiction").write_text("draft")
@@ -460,7 +565,7 @@ assert 'torch' not in sys.modules and 'transformers' not in sys.modules
             leaf = Path(tmp) / "absent"
             for callback in (
                 lambda: stage(leaf / "draft", Path(tmp), expected_sha256=PIN),
-                lambda: release.stage(leaf / "draft", Path(tmp), PIN),
+                lambda: release.stage(leaf / "draft", Path(tmp) / "in", PIN),
             ):
                 with self.assertRaisesRegex(SystemExit, "busy"):
                     callback()

@@ -62,8 +62,8 @@ def code_provenance():
     root = Path(__file__).resolve().parents[1]
     files = {
         "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
-        "research": "adaptation blend contextual edge privacy reasons context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 mbert qwen release verify infer",
-        "evaluation": "report score utility validation pairs stress field hardware diagnostics ownership overlap attribution contextual decoding challengers objects narratives",
+        "research": "__init__ adaptation bindings binding_training export_rust roles role_training blend contextual edge privacy reasons context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 mbert qwen release verify infer",
+        "evaluation": "__init__ binding_scores binding_overlap role_overlap report score utility validation pairs stress field hardware diagnostics ownership overlap attribution contextual decoding challengers objects narratives",
     }
     values = {
         f"{package}/{module}.py": source_checksum(root / package / f"{module}.py")
