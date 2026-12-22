@@ -48,6 +48,7 @@ dependencies = [
  "libc",
  "libm",
  "ndarray",
+ "regex",
  "rustix",
  "safetensors",
  "serde",

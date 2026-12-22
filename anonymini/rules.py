@@ -888,7 +888,8 @@ _ID_VALUE = _ACCOUNT_VALUE
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _KNOWN = "|".join(map(_place_pattern, PLACE_NAMES))
 _ROUTE_END = rf"(?=(?-i:[{UPPER}]))(?:{_LOCAL_NAMES}|{_KNOWN})"
-_NAMED_DISTRICT = "|".join(_place_pattern(s) for s in CONTEXT_DISTRICTS if " " in s)
+_NAMED_DISTRICT_NAMES = tuple(s for s in CONTEXT_DISTRICTS if " " in s)
+_NAMED_DISTRICT = "|".join(_place_pattern(s) for s in _NAMED_DISTRICT_NAMES)
 # A following title-cased word may be a family or company name. A day
 # or a first-person clause can follow a place without creating a name.
 _LOCAL_END = (
@@ -1534,9 +1535,11 @@ _SV_KNOWN_STEM = "|".join(
     if name not in COUNTRY_NAMES and not name.endswith("s") and name != "lyon"
 )
 SV_LOCAL_GENITIVES = CONTEXT_PLACES | {"lyon"}
+_SV_NAMED_GENITIVES = {clean(s) for s in _NAMED_DISTRICT_NAMES if not clean(s).endswith("s")}
 _SV_LOCAL_STEM = "|".join(
     _place_pattern(name if name.endswith("s") else name + "s")
     for name in sorted(SV_LOCAL_GENITIVES, key=lambda x: (-len(x), x))
+    if name not in _SV_NAMED_GENITIVES
 )
 SV_AREA_NOUN = re.compile(
     r" +(?:centrum|gator|hamn|kommun|kyrka|parker|station|centralstation|stadsdelar|stadshus|universitet|län)\b",

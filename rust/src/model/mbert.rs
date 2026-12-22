@@ -409,9 +409,9 @@ mod tests {
             weight: matrix(out, input, index),
             bias: Array1::from_elem(out, 0.001),
         };
-        let low = || LowRank {
-            down: matrix(RANK, TEST_WIDTH, index),
-            up: matrix(TEST_WIDTH, RANK, index + 1),
+        let low = |seed| LowRank {
+            down: matrix(RANK, TEST_WIDTH, seed),
+            up: matrix(TEST_WIDTH, RANK, seed + 1),
         };
         Block {
             query: linear(TEST_WIDTH, TEST_WIDTH),
@@ -423,8 +423,8 @@ mod tests {
             down: linear(TEST_WIDTH, 4 * TEST_WIDTH),
             last: norm(),
             update: (index >= ADAPTED).then(|| Updates {
-                query: low(),
-                value: low(),
+                query: low(index),
+                value: low(index + 2),
             }),
         }
     }
@@ -473,6 +473,15 @@ mod tests {
             assert_eq!(same, mid);
             assert!((&reduced - &last).iter().any(|v| v.abs() > 1e-6));
         }
+        // Swapping the two updates must be observable on this fixture.
+        let mut swapped = tiny_encoder();
+        for layer in &mut swapped.blocks[ADAPTED..] {
+            let delta = layer.update.as_mut().unwrap();
+            std::mem::swap(&mut delta.query, &mut delta.value);
+        }
+        let (early, changed) = swapped.forward(&ids, &sections)?;
+        assert_eq!(early, mid);
+        assert!((&changed - &last).iter().any(|v| v.abs() > 1e-6));
         for layer in &mut model.blocks[ADAPTED..] {
             assert!(layer.update.take().is_some());
         }

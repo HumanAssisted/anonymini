@@ -4,7 +4,16 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .descriptions import BRANDED, ES_COLOR, NOUNS, UPPER, detail_kind, named_item, vehicle_at
+from .descriptions import (
+    BRANDED,
+    CAPITAL,
+    ES_COLOR,
+    NOUNS,
+    UPPER,
+    detail_kind,
+    named_item,
+    vehicle_at,
+)
 from .schema import Reject, Span, checked, clean
 
 # Explicit singular references only. Pronouns do not assert a new identity.
@@ -222,7 +231,7 @@ def ordinary_reference(text, prediction, language):
         if match.start() <= prediction.start and prediction.end <= match.end():
             if prediction.kind != "DETAIL" and " " not in match[0]:
                 return False
-            if re.search(rf"[{UPPER}]", match[0][1:]):
+            if CAPITAL.search(match[0][1:]):
                 return False
             if _QUALIFIER[language].match(text, match.end()):
                 return False
@@ -554,7 +563,7 @@ def object_links(view, groups):
             ):
                 raise Reject("ambiguous")
             if ellipsis and (
-                re.search(rf"[{UPPER}]", raw[1:])
+                CAPITAL.search(raw[1:])
                 or re.match(r" *(?:, +|(?:och|eller|y|o) +)\w", text[s.end :], re.I)
                 and lang != "en"
             ):

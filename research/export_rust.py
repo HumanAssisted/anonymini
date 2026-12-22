@@ -105,6 +105,16 @@ def _sets(mapping):
     return {key: sorted(group) for key, group in mapping.items()}
 
 
+def _filter(source):
+    # The native parser also compiles every probe and fast skip with regex,
+    # which rejects all backreferences and lookaround. Flag drift at export.
+    if any(token in source for token in ("(?=", "(?!", "(?<=", "(?<!", "(?P=", "(?(")) or re.search(
+        r"\\(?:[1-9]|[kg]<)", source
+    ):
+        raise ValueError("non-regular filter")
+    return source
+
+
 def export():
     regex = {}
     localized = {}
@@ -118,7 +128,7 @@ def export():
         ),
         (
             descriptions,
-            "_ROLE PRODUCT_HEAD PRODUCT_MODIFIER SELF_DESCRIPTION _HEAD_END "
+            "_ROLE PRODUCT_HEAD PRODUCT_MODIFIER SELF_DESCRIPTION _HEAD_END CAPITAL ORNAMENT "
             "_ES_COMPOUND _CRAFT LUGGAGE _SURFACE _FEATURE RELATIVE_VERB _END INSET _DAMAGE _DECORATED "
             "_EQUIPMENT BRANDED DRIVEN DAMAGE_TAIL DAMAGE_CLAUSE RELATIVE_LINK SV_COMPOUND",
         ),
@@ -171,10 +181,9 @@ def export():
         if key == "REPUTATION":
             for exception in rules.BUSINESS:
                 probe = probe.replace(exception, "")
-        if probe == exact or "(?!" in probe or "(?=" in probe:
+        if probe == exact:
             raise ValueError("unrecognised screening pattern")
-        regex[key] = [exact, probe]
-    regex["ORNAMENT"] = rf"\b(?:{descriptions._MATERIAL}) +(?:{descriptions._ANIMAL})$"
+        regex[key] = [exact, _filter(probe)]
     regex["CURRENCY"] = _pattern(re.compile(amounts.CURRENCY, re.I))
     localized["COLOR"] = {lang: _pattern(regex) for lang, regex in references._COLOR_WORD.items()}
     # Necessary substrings, never sufficient for a match. Check these with
@@ -187,13 +196,15 @@ def export():
         ),
     }
 
+    filters = {name: _filter(pattern) for name, pattern in filters.items()}
+
     def seed(pat):
         original = _pattern(pat)
         if pat.pattern == amounts.WRITTEN_MONEY:
             # Every possible first word in the written amount, before a
             # space or hyphen. No guess of the amount length or boundaries.
             prefix = _pattern(re.compile(rf"\b(?:a|{amounts.MONEY_WORDS})[ -]", re.I))
-            return [original, prefix]
+            return [original, _filter(prefix)]
         return original
 
     payload = {
@@ -217,7 +228,7 @@ def export():
         "by_noun": descriptions.BY_NOUN,
         "nouns": sorted(descriptions.NOUNS),
         "activities": [
-            (kind, rf"^(?:att jag )?(?:{pat})\b") for kind, pat in descriptions.ACTIVITIES.items()
+            (kind, _pattern(pat)) for kind, pat in descriptions.ACTIVITY_PATTERNS.items()
         ],
         "non_objects": list(descriptions._NON_OBJECT.items()),
         "general": _sets(references._GENERAL),
@@ -242,12 +253,16 @@ def export():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--policy-only",
+        action="store_true",
+        help="skip regeneration of the two Unicode admission tables",
+    )
     args = parser.parse_args()
-    for path, data in (
-        (DESTINATION, export()),
-        (CHARACTERS, characters()),
-        (PY_CHARACTERS, characters(python=True)),
-    ):
+    files = [(DESTINATION, export())]
+    if not args.policy_only:
+        files.extend([(CHARACTERS, characters()), (PY_CHARACTERS, characters(python=True))])
+    for path, data in files:
         if args.check:
             if path.read_text(encoding="utf-8") != data:
                 raise SystemExit("Rust tables are stale. Run python -m research.export_rust.")

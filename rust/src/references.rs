@@ -50,7 +50,7 @@ pub(crate) fn ordinary_reference(p: &Policy, text: &str, s: Span, lang: &str) ->
                 return Ok(false);
             }
             let after_initial = m.as_str().chars().skip(1).collect::<String>();
-            if rx!(r"[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ]").has(&after_initial)?
+            if p.regex["CAPITAL"].has(&after_initial)?
                 || p.local("QUALIFIER", lang)?.begins(&text[m.end()..])?
             {
                 return Ok(false);
@@ -488,8 +488,7 @@ pub(crate) fn object_links(p: &Policy, view: &View, groups: &mut [Vec<Span>]) ->
                 return Err("ambiguous");
             }
             if ellipsis
-                && (rx!(r"[A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ]")
-                    .has(&raw.chars().skip(1).collect::<String>())?
+                && (p.regex["CAPITAL"].has(&raw.chars().skip(1).collect::<String>())?
                     || (lang != "en"
                         && rx!(r"(?i)^ *(?:, +|(?:och|eller|y|o) +)\w").has(&text[s.end..])?))
             {

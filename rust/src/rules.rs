@@ -329,7 +329,7 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
     let intervals = ranges(p, text)?;
     for (k, pattern, guard) in &p.seeds {
         if let Some(required) = guard
-            && !required.has(text)?
+            && !required.has(text)
         {
             continue;
         }

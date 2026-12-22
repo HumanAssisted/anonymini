@@ -1236,6 +1236,31 @@ class NativeTests(unittest.TestCase):
             with patch("sys.argv", cli), self.assertRaisesRegex(ValueError, "overlapping"):
                 performance.main()
 
+    def test_all_admitted_latin_capitals_have_the_same_case_sensitive_detector(self):
+        from anonymini.descriptions import CAPITAL
+        from anonymini.schema import safe_char
+
+        for i in range(0x2000):
+            letter = chr(i)
+            if safe_char(letter) and unicodedata.is_normalized("NFKC", letter):
+                self.assertEqual(bool(CAPITAL.fullmatch(letter)), letter.isupper(), hex(i))
+
+    def test_candidate_searches_cannot_gain_lookaround_or_backreferences(self):
+        from research.export_rust import _filter
+
+        for source in (
+            "(?<!a)b",
+            "(?<=a)b",
+            "a(?!b)",
+            "a(?=b)",
+            r"(a)\1",
+            r"(?P<x>a)(?P=x)",
+            r"(a)\k<1>",
+        ):
+            with self.assertRaisesRegex(ValueError, "non-regular"):
+                _filter(source)
+        self.assertEqual(_filter(r"\b(?:one|two)\b"), r"\b(?:one|two)\b")
+
     def test_export_matches_checked_in_policy(self):
         self.assertEqual(DESTINATION.read_text(encoding="utf-8"), export())
 

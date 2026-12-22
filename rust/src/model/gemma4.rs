@@ -530,22 +530,27 @@ mod tests {
         let (tap, no_ple) = model.forward(&ids, &sections)?;
         assert_eq!(mid, tap);
         assert_ne!(no_ple, last);
-        for disable_query in [true, false] {
-            let block = &mut model.blocks[LAYERS - 1];
-            let delta = if disable_query {
-                block.query.update.take()
-            } else {
-                block.output.update.take()
-            };
-            assert!(delta.is_some());
-            let (tap, partial) = model.forward(&ids, &sections)?;
-            assert_eq!(mid, tap);
-            assert!((&partial - &no_ple).iter().any(|v| v.abs() > 1e-6));
-            let block = &mut model.blocks[LAYERS - 1];
-            if disable_query {
-                block.query.update = delta;
-            } else {
-                block.output.update = delta;
+        // Exercise both the local and global attention shapes independently.
+        assert!(!global(ADAPTED));
+        assert!(global(LAYERS - 1));
+        for index in ADAPTED..LAYERS {
+            for disable_query in [true, false] {
+                let block = &mut model.blocks[index];
+                let delta = if disable_query {
+                    block.query.update.take()
+                } else {
+                    block.output.update.take()
+                };
+                assert!(delta.is_some());
+                let (tap, partial) = model.forward(&ids, &sections)?;
+                assert_eq!(mid, tap);
+                assert!((&partial - &no_ple).iter().any(|v| v.abs() > 1e-6));
+                let block = &mut model.blocks[index];
+                if disable_query {
+                    block.query.update = delta;
+                } else {
+                    block.output.update = delta;
+                }
             }
         }
         Ok(())

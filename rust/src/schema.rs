@@ -162,7 +162,11 @@ impl View {
                 return Err("schema");
             }
             // Typed calls can bypass the JSON byte cap. Bound the scan first.
-            if t.text.len() > MAX_BYTES {
+            // Python checks the code point bound before reporting an empty
+            // typed turn. Keep the raw JSON cap in bytes at the parser.
+            if t.text.len() > 4 * MAX_BYTES
+                || (t.text.len() > MAX_BYTES && t.text.chars().count() > MAX_BYTES)
+            {
                 return Err("size");
             }
             if t.text
@@ -302,6 +306,10 @@ mod tests {
         view.turns[0].text = " ".repeat(MAX_CHARS + 1);
         assert_eq!(view.validate(), Err("schema"));
         view.turns[0].text = " ".repeat(MAX_BYTES + 1);
+        assert_eq!(view.validate(), Err("size"));
+        view.turns[0].text = "\u{3000}".repeat(MAX_BYTES / 2);
+        assert_eq!(view.validate(), Err("schema"));
+        view.turns[0].text = "\u{3000}".repeat(MAX_BYTES + 1);
         assert_eq!(view.validate(), Err("size"));
         view.turns[0].text = "å".repeat(MAX_CHARS + 1);
         assert_eq!(view.validate(), Err("size"));

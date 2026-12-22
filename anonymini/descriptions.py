@@ -1,11 +1,20 @@
 """Closed everyday nouns for distinctive descriptions, independent of BIO tags."""
 
 import re
+import unicodedata
 
-from .schema import Reject, clean
+from .schema import Reject, clean, safe_char
 
 # Explicit capitals for regular expressions that also run in case-sensitive groups.
-UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
+# Enumerate every stable admitted Latin capital, including letters with
+# diacritics outside Western European alphabets. Both runners use this set.
+UPPER = "A-Z" + "".join(
+    chr(i)
+    for block in (range(0xC0, 0x180), range(0x1E00, 0x1F00))
+    for i in block
+    if chr(i).isupper() and safe_char(chr(i)) and unicodedata.is_normalized("NFKC", chr(i))
+)
+CAPITAL = re.compile(rf"[{UPPER}]")
 CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
 # Accept surname particles as parts of the same name. Keeping the
 # connector inside a single slot also covers title-cased "Van Den".
@@ -170,6 +179,10 @@ _MATERIAL = (
     r"mässing|porslin|brons|glas|trä|tenn|koppar|guld|latón|porcelana|bronce|cristal|"
     r"madera|estaño|cobre|oro|plata"
 )
+ORNAMENT = re.compile(rf"\b(?:{_MATERIAL}) +(?:{_ANIMAL})$")
+ACTIVITY_PATTERNS = {
+    kind: re.compile(rf"^(?:att jag )?(?:{pattern})\b") for kind, pattern in ACTIVITIES.items()
+}
 _CRAFT = re.compile(
     rf"\b(?:{_ANIMAL}) +(?:(?:with (?:its )?wings |med vingar |con (?:las )?alas )?"
     rf"(?:made (?:of|from)|(?:gjort |gjord )?av|(?:hech[ao] )?de)) +(?:{_MATERIAL})\b"
@@ -181,12 +194,10 @@ def detail_kind(source, language):
     noun_phrase = re.sub(r"^(?:that|en|ett) +", "", value)
     head_text = _HEAD_END.split(noun_phrase, 1)[0].strip()
     sculpture = _CRAFT.search(noun_phrase)
-    if re.search(rf"\b(?:{_MATERIAL}) +(?:{_ANIMAL})$", head_text) or (
-        sculpture and sculpture.start() < len(head_text)
-    ):
+    if ORNAMENT.search(head_text) or (sculpture and sculpture.start() < len(head_text)):
         return "ORNAMENT"
-    for label, pattern in ACTIVITIES.items():
-        if re.match(rf"^(?:att jag )?(?:{pattern})\b", value):
+    for label, pattern in ACTIVITY_PATTERNS.items():
+        if pattern.match(value):
             return label
     if _EQUIPMENT[language].fullmatch(value):
         return "WORKSHOP_EQUIPMENT"

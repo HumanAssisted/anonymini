@@ -497,6 +497,12 @@ mod tests {
                     assert_eq!(backend_status(), crate::SlotStatus::Busy);
                     assert_eq!(with_blas(|_| Ok(())), Err("busy"));
                 }
+                // A warm inference reservation must not block an independent
+                // load, which can read weights without entering BLAS.
+                assert!(matches!(
+                    crate::Anonymizer::load("missing", "missing"),
+                    Err(crate::LoadError("incompatible_adapter"))
+                ));
                 assert!(matches!(
                     review(valid),
                     crate::Outcome::Abstain { reason: "busy" }
