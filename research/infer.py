@@ -100,6 +100,18 @@ def load_pinned(args):
 def model_session(args, *, expected_fit=None):
     """For a standalone CLI process. Do not mutate BLAS settings in an embedding host."""
     validate_arguments(args)
+    if expected_fit is not None:
+        keys = {"train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256"}
+        if (
+            not isinstance(expected_fit, dict)
+            or expected_fit.keys() != keys
+            or not all(
+                isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+                for value in expected_fit.values()
+            )
+        ):
+            raise Reject("dataset_mismatch")
+        expected_fit = dict(expected_fit)
     python_version()
     from .resources import THREADS, check_pressure, single_job
 

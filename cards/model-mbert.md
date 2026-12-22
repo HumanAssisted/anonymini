@@ -26,19 +26,21 @@ The [multilingual BERT cased base](https://huggingface.co/google-bert/bert-base-
 
 The adapter contains {{parameters}} newly trained parameters. Rank-8 LoRA updates the query and value projections of the final three blocks. A projection, bidirectional GRU and classifier use intermediate and final states to label words in 15 span categories. Windows are bounded. Unsupported input is withheld. This custom adapter requires Anonymini, including the matching label order and policy.
 
-The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy, objects, roles and bindings configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
+The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy, objects, roles, bindings and disputes configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
 
 The format is `anonymini-mbert-cased-bio-v1`. The SHA-256 of `adapter.safetensors` is `{{artifact}}`. Check against an independent trusted copy. `adapter.json` contains the fit history and input digests. `evaluation.json` records the reloaded adapter's results, source revision and implementation digest `{{implementation}}`. The results use the key `mbert` for this detector with the rules.
 
-`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares every file, then checks these digests against the manifest loaded with the pinned adapter. It cannot establish how someone obtained the weights.
+`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and verifies training, validation and both default review digests in the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
 
 ## Replay offline
 
-Obtain the base revision `{{base_revision}}` and install the model extras from the matching checkout. Use Python 3.11 and set `ANONYMINI_BASE_MBERT` to the pinned snapshot, `ADAPTER` to the directory containing the adapter and `DATASET` to a copy of the expanded draft with regular files.
+Obtain the base revision `{{base_revision}}` and install the model extras from the matching checkout. Use Python 3.11 and set `ANONYMINI_BASE_MBERT` to the pinned snapshot. Set `ADAPTER` and `DATASET` to the model and expanded dataset directories. Use regular local copies of both directories. Hub cache snapshots with symbolic links fail verification. Check both checksum lists against a trusted copy before using them. Run the following offline.
 
 ```sh
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
+(cd "$ADAPTER" && shasum -a 256 -c SHA256SUMS)
+(cd "$DATASET" && shasum -a 256 -c SHA256SUMS)
 python -m research.verify --dataset "$DATASET" --size mbert --adapter "$ADAPTER" \
   --expected-sha256 {{artifact}} --show
 python -m research.infer --size mbert --adapter "$ADAPTER" \

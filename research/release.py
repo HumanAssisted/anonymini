@@ -22,6 +22,7 @@ from .pack import (
     comparison,
     dataset,
     require_digest,
+    require_revision,
     staging,
     vacant,
     write_text,
@@ -124,6 +125,8 @@ def describe(report, version, parameters, *, size="e2b"):
 def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
     from evaluation.diagnostics import budget
     from evaluation.report import replay
+
+    require_revision(version)
 
     def load(directory):
         if size == "mbert":

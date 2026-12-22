@@ -358,9 +358,11 @@ After review we strengthened the override checks and stopped counting common art
 
 ### Gemma 4 and the expanded dataset
 
-The [Gemma 4 card](cards/model-gemma4.md) and [local packager](research/release.py) use the Apache 2.0 base and original synthetic training data. From a clean Git checkout and the [expanded fit](#size-and-transfer-tests), use a new destination and the independently trusted digest of the selected adapter. Keep the CPU and disk settings from the fit. The tokenizer and original base remain separate.
+The [Gemma 4 card](cards/model-gemma4.md) and [local packager](research/release.py) use the Apache 2.0 base and original synthetic training data. From a clean Git checkout and the [expanded fit](research/expanded.py), use a new destination and the independently trusted digest of the selected adapter. Set `ANONYMINI_BASE_E2B` to the pinned [Gemma 4 E2B-it snapshot](https://huggingface.co/google/gemma-4-E2B-it/tree/3e22461f65e89153144f8adb70e3b8c2cc9845a7) if it is outside the default cache. Keep the CPU and disk settings from the fit. The tokenizer and original base remain separate.
 
 ```sh
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 nice -n 19 python -m research.release --adapter artifacts/replay-expanded/e2b-1729 \
   --expected-sha256 "$SHA" --output artifacts/huggingface-e2b
 (cd artifacts/huggingface-e2b/model && shasum -a 256 -c SHA256SUMS)
@@ -378,6 +380,8 @@ This command checks the four-epoch history, reviewed inputs, training code and s
 Set `ANONYMINI_BASE_MBERT` to the pinned [base snapshot](https://huggingface.co/google-bert/bert-base-multilingual-cased/tree/3f076fdb1ab68d5b2880cb87a0886f315b8146f8). Use the unmodified four-epoch expanded adapter and its trusted checksum. The controlled continuations are research comparisons and cannot pass as the original fit.
 
 ```sh
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 nice -n 19 python -m research.release --size mbert --adapter "$MBERT_ADAPTER" \
   --expected-sha256 "$MBERT_PIN" --output artifacts/huggingface-mbert
 (cd artifacts/huggingface-mbert/model && shasum -a 256 -c SHA256SUMS)
@@ -389,6 +393,8 @@ python -m research.verify --dataset artifacts/huggingface-mbert/dataset \
 ### Gemma 3 270M research drafts
 
 ```sh
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 # Set SHA270 to the independently verified digest for this 270M fit.
 nice -n 19 python -m research.pack --adapter artifacts/experiment-1 \
   --expected-sha256 "$SHA270" --output artifacts/huggingface-v3
@@ -401,9 +407,9 @@ python -m anonymini --adapter artifacts/huggingface-v3/model \
 
 To stage the expanded data separately, run `python -m research.pack --supplement --output artifacts/expanded-data`. Add `--adapter artifacts/replay-expanded/270m-1729 --expected-sha256 "$EXPANDED_SHA270"` when staging a matching, verified 270M expanded fit. The model and training edition must match. The research 1B and E2B adapters stay outside this packaging command. Neither package contains redistributions of the external test data.
 
-The destination must be new and outside the input adapter directory. `dataset/` holds six configurations with eleven JSONL files, a card, a license, a review record and checksums. The default, coreference, privacy, roles and bindings configurations each have training and validation files. Objects has only a training file. The expanded edition contains 22,305 records including 168 conversations. `model/` holds an adapter, versioned manifest, evaluation report, card, notice, dataset digests and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
+The destination must be new and outside the input adapter directory. `dataset/` holds seven configurations with thirteen JSONL files, a card, a license, a review record and checksums. The default, coreference, privacy, roles, bindings and disputes configurations each have training and validation files. Objects has only a training file. The expanded edition contains 22,986 training and 2,031 validation paragraphs plus 168 conversations (25,185 records). `model/` holds an adapter, versioned manifest, evaluation report, card, notice, dataset digests and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
 
-Run `python -m research.verify --dataset /path/to/dataset` from the exact clean packaging revision for an expanded data check. In a source archive, include `--code-revision` with the trusted 40-character commit ID to reconstruct source links. This does not authenticate the checkout. When verifying an expanded pair, supply all three model arguments as shown above. The verifier checks `model/dataset.json` against the rebuilt inventory, `dataset/review.json` and the loaded training and validation digests before running examples. Verify an unpackaged fit separately without `--dataset`. The model digest must come from an independently trusted source.
+Run `python -m research.verify --dataset /path/to/dataset` from the exact clean packaging revision for an expanded data check. In a source archive, include `--code-revision` with the trusted 40-character commit ID to reconstruct source links. This does not authenticate the checkout. When verifying an expanded pair, supply all three model arguments as shown above. The verifier checks `model/dataset.json` against the rebuilt inventory, `dataset/review.json` and the loaded training, validation and two default review file digests before running examples. Use regular local copies for both directories. Hub cache snapshots that use symbolic links fail verification. Check downloaded checksum lists against a trusted copy before using them. The model checksum command also covers the notice, card and evaluation report. Verify an unpackaged fit separately without `--dataset`. The model digest must come from an independently trusted source.
 
 <details>
 <summary>Check all rows with the offline Hugging Face reader</summary>
@@ -428,6 +434,7 @@ tables = (
     ("objects", "objects", (192,)),
     ("roles", "roles", (2400, 432)),
     ("bindings", "bindings", (2304, 576)),
+    ("disputes", "disputes", (2304, 576)),
 )
 with TemporaryDirectory() as cache:
     for config, folder, counts in tables:

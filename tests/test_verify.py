@@ -171,6 +171,7 @@ class VerificationTests(unittest.TestCase):
 
         code = "1" * 40
         ids = {"train": "a" * 64, "validation": "b" * 64}
+        receipts = {"train-review.jsonl": "c" * 64, "validation-review.jsonl": "d" * 64}
 
         def rebuild(root, *, supplement, card_revision):
             self.assertTrue(supplement)
@@ -178,7 +179,7 @@ class VerificationTests(unittest.TestCase):
             path = root / "dataset"
             path.mkdir(parents=True)
             (path / "README.md").write_text(code)
-            (path / "review.json").write_text("decisions")
+            (path / "review.json").write_text(json.dumps({"receipts": receipts}))
             checksums(path)
             return ids
 
@@ -191,6 +192,8 @@ class VerificationTests(unittest.TestCase):
             adapter = root / "model"
             adapter.mkdir()
             path = adapter / "dataset.json"
+            for name in ("adapter.safetensors", "adapter.json"):
+                (adapter / name).touch()
 
             def verify_pair():
                 return verify.verify_dataset(root / "dataset", adapter=adapter, code_revision=code)
@@ -199,6 +202,7 @@ class VerificationTests(unittest.TestCase):
                 verify_pair()
             bind_dataset(root, ids)
             fit = {k + "_sha256": v for k, v in ids.items()}
+            fit.update(review_sha256="c" * 64, validation_review_sha256="d" * 64)
             self.assertEqual(verify_pair(), fit)
             original = path.read_bytes()
             record = json.loads(original)
@@ -216,8 +220,104 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_pair()
 
+    def test_symlinked_directories_and_model_files_fail_before_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("research.pack.stage") as stage:
+            root = Path(tmp)
+            ds, model = root / "data", root / "model"
+            ds.mkdir()
+            model.mkdir()
+            alias = root / "alias"
+            for target in (ds, model):
+                alias.symlink_to(target, target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    if target == ds:
+                        verify.verify_dataset(alias)
+                    else:
+                        verify.verify_dataset(ds, adapter=alias)
+                alias.unlink()
+            external = root / "payload"
+            external.touch()
+            for name in ("dataset.json", "adapter.json", "adapter.safetensors"):
+                path = model / name
+                path.symlink_to(external)
+                with self.assertRaises(ValueError):
+                    verify.verify_dataset(ds, adapter=model)
+                path.unlink()
+                path.touch()
+            stage.assert_not_called()
+
+    def test_paired_session_needs_four_well_formed_digests_before_loading(self):
+        args = Namespace(size="e2b", adapter=Path("local"), expected_sha256="f" * 64)
+        good = {
+            "train_sha256": "a" * 64,
+            "validation_sha256": "b" * 64,
+            "review_sha256": "c" * 64,
+            "validation_review_sha256": "d" * 64,
+        }
+        with patch.object(infer, "load_pinned") as load:
+            for bad in (
+                {},
+                [],
+                {"train_sha256": "a" * 64},
+                good | {"other": "a" * 64},
+                good | {"review_sha256": None},
+                good | {"validation_sha256": "g" * 64},
+            ):
+                with (
+                    self.assertRaisesRegex(Reject, "dataset_mismatch"),
+                    infer.model_session(args, expected_fit=bad),
+                ):
+                    self.fail("incomplete link reached replay")
+            load.assert_not_called()
+
+    def test_paired_replay_uses_checked_transformer_and_releases_disk_backed_weights(self):
+        expected = {
+            "train_sha256": "a" * 64,
+            "validation_sha256": "b" * 64,
+            "review_sha256": "c" * 64,
+            "validation_review_sha256": "d" * 64,
+        }
+        for size in ("e2b", "mbert", "270m"):
+            for valid in (True, False):
+                args = Namespace(
+                    size=size,
+                    adapter=Path("local"),
+                    expected_sha256="1" * 64,
+                    dataset=Path("data"),
+                    show=False,
+                )
+                model = Mock()
+                fit = expected if valid else expected | {"review_sha256": "9" * 64}
+                with (
+                    self.subTest(size=size, valid=valid),
+                    patch.dict(os.environ),
+                    patch.dict(sys.modules, {"evaluation.report": Mock()}),
+                    patch("research.resources.single_job"),
+                    patch("research.resources.check_pressure"),
+                    patch.object(infer, "load_pinned", return_value=(model, {"experiment": fit})),
+                    patch.object(verify, "verify_dataset", return_value=expected),
+                    patch.object(verify, "_replay", return_value={"mismatches": []}) as replay,
+                ):
+                    if valid:
+                        self.assertEqual(
+                            verify.verify(args),
+                            {"mismatches": [], "dataset_verified": True, "method": size},
+                        )
+                        replay.assert_called_once()
+                        self.assertIs(replay.call_args.args[1], model)
+                    else:
+                        with self.assertRaisesRegex(Reject, "dataset_mismatch"):
+                            verify.verify(args)
+                        replay.assert_not_called()
+                    self.assertEqual(model.close.call_count, int(size == "e2b"))
+
     def test_verify_manifest_matches_the_loaded_bytes_before_replay_and_closes(self):
-        expected = {"train_sha256": "a" * 64, "validation_sha256": "b" * 64}
+        expected = {
+            "train_sha256": "a" * 64,
+            "validation_sha256": "b" * 64,
+            "review_sha256": "c" * 64,
+            "validation_review_sha256": "d" * 64,
+        }
         args = Namespace(
             size="e2b",
             adapter=Path("local"),
@@ -232,6 +332,8 @@ class VerificationTests(unittest.TestCase):
             {"experiment": 42},
             {"experiment": expected | {"train_sha256": "c" * 64}},
             {"experiment": {"train_sha256": "a" * 64}},
+            {"experiment": expected | {"validation_review_sha256": "1" * 64}},
+            {"experiment": {k: v for k, v in expected.items() if k != "review_sha256"}},
         ):
             model = Mock()
             with (

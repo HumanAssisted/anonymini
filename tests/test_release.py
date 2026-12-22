@@ -91,6 +91,8 @@ class CardTests(unittest.TestCase):
     def assert_pair_documented(self, text):
         for word in (
             "bindings",
+            "disputes",
+            '(cd "$ADAPTER" && shasum -a 256 -c SHA256SUMS)',
             "dataset.json",
             "SHA256SUMS",
             "review.json",
@@ -545,6 +547,7 @@ class DraftTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch("research.resources.single_job"),
+            patch("research.pack.source_version", return_value=VERSION),
             patch("evaluation.diagnostics.budget", side_effect=SystemExit("disk")) as budget,
             patch("evaluation.report.pin_replay") as pin,
         ):
@@ -584,6 +587,7 @@ assert 'torch' not in sys.modules and 'transformers' not in sys.modules
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch("research.release.revision", return_value=VERSION),
+            patch("research.pack.source_version", return_value=VERSION),
             patch("research.resources.single_job", side_effect=SystemExit("busy")),
             patch("evaluation.report.pin_replay") as pin,
         ):

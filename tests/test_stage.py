@@ -53,6 +53,86 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(source_version(), pin)
             self.assertIsNone(source_version())
 
+    def test_every_model_card_requires_a_pinned_revision(self):
+        from anonymini.schema import Reject
+        from research import pack
+
+        for code in (None, "main", "G" * 40, False):
+            for name in ("model", "model-mbert", "model-gemma4"):
+                with self.assertRaisesRegex(Reject, "source_changed"):
+                    pack.card(name, code=code)
+            with self.assertRaisesRegex(Reject, "source_changed"):
+                pack.model(Path("unused"), Path("unused"), {}, expected_sha256="b" * 64, code=code)
+
+    def test_model_stamps_the_same_revision_on_card_and_report(self):
+        import os
+        import sys
+        from unittest.mock import Mock, patch
+
+        from research import pack
+
+        version = "a" * 40
+        pin = "b" * 64
+        ids = {"train": "c" * 64, "validation": "d" * 64}
+        source = {
+            "review_sha256": hashlib.sha256(TRAIN_REVIEW.read_bytes()).hexdigest(),
+            "validation_review_sha256": hashlib.sha256(VALIDATION_REVIEW.read_bytes()).hexdigest(),
+            "train_sha256": ids["train"],
+            "validation_sha256": ids["validation"],
+        }
+        clean = {"history": [{}], "selected_epoch": 1, "threads": 1}
+        report = {
+            "adapter_sha256": pin,
+            "implementation": {"sha256": "e" * 64},
+            "inputs": {"train": 4, "validation": 2},
+            "transfer": {
+                "gemma": {"metrics": {"all": {"total": 4, "eligible": 3, "must_reject": 1}}}
+            },
+            "utility": {"gemma": {"metrics": {"all": {"exact": 70, "reference_labels_exact": 27}}}},
+            "coreference": {"gemma": {"metrics": {"all": {"exact": 21, "labels_exact": 22}}}},
+        }
+        tagger = Mock()
+        tagger.adapter.return_value = {}
+        loader = Mock()
+        loader.checksum.side_effect = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        loader.load_with_manifest.side_effect = [
+            (tagger, {"experiment": source}),
+            (tagger, {"experiment": clean | source}),
+        ]
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ),
+            patch.dict(sys.modules, {"anonymini.model": loader}),
+            patch.object(pack, "clean_progress", return_value=dict(clean)),
+            patch.object(pack, "clean_recipe", return_value={}),
+            patch.object(pack, "comparison", return_value="test replay"),
+            patch("evaluation.report.replay", return_value=report),
+        ):
+            path = Path(tmp)
+            pack.model(path, path / "in", ids, expected_sha256=pin, code=version)
+            self.assertEqual(
+                json.loads((path / "evaluation.json").read_bytes())["code_revision"], version
+            )
+            self.assertIn("tree/" + version, (path / "README.md").read_text())
+            self.assertEqual(loader.load_with_manifest.call_count, 2)
+
+    def test_links_to_readme_headings_resolve(self):
+        import re
+
+        from research.pack import ROOT
+
+        readme = ROOT / "README.md"
+        headings = {
+            re.sub(r"[^\w -]", "", s.lower()).replace(" ", "-")
+            for s in re.findall(r"^#+ (.+)$", readme.read_text(), re.M)
+        }
+        for file in (readme, *(ROOT / "cards").glob("*.md")):
+            for name in re.findall(
+                r"\]\((?:https://github\.com/HumanAssisted/anonymini/tree/\{\{code\}\})?#([\w-]+)\)",
+                file.read_text(),
+            ):
+                self.assertIn(name, headings, file.name)
+
     def test_pack_rejects_duplicate_selectors_and_overlapping_sources(self):
         from unittest.mock import patch
 
@@ -144,6 +224,7 @@ class DistributionTests(unittest.TestCase):
             ):
                 stage(output, adapter, expected_sha256="a" * 64)
             build.assert_not_called()
+            staging.assert_not_called()
             model.assert_not_called()
 
             def make_dataset(target, **kwargs):
@@ -207,7 +288,7 @@ class DistributionTests(unittest.TestCase):
             ],
             paths,
         )
-        self.assertEqual(sum(sum(counts) for _, _, counts in rows), 22305)
+        self.assertEqual(sum(sum(counts) for _, _, counts in rows), 25185)
 
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
@@ -292,6 +373,8 @@ class DistributionTests(unittest.TestCase):
                     "dataset/roles/validation.jsonl",
                     "dataset/bindings/train.jsonl",
                     "dataset/bindings/validation.jsonl",
+                    "dataset/disputes/train.jsonl",
+                    "dataset/disputes/validation.jsonl",
                     "dataset/review.json",
                 },
             )
@@ -303,7 +386,7 @@ class DistributionTests(unittest.TestCase):
             for line in (ds / "SHA256SUMS").read_text().splitlines():
                 expected, name = line.split("  ")
                 self.assertEqual(hashlib.sha256((ds / name).read_bytes()).hexdigest(), expected)
-            from research import bindings, edge, privacy, review, roles
+            from research import bindings, disputes, edge, privacy, review, roles
             from research.corpus import digest
 
             manifest = json.loads((ds / "review.json").read_bytes())
@@ -311,6 +394,7 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(manifest["receipts"][review._RECHECKS.name], review._RECHECK_SHA256)
             self.assertEqual(manifest["receipts"][review._ACTOR_FILE.name], review._ACTOR_SHA256)
             self.assertEqual(manifest["receipts"][bindings.LEDGER.name], bindings.LEDGER_SHA256)
+            self.assertEqual(manifest["receipts"][disputes.LEDGER.name], disputes.LEDGER_SHA256)
             for name, sha in manifest["receipts"].items():
                 self.assertEqual(
                     hashlib.sha256(Path(review.__file__).with_name(name).read_bytes()).hexdigest(),
@@ -342,6 +426,15 @@ class DistributionTests(unittest.TestCase):
                     self.assertNotIn(row["id"], by_row)
                     by_row[row["id"]] = frame
             self.assertEqual((len(set(by_row.values())), len(by_row)), (312 + 432, 2832 + 2880))
+            dispute_rows = disputes.reviewed()
+            for group in disputes.proposals():
+                frame = disputes.review_frame(group)["id"]
+                for row, _ in group:
+                    self.assertNotIn(row["id"], by_row)
+                    by_row[row["id"]] = frame
+            self.assertEqual(
+                (len(set(by_row.values())), len(by_row)), (312 + 432 * 2, 2832 + 2880 * 2)
+            )
             scope_counts = Counter()
             for config, split, module, expected in (
                 ("privacy", "train", privacy, context["train"]),
@@ -351,6 +444,8 @@ class DistributionTests(unittest.TestCase):
                 ("roles", "validation", roles, role_rows["validation"]),
                 ("bindings", "train", bindings, binding_rows["train"]),
                 ("bindings", "validation", bindings, binding_rows["validation"]),
+                ("disputes", "train", disputes, dispute_rows["train"]),
+                ("disputes", "validation", disputes, dispute_rows["validation"]),
             ):
                 approvals = decisions(module.LEDGER)
                 path = ds / config / (split + ".jsonl")
@@ -365,7 +460,7 @@ class DistributionTests(unittest.TestCase):
                                 **row,
                                 **(
                                     {"frame_receipt": by_row[row["id"]]}
-                                    if module in (roles, bindings)
+                                    if module in (roles, bindings, disputes)
                                     else {}
                                 ),
                                 "review": approvals[by_row.get(row["id"], row["id"])]["reviewer"],
@@ -399,6 +494,9 @@ class DistributionTests(unittest.TestCase):
                     ("bindings", "codex"): 2880,
                     ("bindings", "train"): 2304,
                     ("bindings", "validation"): 576,
+                    ("disputes", "codex"): 2880,
+                    ("disputes", "train"): 1584,
+                    ("disputes", "validation"): 414,
                 },
             )
             self.assertEqual(
@@ -650,7 +748,8 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(set(data.data.language), {"en", "sv", "es"})
         configs = {c["config_name"]: c["data_files"] for c in data.data.configs}
         self.assertEqual(
-            set(configs), {"default", "coreference", "privacy", "objects", "roles", "bindings"}
+            set(configs),
+            {"default", "coreference", "privacy", "objects", "roles", "bindings", "disputes"},
         )
         self.assertEqual(
             [v["path"] for v in configs["privacy"]],
@@ -664,12 +763,17 @@ class DistributionTests(unittest.TestCase):
             configs["bindings"],
             [{"split": s, "path": f"bindings/{s}.jsonl"} for s in ("train", "validation")],
         )
+        self.assertEqual(
+            configs["disputes"],
+            [{"split": s, "path": f"disputes/{s}.jsonl"} for s in ("train", "validation")],
+        )
         self.assertEqual(configs["objects"], [{"split": "train", "path": "objects/train.jsonl"}])
         files = data.data.configs[0]["data_files"]
         self.assertEqual({f["path"] for f in files}, {"data/train.jsonl", "data/validation.jsonl"})
         model = ModelCard(
             card(
                 "model",
+                code="c" * 40,
                 parameters=10,
                 epochs=1,
                 selected=1,

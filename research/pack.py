@@ -21,11 +21,16 @@ from .review import TRAIN_REVIEW, VALIDATION_REVIEW, decisions, reviewed, ticket
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def require_revision(code):
+    if not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{40}", code):
+        raise Reject("source_changed")
+
+
 def card(name, **fields):
     result = (ROOT / "cards" / f"{name}.md").read_text(encoding="utf-8")
-    if name in {"dataset", "model"}:
+    if name in {"dataset", "model", "model-gemma4", "model-mbert"}:
         code = fields.get("code")
-        if code is None:
+        if name == "dataset" and code is None:
             # An unpacked source archive or dirty research tree has no verified
             # checkout to link to. Keep the description without a stale URL.
             fields.pop("code", None)
@@ -34,8 +39,8 @@ def card(name, **fields):
                 r"\1",
                 result,
             )
-        elif not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{40}", code):
-            raise Reject("source_changed")
+        else:
+            require_revision(code)
     for key, value in fields.items():
         result = result.replace("{{" + key + "}}", str(value))
     if "{{" in result:
@@ -51,9 +56,10 @@ def write_text(path, value):
 def contrast_data(root, base, validation, *, supplement):
     """Additional Hub configurations never change the default detector splits."""
     from evaluation.binding_overlap import audit
+    from evaluation.dispute_overlap import audit as audit_disputes
     from evaluation.role_overlap import complete
 
-    from . import bindings, edge, privacy, roles
+    from . import bindings, disputes, edge, privacy, roles
     from .supplement import reviewed_rows as extension
 
     context = privacy.reviewed()
@@ -61,6 +67,7 @@ def contrast_data(root, base, validation, *, supplement):
     extra = [*context["train"], *context["validation"], *objects]
     role_rows, frames = roles.reviewed_by_frame()
     binding_rows, binding_frames = bindings.reviewed_by_frame()
+    dispute_rows, dispute_frames = disputes.reviewed_by_frame()
     # Check against all the approved material even in a smaller default draft.
     expanded = base if supplement else [*base, *extension()]
     all_rows = [
@@ -71,6 +78,8 @@ def contrast_data(root, base, validation, *, supplement):
         *role_rows["validation"],
         *binding_rows["train"],
         *binding_rows["validation"],
+        *dispute_rows["train"],
+        *dispute_rows["validation"],
     ]
     if (
         (len(context["train"]), len(context["validation"]), len(objects)) != (2880, 240, 192)
@@ -86,12 +95,14 @@ def contrast_data(root, base, validation, *, supplement):
         "validation": [*validation, *context["validation"]],
     }
     audit(binding_rows, earlier, role_rows)
-    framed = {roles: frames, bindings: binding_frames}
+    audit_disputes(dispute_rows, earlier, role_rows, binding_rows)
+    framed = {roles: frames, bindings: binding_frames, disputes: dispute_frames}
     for name, module, splits in (
         ("privacy", privacy, context),
         ("objects", edge, {"train": objects}),
         ("roles", roles, role_rows),
         ("bindings", bindings, binding_rows),
+        ("disputes", disputes, dispute_rows),
     ):
         approved = (
             framed[module]
@@ -127,7 +138,7 @@ def contrast_data(root, base, validation, *, supplement):
 
 def review_manifest():
     """Pin both the original receipts and rendering changes separately from model fits."""
-    from . import bindings, dialogues, edge, privacy, review, roles, supplement
+    from . import bindings, dialogues, disputes, edge, privacy, review, roles, supplement
 
     if review._actor_rechecks() != review._ACTOR_SEEDS:
         raise Reject("review_stale")
@@ -140,6 +151,7 @@ def review_manifest():
         privacy.LEDGER,
         edge.LEDGER,
         bindings.LEDGER,
+        disputes.LEDGER,
         review._RECHECKS,
         review._ACTOR_FILE,
     ]
@@ -411,6 +423,7 @@ def vacant(path):
 
 def model(root, adapter, ids, *, expected_sha256, code=None):
     require_digest(expected_sha256)
+    require_revision(code)
     offline()
     from anonymini.model import checksum, load_with_manifest
     from evaluation.hardware import python_version
@@ -536,20 +549,18 @@ def stage(output, adapter=None, *, supplement=False, expected_sha256=None, card_
             raise Reject("overlapping_paths")
     elif expected_sha256 is not None:
         raise Reject("unexpected_digest")
-    if card_revision is not None and (
-        adapter is not None
-        or not isinstance(card_revision, str)
-        or not re.fullmatch(r"[0-9a-f]{40}", card_revision)
-    ):
+    if card_revision is not None:
+        require_revision(card_revision)
+        if adapter is not None:
+            raise Reject("source_changed")
+    checkout = source_version()
+    if adapter is not None:
+        require_revision(checkout)
+    # A source archive can reproduce the card of a known clean revision.
+    # Never override a different or dirty checkout, or stamp a model this way.
+    if card_revision is not None and (ROOT / ".git").exists() and checkout != card_revision:
         raise Reject("source_changed")
     with staging(output, with_model=adapter is not None) as root:
-        checkout = source_version()
-        if adapter is not None and checkout is None:
-            raise Reject("source_changed")
-        # A source archive can reproduce the card of a known clean revision.
-        # Never override a different or dirty checkout, or stamp a model this way.
-        if card_revision is not None and (ROOT / ".git").exists() and checkout != card_revision:
-            raise Reject("source_changed")
         ids = dataset(root / "dataset", supplement=supplement, code=checkout or card_revision)
         checksums(root / "dataset")
         if adapter is not None:

@@ -103,9 +103,17 @@ def verify_dataset(directory, *, code_revision=None, adapter=None):
     """Independently rebuild every published split and its card. Ignore local Hub metadata."""
     from .corpus import serialized
     from .pack import dataset_binding, stage
+    from .review import TRAIN_REVIEW, VALIDATION_REVIEW
 
-    if not directory.is_dir():
+    if directory.is_symlink() or not directory.is_dir():
         raise ValueError("missing dataset")
+    if adapter is not None:
+        if adapter.is_symlink() or not adapter.is_dir():
+            raise ValueError("missing adapter")
+        for name in ("dataset.json", "adapter.json", "adapter.safetensors"):
+            item = adapter / name
+            if item.is_symlink() or not item.is_file():
+                raise ValueError("missing or non-regular adapter file")
     with TemporaryDirectory() as root:
         output = Path(root) / "expanded"
         options = {} if code_revision is None else {"card_revision": code_revision}
@@ -136,7 +144,13 @@ def verify_dataset(directory, *, code_revision=None, adapter=None):
             reference = dataset_binding(dataset, ids)
             payload = (serialized(reference) + "\n").encode()
             checked(adapter / "dataset.json", hashlib.sha256(payload).hexdigest(), len(payload))
-            return reference["default_fit"]
+            # Take both decision hashes from the independently rebuilt copy.
+            receipts = strict_json((dataset / "review.json").read_bytes())["receipts"]
+            return {
+                **reference["default_fit"],
+                "review_sha256": receipts[TRAIN_REVIEW.name],
+                "validation_review_sha256": receipts[VALIDATION_REVIEW.name],
+            }
     return None
 
 
