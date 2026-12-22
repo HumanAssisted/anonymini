@@ -11,6 +11,47 @@ from anonymini.schema import Reject
 ADAPTER = os.environ.get("ANONYMINI_TEST_ADAPTER")
 
 
+class CodeProvenanceTests(unittest.TestCase):
+    def test_replay_binds_the_runtime_and_the_rule_files(self):
+        from evaluation.report import code_provenance
+        from research.corpus import digest
+
+        root = Path(__file__).resolve().parents[1]
+        evidence = code_provenance()
+        for folder in ("anonymini", "research"):
+            files = {p.relative_to(root).as_posix() for p in (root / folder).glob("*.py")}
+            self.assertFalse(files - evidence["files"].keys())
+        self.assertEqual(evidence["sha256"], digest(evidence["files"]))
+        self.assertTrue(
+            {
+                "anonymini/rules.py",
+                "anonymini/pipeline.py",
+                "anonymini/model.py",
+                "anonymini/amounts.py",
+                "anonymini/descriptions.py",
+                "anonymini/references.py",
+                "research/meaning.py",
+                "research/adaptation.py",
+                "research/blend.py",
+                "research/contextual.py",
+                "research/edge.py",
+                "research/privacy.py",
+                "research/reasons.py",
+                "evaluation/utility.py",
+                "evaluation/fresh.py",
+                "evaluation/frontier.py",
+                "evaluation/binding_overlap.py",
+                "evaluation/role_overlap.py",
+                "research/train.py",
+                "evaluation/score.py",
+            }
+            <= set(evidence["files"])
+        )
+        self.assertTrue(
+            all(not Path(p).is_absolute() and (root / p).is_file() for p in evidence["files"])
+        )
+
+
 @unittest.skipUnless(ADAPTER, "set ANONYMINI_TEST_ADAPTER to a local staged checkpoint")
 class LocalGemmaTests(unittest.TestCase):
     @classmethod
@@ -72,40 +113,10 @@ class LocalGemmaTests(unittest.TestCase):
             ):
                 comparison_only(ADAPTER)
 
-    def test_replay_binds_the_runtime_and_the_rule_files(self):
+    def test_staged_report_binds_the_runtime_and_the_rule_files(self):
         from evaluation.report import code_provenance
-        from research.corpus import digest
 
-        root = Path(__file__).resolve().parents[1]
         evidence = code_provenance()
-        for folder in ("anonymini", "research"):
-            files = {p.relative_to(root).as_posix() for p in (root / folder).glob("*.py")}
-            self.assertFalse(files - evidence["files"].keys())
-        self.assertEqual(evidence["sha256"], digest(evidence["files"]))
-        self.assertTrue(
-            {
-                "anonymini/rules.py",
-                "anonymini/pipeline.py",
-                "anonymini/model.py",
-                "anonymini/amounts.py",
-                "anonymini/descriptions.py",
-                "anonymini/references.py",
-                "research/meaning.py",
-                "research/adaptation.py",
-                "research/blend.py",
-                "research/contextual.py",
-                "research/edge.py",
-                "research/privacy.py",
-                "research/reasons.py",
-                "evaluation/utility.py",
-                "research/train.py",
-                "evaluation/score.py",
-            }
-            <= set(evidence["files"])
-        )
-        self.assertTrue(
-            all(not Path(p).is_absolute() and (root / p).is_file() for p in evidence["files"])
-        )
         report = Path(ADAPTER) / "evaluation.json"
         if report.exists():
             staged = json.loads(report.read_text())

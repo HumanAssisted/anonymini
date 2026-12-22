@@ -53,6 +53,162 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(source_version(), pin)
             self.assertIsNone(source_version())
 
+    def test_pack_rejects_duplicate_selectors_and_overlapping_sources(self):
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import pack
+
+        for key in ("--output", "--adapter", "--expected-sha256"):
+            with (
+                patch("sys.argv", ["pack", key, "first", key, "second"]),
+                self.assertRaisesRegex(Reject, "arguments"),
+            ):
+                pack.main()
+        with tempfile.TemporaryDirectory() as td, patch.object(pack, "staging") as staging:
+            root = Path(td)
+            adapter = root / "in"
+            adapter.mkdir()
+            link = root / "link"
+            link.symlink_to(adapter, target_is_directory=True)
+            for path in (adapter, link):
+                with self.assertRaisesRegex(Reject, "overlapping_paths"):
+                    stage(str(path / "draft"), str(adapter), expected_sha256="e" * 64)
+            staging.assert_not_called()
+            self.assertEqual(list(adapter.iterdir()), [])
+
+    def test_pack_card_revision_is_validated_and_only_for_dataset_archives(self):
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import pack
+
+        pin = "4" * 40
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pack, "dataset") as build,
+            patch.object(pack, "checksums"),
+        ):
+            root = Path(tmp)
+            for value in ("main", "F" * 40, "1" * 41, False):
+                with self.assertRaisesRegex(Reject, "source_changed"):
+                    stage(root / "invalid", card_revision=value)
+            with self.assertRaisesRegex(Reject, "source_changed"):
+                stage(root / "model", root / "in", expected_sha256="a" * 64, card_revision=pin)
+
+            def make_dataset(target, *, supplement, code):
+                self.assertEqual(code, pin)
+                target.mkdir(parents=True)
+                return {"train": "ok"}
+
+            build.side_effect = make_dataset
+            with patch.object(pack, "ROOT", root):
+                self.assertEqual(stage(root / "archive", card_revision=pin), {"train": "ok"})
+                (root / ".git").touch()
+                for dirty in ("2" * 40, None):
+                    with (
+                        patch.object(pack, "source_version", return_value=dirty),
+                        self.assertRaisesRegex(Reject, "source_changed"),
+                    ):
+                        stage(root / "wrong", card_revision=pin)
+                with (
+                    patch.object(pack, "source_version", side_effect=[pin, None]),
+                    self.assertRaisesRegex(Reject, "source_changed"),
+                ):
+                    stage(root / "stale")
+            self.assertFalse((root / "stale").exists())
+            self.assertTrue((root / "archive/dataset").is_dir())
+            self.assertEqual(build.call_count, 2)
+
+    def test_model_staging_binds_the_packaging_revision_and_requires_clean_sources(self):
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import pack
+
+        version = "b" * 40
+        ids = {"train": "d" * 64, "validation": "e" * 64}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pack, "staging") as staging,
+            patch.object(pack, "dataset", return_value=ids) as build,
+            patch.object(pack, "model") as model,
+        ):
+            root = Path(tmp)
+            output = root / "out"
+            adapter = root / "fit"
+            staging.return_value.__enter__.return_value = output
+            with (
+                patch.object(pack, "source_version", return_value=None),
+                self.assertRaisesRegex(Reject, "source_changed"),
+            ):
+                stage(output, adapter, expected_sha256="a" * 64)
+            build.assert_not_called()
+            model.assert_not_called()
+
+            def make_dataset(target, **kwargs):
+                target.mkdir(parents=True)
+                (target / "review.json").write_text("reviewed")
+                return ids
+
+            build.side_effect = make_dataset
+            model.side_effect = lambda path, *args, **kwargs: path.mkdir()
+            with patch.object(pack, "source_version", return_value=version):
+                self.assertEqual(stage(output, adapter, expected_sha256="a" * 64), ids)
+            model.assert_called_once_with(
+                output / "model", adapter, ids, expected_sha256="a" * 64, code=version
+            )
+            self.assertEqual(
+                json.loads((output / "model/dataset.json").read_bytes()),
+                pack.dataset_binding(output / "dataset", ids),
+            )
+            self.assertIn("dataset.json", (output / "model/SHA256SUMS").read_text())
+
+    def test_replaced_receipts_discard_the_draft_even_if_the_rows_did_not_change(self):
+        from unittest.mock import patch
+
+        from anonymini.schema import Reject
+        from research import pack
+
+        with (
+            tempfile.TemporaryDirectory() as base,
+            patch.object(pack, "review_manifest", side_effect=[{"v": 1}, {"v": 2}]),
+            patch.object(pack, "reviewed", return_value=[]),
+            patch.object(pack, "decisions", return_value={}),
+            patch.object(pack, "contrast_data"),
+            patch.object(pack, "reviewed_dialogues", return_value={}),
+        ):
+            target = Path(base) / "out"
+            with self.assertRaisesRegex(Reject, "review_stale"):
+                stage(target)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(Path(base).iterdir()), [])
+
+    def test_readme_offline_reader_covers_all_card_configurations(self):
+        import ast
+        import re
+
+        from research.pack import ROOT
+
+        front = (ROOT / "cards/dataset.md").read_text().split("---")[1]
+        tables = re.findall(r"^- config_name: (\w+)", front, re.M)
+        paths = re.findall(r"^    path: (\S+)", front, re.M)
+        text = (ROOT / "README.md").read_text().split("## Stage Hugging Face drafts")[1]
+        self.assertIn("cache_dir=cache", text)
+        self.assertIn("TemporaryDirectory() as cache", text)
+        source = text.split("tables = ", 1)[1].split("with TemporaryDirectory", 1)[0]
+        rows = ast.literal_eval(source.strip())
+        self.assertEqual([name for name, folder, counts in rows], tables)
+        self.assertEqual(
+            [
+                f"{folder}/{split}.jsonl"
+                for name, folder, counts in rows
+                for split in ("train", "validation")[: len(counts)]
+            ],
+            paths,
+        )
+        self.assertEqual(sum(sum(counts) for _, _, counts in rows), 22305)
+
     def test_reviews_bind_every_paragraph_and_template(self):
         for split, ledger, count, families in (
             ("train", TRAIN_REVIEW, 6426, 1080),

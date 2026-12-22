@@ -99,15 +99,17 @@ def _replay(cases, detector, show, check):
     return {"matched": count - len(mismatches), "total": count, "mismatches": mismatches}
 
 
-def verify_dataset(directory):
+def verify_dataset(directory, *, code_revision=None, adapter=None):
     """Independently rebuild every published split and its card. Ignore local Hub metadata."""
-    from .pack import stage
+    from .corpus import serialized
+    from .pack import dataset_binding, stage
 
     if not directory.is_dir():
         raise ValueError("missing dataset")
     with TemporaryDirectory() as root:
         output = Path(root) / "expanded"
-        stage(output, supplement=True)
+        options = {} if code_revision is None else {"card_revision": code_revision}
+        ids = stage(output, supplement=True, **options)
         dataset = output / "dataset"
         # A Hub checkout can add its own local version-control and cache metadata.
         # Only matching payload files are verified. Unknown paths never get opened.
@@ -130,18 +132,30 @@ def verify_dataset(directory):
                     hashlib.sha256(expected.read_bytes()).hexdigest(),
                     expected.stat().st_size,
                 )
+        if adapter is not None:
+            reference = dataset_binding(dataset, ids)
+            payload = (serialized(reference) + "\n").encode()
+            checked(adapter / "dataset.json", hashlib.sha256(payload).hexdigest(), len(payload))
+            return reference["default_fit"]
+    return None
 
 
 def verify(args):
     python_version()
     validate_arguments(args, optional=True)
+    code_revision = getattr(args, "code_revision", None)
+    if code_revision is not None and args.dataset is None:
+        raise Reject("arguments")
     cases = list(examples())
+    expected_fit = None
     if args.dataset is not None:
-        verify_dataset(args.dataset)
+        expected_fit = verify_dataset(
+            args.dataset, code_revision=code_revision, adapter=args.adapter
+        )
     if args.adapter is None:
         result = _replay(cases, None, args.show, lambda: None)
     else:
-        with model_session(args) as (detector, check):
+        with model_session(args, expected_fit=expected_fit) as (detector, check):
             result = _replay(cases, detector, args.show, check)
     result["method"] = args.size or "rules"
     result["dataset_verified"] = args.dataset is not None
@@ -156,6 +170,11 @@ def main():
     )
     parser.add_argument(
         "--dataset", type=directory, action=_Once, help="check expanded dataset directory"
+    )
+    parser.add_argument(
+        "--code-revision",
+        action=_Once,
+        help="trusted source commit for dataset links in a source archive",
     )
     try:
         try:

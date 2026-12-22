@@ -88,6 +88,29 @@ def report():
 
 
 class CardTests(unittest.TestCase):
+    def assert_pair_documented(self, text):
+        for word in (
+            "bindings",
+            "dataset.json",
+            "SHA256SUMS",
+            "review.json",
+            "provider terms and redistribution rights",
+            "SlotStatus::Unavailable",
+            "busy",
+            "Restart the process",
+        ):
+            self.assertIn(word, text)
+        for section in text.split("### Rust"):
+            for limit in (
+                "RAYON_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "OMP_NUM_THREADS",
+                "VECLIB_MAXIMUM_THREADS",
+                "MKL_NUM_THREADS",
+            ):
+                self.assertIn(limit + "=1", section)
+            self.assertIn("TOKENIZERS_PARALLELISM=false", section)
+
     def test_source_pin_rejects_uncommitted_or_malformed_values(self):
         for commit, status in [(b"a" * 40, b"?? model.py"), (b"invalid", b"")]:
             with (
@@ -132,6 +155,7 @@ class CardTests(unittest.TestCase):
     def test_encoder_card_identifies_the_pinned_runner_and_license(self):
         sample = report()
         text = release.describe(sample, VERSION, 182, size="mbert")
+        self.assert_pair_documented(text)
         self.assertIn("google-bert/bert-base-multilingual-cased", text)
         self.assertIn("license: apache-2.0", text)
         self.assertIn("--size mbert", text)
@@ -156,6 +180,7 @@ class CardTests(unittest.TestCase):
         sample = report() | {"private": "canary"}
         text = release.describe(sample, VERSION, 315)
         self.assertIn("license: apache-2.0", text)
+        self.assert_pair_documented(text)
         self.assertIn("google/gemma-4-E2B-it", text)
         self.assertIn("166 of 207", text)
         self.assertIn(PIN, text)
@@ -564,7 +589,7 @@ assert 'torch' not in sys.modules and 'transformers' not in sys.modules
         ):
             leaf = Path(tmp) / "absent"
             for callback in (
-                lambda: stage(leaf / "draft", Path(tmp), expected_sha256=PIN),
+                lambda: stage(leaf / "draft", Path(tmp) / "in", expected_sha256=PIN),
                 lambda: release.stage(leaf / "draft", Path(tmp) / "in", PIN),
             ):
                 with self.assertRaisesRegex(SystemExit, "busy"):

@@ -97,7 +97,7 @@ def load_pinned(args):
 
 
 @contextmanager
-def model_session(args):
+def model_session(args, *, expected_fit=None):
     """For a standalone CLI process. Do not mutate BLAS settings in an embedding host."""
     validate_arguments(args)
     python_version()
@@ -114,8 +114,15 @@ def model_session(args):
         pin_replay()
         # Unlike a fit, replay does not reserve any checkpoint space.
         check_pressure()
-        instance, _ = load_pinned(args)
+        instance, meta = load_pinned(args)
         try:
+            if expected_fit is not None:
+                # Check the very same manifest decoded with the pinned weights.
+                fit = meta.get("experiment") if isinstance(meta, dict) else None
+                if not isinstance(fit, dict) or any(
+                    fit.get(key) != value for key, value in expected_fit.items()
+                ):
+                    raise Reject("dataset_mismatch")
             check_pressure()
             yield instance, check_pressure
             check_pressure()

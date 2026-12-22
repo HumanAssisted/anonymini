@@ -18,15 +18,19 @@ Local draft pending testing and release approval. Use fictional examples only. A
 
 The [matching checkout](https://github.com/HumanAssisted/anonymini/tree/{{code}}) loads the adapter on CPU. A word classifier proposes spans within a paragraph. Rules and a renderer decide how to generalize, preserve wording and relate people, items and payments across turns of one view. The model cannot generate free text. If the runner withholds the view, keep the entire input and any draft out of training. No decision here authorizes access, sharing or training.
 
+**Release on hold.** Further testing, review of provider terms and redistribution rights, and explicit release approval are pending. Keep this draft local.
+
 ## What is included
 
 The [multilingual BERT cased base](https://huggingface.co/google-bert/bert-base-multilingual-cased/tree/{{base_revision}}) and WordPiece tokenizer are obtained separately from Google. The CPU loader verifies their exact bytes and uses 177,262,848 parameters in the embedding and encoder layers. The base and this adapter are licensed under Apache 2.0. See `LICENSE` and `NOTICE`.
 
 The adapter contains {{parameters}} newly trained parameters. Rank-8 LoRA updates the query and value projections of the final three blocks. A projection, bidirectional GRU and classifier use intermediate and final states to label words in 15 span categories. Windows are bounded. Unsupported input is withheld. This custom adapter requires Anonymini, including the matching label order and policy.
 
-The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy, objects and roles configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
+The default expanded training split contains 12,906 fictional paragraphs and {{spans}} reviewed spans in English, Swedish and Spanish. Codex wrote and checked the examples. The separate coreference, privacy, objects, roles and bindings configurations were excluded from this fit. Training used one CPU thread, seed 1729, batch size eight, AdamW and cosine decay. Initial learning rates were 0.0003 for LoRA and 0.002 for the classifier and projection layers. Epoch {{selected}} of four was selected by mean validation F2 across the three languages with ties broken by fewer edits of clean paragraphs and then the earlier epoch.
 
 The format is `anonymini-mbert-cased-bio-v1`. The SHA-256 of `adapter.safetensors` is `{{artifact}}`. Check against an independent trusted copy. `adapter.json` contains the fit history and input digests. `evaluation.json` records the reloaded adapter's results, source revision and implementation digest `{{implementation}}`. The results use the key `mbert` for this detector with the rules.
+
+`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares every file, then checks these digests against the manifest loaded with the pinned adapter. It cannot establish how someone obtained the weights.
 
 ## Replay offline
 
@@ -51,11 +55,13 @@ The default build uses Accelerate on macOS and the portable CPU backend on Linux
 
 ```sh
 export RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 cargo build --release --locked --manifest-path rust/Cargo.toml
 ./rust/target/release/anonymini --size mbert --base "$ANONYMINI_BASE_MBERT" \
   --adapter "$ADAPTER" --expected-sha256 {{artifact}} < examples/city.json
 ```
+
+Allow about 0.7 GiB for the resident encoder weights plus the tokenizer, adapter, buffers and host. A busy worker reports `busy`. Retry later with the same input under the same access controls. If a worker reports `SlotStatus::Unavailable`, withhold the view, verify the files and load a new worker. Restart the process if the shared math backend failed.
 
 ## Limits and measurements
 

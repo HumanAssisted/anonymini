@@ -11,6 +11,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from anonymini.__main__ import _Once
 from anonymini.schema import Reject
 
 from .corpus import EDITION, SPLITS, digest, serialized
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def card(name, **fields):
     result = (ROOT / "cards" / f"{name}.md").read_text(encoding="utf-8")
-    if name == "dataset":
+    if name in {"dataset", "model"}:
         code = fields.get("code")
         if code is None:
             # An unpacked source archive or dirty research tree has no verified
@@ -155,24 +156,23 @@ def review_manifest():
     }
 
 
+def dataset_binding(ds, ids):
+    """Compute the link from locally regenerated files, never from a downloaded inventory."""
+    return {
+        "version": 1,
+        "default_fit": {
+            "train_sha256": ids["train"],
+            "validation_sha256": ids["validation"],
+        },
+        "inventory_sha256": hashlib.sha256((ds / "SHA256SUMS").read_bytes()).hexdigest(),
+        "review_sha256": hashlib.sha256((ds / "review.json").read_bytes()).hexdigest(),
+    }
+
+
 def bind_dataset(root, ids):
     """Link a model draft to every exported split and decision via its sibling inventory."""
-    ds = root / "dataset"
-    write_text(
-        root / "model" / "dataset.json",
-        serialized(
-            {
-                "version": 1,
-                "default_fit": {
-                    "train_sha256": ids["train"],
-                    "validation_sha256": ids["validation"],
-                },
-                "inventory_sha256": hashlib.sha256((ds / "SHA256SUMS").read_bytes()).hexdigest(),
-                "review_sha256": hashlib.sha256((ds / "review.json").read_bytes()).hexdigest(),
-            }
-        )
-        + "\n",
-    )
+    data = dataset_binding(root / "dataset", ids)
+    write_text(root / "model" / "dataset.json", serialized(data) + "\n")
 
 
 def dataset(root, *, supplement=False, code=None):
@@ -408,7 +408,7 @@ def vacant(path):
         raise FileExistsError("choose a new draft directory")
 
 
-def model(root, adapter, ids, *, expected_sha256):
+def model(root, adapter, ids, *, expected_sha256, code=None):
     require_digest(expected_sha256)
     offline()
     from anonymini.model import checksum, load_with_manifest
@@ -444,11 +444,12 @@ def model(root, adapter, ids, *, expected_sha256):
     report = replay(instance, final)
     if report["adapter_sha256"] != expected_sha256:
         raise Reject("checkpoint_changed")
-    write_text(root / "evaluation.json", serialized(report) + "\n")
+    write_text(root / "evaluation.json", serialized({**report, "code_revision": code}) + "\n")
     write_text(
         root / "README.md",
         card(
             "model",
+            code=code,
             epochs=len(clean_exp["history"]),
             selected=clean_exp["selected_epoch"],
             parameters=sum(p.numel() for p in instance.adapter().values()),
@@ -521,31 +522,51 @@ def source_version():
     return None
 
 
-def stage(output, adapter=None, *, supplement=False, expected_sha256=None):
+def stage(output, adapter=None, *, supplement=False, expected_sha256=None, card_revision=None):
     from evaluation.hardware import python_version
 
     python_version()
+    output = Path(output)
     if adapter is not None:
         require_digest(expected_sha256)
+        adapter = Path(adapter)
+        vacant(output)
+        if output.resolve().is_relative_to(adapter.resolve()):
+            raise Reject("overlapping_paths")
     elif expected_sha256 is not None:
         raise Reject("unexpected_digest")
+    if card_revision is not None and (
+        adapter is not None
+        or not isinstance(card_revision, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", card_revision)
+    ):
+        raise Reject("source_changed")
     with staging(output, with_model=adapter is not None) as root:
-        version = source_version()
-        ids = dataset(root / "dataset", supplement=supplement, code=version)
+        checkout = source_version()
+        if adapter is not None and checkout is None:
+            raise Reject("source_changed")
+        # A source archive can reproduce the card of a known clean revision.
+        # Never override a different or dirty checkout, or stamp a model this way.
+        if card_revision is not None and (ROOT / ".git").exists() and checkout != card_revision:
+            raise Reject("source_changed")
+        ids = dataset(root / "dataset", supplement=supplement, code=checkout or card_revision)
         checksums(root / "dataset")
         if adapter is not None:
-            model(root / "model", adapter, ids, expected_sha256=expected_sha256)
+            model(root / "model", adapter, ids, expected_sha256=expected_sha256, code=checkout)
             bind_dataset(root, ids)
             checksums(root / "model")
-        if version is not None and source_version() != version:
+        if source_version() != checkout:
             raise Reject("source_changed")
+    return ids
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--expected-sha256", help="independent trusted digest for --adapter")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--adapter", type=Path)
+    parser.add_argument(
+        "--expected-sha256", action=_Once, help="independent trusted digest for --adapter"
+    )
+    parser.add_argument("--output", action=_Once, type=Path, required=True)
+    parser.add_argument("--adapter", action=_Once, type=Path)
     parser.add_argument(
         "--supplement", action="store_true", help="include the reviewed extra train split"
     )
@@ -555,3 +576,7 @@ if __name__ == "__main__":
     stage(
         args.output, args.adapter, supplement=args.supplement, expected_sha256=args.expected_sha256
     )
+
+
+if __name__ == "__main__":
+    main()

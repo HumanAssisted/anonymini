@@ -166,6 +166,101 @@ class VerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify.verify_dataset(ds)
 
+    def test_paired_verification_rebuilds_the_inventory_and_decisions(self):
+        from research.pack import bind_dataset, checksums
+
+        code = "1" * 40
+        ids = {"train": "a" * 64, "validation": "b" * 64}
+
+        def rebuild(root, *, supplement, card_revision):
+            self.assertTrue(supplement)
+            self.assertEqual(card_revision, code)
+            path = root / "dataset"
+            path.mkdir(parents=True)
+            (path / "README.md").write_text(code)
+            (path / "review.json").write_text("decisions")
+            checksums(path)
+            return ids
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("research.pack.stage", side_effect=rebuild),
+        ):
+            root = Path(tmp)
+            rebuild(root, supplement=True, card_revision=code)
+            adapter = root / "model"
+            adapter.mkdir()
+            path = adapter / "dataset.json"
+
+            def verify_pair():
+                return verify.verify_dataset(root / "dataset", adapter=adapter, code_revision=code)
+
+            with self.assertRaises(ValueError):
+                verify_pair()
+            bind_dataset(root, ids)
+            fit = {k + "_sha256": v for k, v in ids.items()}
+            self.assertEqual(verify_pair(), fit)
+            original = path.read_bytes()
+            record = json.loads(original)
+            for key in ("inventory_sha256", "review_sha256", "default_fit"):
+                with self.subTest(field=key), self.assertRaises(ValueError):
+                    path.write_text(
+                        json.dumps(record | {key: "0" * 64}, separators=(",", ":"), sort_keys=True)
+                        + "\n"
+                    )
+                    verify_pair()
+            path.write_bytes(original)
+            foreign = root / "external"
+            path.rename(foreign)
+            path.symlink_to(foreign)
+            with self.assertRaises(ValueError):
+                verify_pair()
+
+    def test_verify_manifest_matches_the_loaded_bytes_before_replay_and_closes(self):
+        expected = {"train_sha256": "a" * 64, "validation_sha256": "b" * 64}
+        args = Namespace(
+            size="e2b",
+            adapter=Path("local"),
+            expected_sha256="1" * 64,
+            dataset=Path("data"),
+            show=True,
+            code_revision="e" * 40,
+        )
+        for bad in (
+            None,
+            {},
+            {"experiment": 42},
+            {"experiment": expected | {"train_sha256": "c" * 64}},
+            {"experiment": {"train_sha256": "a" * 64}},
+        ):
+            model = Mock()
+            with (
+                patch.dict(os.environ),
+                patch.dict(sys.modules, {"evaluation.report": Mock()}),
+                patch("research.resources.single_job"),
+                patch("research.resources.check_pressure"),
+                patch.object(infer, "load_pinned", return_value=(model, bad)),
+                patch.object(verify, "verify_dataset", return_value=expected) as check,
+                patch.object(verify, "_replay") as replay,
+                patch.object(verify, "write_result") as output,
+                self.assertRaisesRegex(Reject, "dataset_mismatch"),
+            ):
+                verify.verify(args)
+            check.assert_called_once_with(
+                args.dataset, code_revision=args.code_revision, adapter=args.adapter
+            )
+            model.close.assert_called_once_with()
+            replay.assert_not_called()
+            output.assert_not_called()
+
+    def test_code_revision_requires_a_dataset(self):
+        with (
+            patch("sys.argv", ["verify", "--code-revision", "a" * 40]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(verify.main(), 2)
+        self.assertEqual(json.loads(output.getvalue()), {"status": "verification_failed"})
+
 
 class ResearchInferenceTests(unittest.TestCase):
     def test_stdout_missing_never_leaks_tracebacks(self):

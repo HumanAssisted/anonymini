@@ -354,36 +354,95 @@ After review we strengthened the override checks and stopped counting common art
 
 ## Stage Hugging Face drafts
 
+**Release on hold.** Further testing, review of provider terms and redistribution rights, and explicit release approval are pending. Keep this draft local.
+
+### Gemma 4 and the expanded dataset
+
+The [Gemma 4 card](cards/model-gemma4.md) and [local packager](research/release.py) use the Apache 2.0 base and original synthetic training data. From a clean Git checkout and the [expanded fit](#size-and-transfer-tests), use a new destination and the independently trusted digest of the selected adapter. Keep the CPU and disk settings from the fit. The tokenizer and original base remain separate.
+
 ```sh
-nice -n 19 python -m research.pack --adapter artifacts/experiment-1 --output artifacts/huggingface-v2
-(cd artifacts/huggingface-v2/dataset && shasum -a 256 -c SHA256SUMS)
-(cd artifacts/huggingface-v2/model && shasum -a 256 -c SHA256SUMS)
-ANONYMINI_TEST_ADAPTER=artifacts/huggingface-v2/model nice -n 19 python -m unittest discover -v
-python -m anonymini --adapter artifacts/huggingface-v2/model < examples/district.json
+nice -n 19 python -m research.release --adapter artifacts/replay-expanded/e2b-1729 \
+  --expected-sha256 "$SHA" --output artifacts/huggingface-e2b
+(cd artifacts/huggingface-e2b/model && shasum -a 256 -c SHA256SUMS)
+(cd artifacts/huggingface-e2b/dataset && shasum -a 256 -c SHA256SUMS)
+python -m research.verify --dataset artifacts/huggingface-e2b/dataset \
+  --size e2b --adapter artifacts/huggingface-e2b/model --expected-sha256 "$SHA"
 ```
 
-The destination must be new. `dataset/` holds both configurations, each with two reviewed JSONL splits, and a card, license and checksums. `model/` holds an adapter, versioned manifest, evaluation report, card, notice and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
+Use `ANONYMINI_MONITOR_SWAP=1` on macOS for the same pressure checks as the recorded run. Set aside time for a serial pass over the validation, development, reference and transfer sets. The packager prints the name of each phase to standard error. The independent span breakdown repeats the validation pass and checks the category totals. A pressure stop discards the temporary draft. Wait for resources to recover before restarting with the same command.
+
+This command checks the four-epoch history, reviewed inputs, training code and selected validation score. It re-encodes only the trainable tensors, closes the first base, loads the staged adapter against the trusted digest and reruns the evaluation. The package includes licenses, attribution, the exact code revision and per-file checksums. The result stays local. The score report has counts and fictional failure IDs. External test conversations and the raw frontier responses stay out of both packages. The [separate first-pass comparison](#first-pass-frontier-comparison) requires its own replay.
+
+### Multilingual BERT and the expanded dataset
+
+Set `ANONYMINI_BASE_MBERT` to the pinned [base snapshot](https://huggingface.co/google-bert/bert-base-multilingual-cased/tree/3f076fdb1ab68d5b2880cb87a0886f315b8146f8). Use the unmodified four-epoch expanded adapter and its trusted checksum. The controlled continuations are research comparisons and cannot pass as the original fit.
+
+```sh
+nice -n 19 python -m research.release --size mbert --adapter "$MBERT_ADAPTER" \
+  --expected-sha256 "$MBERT_PIN" --output artifacts/huggingface-mbert
+(cd artifacts/huggingface-mbert/model && shasum -a 256 -c SHA256SUMS)
+(cd artifacts/huggingface-mbert/dataset && shasum -a 256 -c SHA256SUMS)
+python -m research.verify --dataset artifacts/huggingface-mbert/dataset \
+  --size mbert --adapter artifacts/huggingface-mbert/model --expected-sha256 "$MBERT_PIN"
+```
+
+### Gemma 3 270M research drafts
+
+```sh
+# Set SHA270 to the independently verified digest for this 270M fit.
+nice -n 19 python -m research.pack --adapter artifacts/experiment-1 \
+  --expected-sha256 "$SHA270" --output artifacts/huggingface-v3
+(cd artifacts/huggingface-v3/dataset && shasum -a 256 -c SHA256SUMS)
+(cd artifacts/huggingface-v3/model && shasum -a 256 -c SHA256SUMS)
+ANONYMINI_TEST_ADAPTER=artifacts/huggingface-v3/model nice -n 19 python -m unittest discover -v
+python -m anonymini --adapter artifacts/huggingface-v3/model \
+  --expected-sha256 "$SHA270" < examples/district.json
+```
+
+To stage the expanded data separately, run `python -m research.pack --supplement --output artifacts/expanded-data`. Add `--adapter artifacts/replay-expanded/270m-1729 --expected-sha256 "$EXPANDED_SHA270"` when staging a matching, verified 270M expanded fit. The model and training edition must match. The research 1B and E2B adapters stay outside this packaging command. Neither package contains redistributions of the external test data.
+
+The destination must be new and outside the input adapter directory. `dataset/` holds six configurations with eleven JSONL files, a card, a license, a review record and checksums. The default, coreference, privacy, roles and bindings configurations each have training and validation files. Objects has only a training file. The expanded edition contains 22,305 records including 168 conversations. `model/` holds an adapter, versioned manifest, evaluation report, card, notice, dataset digests and checksums. Packaging reloads the staged weights, replays the selected epoch and verifies both splits and review records. Check an independent digest before using externally sourced weights. Omit `--adapter` for dataset-only staging.
+
+Run `python -m research.verify --dataset /path/to/dataset` from the exact clean packaging revision for an expanded data check. In a source archive, include `--code-revision` with the trusted 40-character commit ID to reconstruct source links. This does not authenticate the checkout. When verifying an expanded pair, supply all three model arguments as shown above. The verifier checks `model/dataset.json` against the rebuilt inventory, `dataset/review.json` and the loaded training and validation digests before running examples. Verify an unpackaged fit separately without `--dataset`. The model digest must come from an independently trusted source.
 
 <details>
 <summary>Check all rows with the offline Hugging Face reader</summary>
 
-The project verified these files with Datasets 5.2.0 and PyArrow 25.0.0. With those optional dependencies installed, run the following from the checkout.
+A shared local cache returned an earlier edition for 16 privacy rows and 14 object rows even though the split counts matched. The temporary cache below isolates this run. With networking disabled, the reader rebuilds tables from the local JSONL files. It compares **every row** as well as the split names and counts. Verify the package checksums first.
+
+Use the directory of the expanded Gemma 4 or multilingual BERT draft. For a 6,426-row Gemma 3 draft, also change the default training count in the example.
 
 ```sh
 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 python - <<'PY'
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from datasets import load_dataset
 
-root = Path("artifacts/huggingface-v2/dataset").resolve()
-for config, folder, counts in (("default", "data", (6426, 207)),
-                               ("coreference", "coreference", (144, 24))):
-    loaded = load_dataset(str(root), config)
-    for split, expected in zip(("train", "validation"), counts, strict=True):
-        assert len(loaded[split]) == expected
-        with (root / folder / f"{split}.jsonl").open(encoding="utf-8") as rows:
-            for parsed, record in zip(loaded[split], rows, strict=True):
-                assert parsed == json.loads(record)
+root = Path("artifacts/huggingface-e2b/dataset").resolve()
+tables = (
+    ("default", "data", (12906, 207)),
+    ("coreference", "coreference", (144, 24)),
+    ("privacy", "privacy", (2880, 240)),
+    ("objects", "objects", (192,)),
+    ("roles", "roles", (2400, 432)),
+    ("bindings", "bindings", (2304, 576)),
+)
+with TemporaryDirectory() as cache:
+    for config, folder, counts in tables:
+        loaded = load_dataset(str(root), config, cache_dir=cache, download_mode="force_redownload")
+        splits = ("train", "validation")[:len(counts)]
+        if set(loaded) != set(splits):
+            raise ValueError("unexpected splits")
+        for split, expected in zip(splits, counts, strict=True):
+            if len(loaded[split]) != expected:
+                raise ValueError("unexpected row count")
+            with (root / folder / f"{split}.jsonl").open(encoding="utf-8") as rows:
+                for parsed, original in zip(loaded[split], rows, strict=True):
+                    if parsed != json.loads(original):
+                        raise ValueError("reader output differs from the reviewed source")
+            print(config, split, expected)
 PY
 ```
 

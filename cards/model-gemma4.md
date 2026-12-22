@@ -18,20 +18,25 @@ Local Hugging Face draft, pending further testing and release approval. Test onl
 
 The model marks words in a paragraph. The [Anonymini code](https://github.com/HumanAssisted/anonymini/tree/{{code}}) combines those marks with deterministic checks, assigns references within a conversation and either generalizes the identified details or withholds the entire draft. A returned result keeps the remaining text. It can preserve “the suitcase” when two people could mean different items. A clear reference to one previously described suitcase can become `[SUITCASE_1]`. A payment of £1,250 can become `[MONEY_THOUSANDS]`. A change in currency, owner or amount can matter to an agreement, so a reviewer should check what context the rewrite lost.
 
+**Release on hold.** Further testing, review of provider terms and redistribution rights, and explicit release approval are pending. Keep this draft local.
+
 ## Files and method
 
 We adapted the text network of [Google DeepMind's Gemma 4 E2B-it](https://huggingface.co/google/gemma-4-E2B-it/tree/{{base_revision}}), revision `{{base_revision}}`. Google distributes the base model and tokenizer separately under Apache 2.0. See the accompanying `LICENSE` and `NOTICE`. This Apache 2.0 adapter (copyright 2026 HumanAssisted) contains {{parameters}} newly trained parameters. It adds rank-8 LoRA to the query and output projections in text layers 32 to 34, and uses intermediate and final hidden states, a projection, a bidirectional GRU and a word classifier for 15 span types. The CPU implementation reads frozen weights as needed. It does not generate prose. Use the pinned Gemma 4 loader in Python or select `--size e2b` in Rust.
 
-The training split contains 12,906 fictional paragraphs in English, Swedish and Spanish, with {{spans}} reviewed spans. Codex authored and reviewed the synthetic material. See the [data generator and review records](https://github.com/HumanAssisted/anonymini/tree/{{code}}/research). The separate coreference, privacy, objects and roles configurations were excluded from this fit. The rules handle references across turns. The model was fit on one CPU thread with seed 1729 in batches of eight, with AdamW and cosine decay, starting at 0.0003 for LoRA and 0.002 for the head. Epoch {{selected}} of four had the highest validation macro F2, with ties broken by fewer over-edits and then by earlier epoch.
+The training split contains 12,906 fictional paragraphs in English, Swedish and Spanish, with {{spans}} reviewed spans. Codex authored and reviewed the synthetic material. See the [data generator and review records](https://github.com/HumanAssisted/anonymini/tree/{{code}}/research). The separate coreference, privacy, objects, roles and bindings configurations were excluded from this fit. The rules handle references across turns. The model was fit on one CPU thread with seed 1729 in batches of eight, with AdamW and cosine decay, starting at 0.0003 for LoRA and 0.002 for the head. Epoch {{selected}} of four had the highest validation macro F2, with ties broken by fewer over-edits and then by earlier epoch.
 
 The adapter format is `anonymini-gemma4-e2b-bio-v1`. `adapter.safetensors` contains only trainable tensors. Its SHA-256 is `{{artifact}}`. Check this against an independent trusted copy. `adapter.json` records the training history, input digests, label order and runtime versions. `evaluation.json` includes the reloaded adapter's scores and the checksums of the Python files for the experiment. The combined implementation digest is `{{implementation}}`.
+
+`SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares every file, then checks these digests against the manifest loaded with the pinned adapter. It cannot establish how someone obtained the weights.
 
 ## Replay locally
 
 Obtain the pinned base and install the model extras as described in the [matching checkout](https://github.com/HumanAssisted/anonymini/tree/{{code}}). Use Python 3.11. Set `ANONYMINI_BASE_E2B` to the verified snapshot if it is outside the default local cache. In that checkout, set `ADAPTER` and `DATASET` to the model and expanded dataset directories. Use a local copy of the dataset with regular files. The verifier rejects symbolic links, including those in a Hub cache snapshot. Run the following offline.
 
 ```sh
-export HF_HUB_OFFLINE=1
+export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 python -m research.verify --dataset "$DATASET" --size e2b --adapter "$ADAPTER" \
   --expected-sha256 {{artifact}} --show
 python -m research.infer --size e2b --adapter "$ADAPTER" \
@@ -46,7 +51,7 @@ The [Rust runner](https://github.com/HumanAssisted/anonymini/tree/{{code}}/rust)
 
 ```sh
 export RAYON_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM_THREADS=1
 cargo build --release --locked --manifest-path rust/Cargo.toml
 ./rust/target/release/anonymini --size e2b --base "$ANONYMINI_BASE_E2B" \
   --adapter "$ADAPTER" --expected-sha256 {{artifact}} < examples/city.json
@@ -54,7 +59,7 @@ cargo build --release --locked --manifest-path rust/Cargo.toml
 
 The default build uses Accelerate on macOS and the portable CPU backend on Linux. To use a separately installed OpenBLAS on Linux, add `--no-default-features --features openblas` to the build. Keep the thread limits in effect before starting the process.
 
-Allow about 3.5 GiB for resident dense weights in Rust plus memory for the tokenizer, the adapter, buffers and the host. The runner checks the full base on startup and reads selected embedding rows from that file during inference. Keep it immutable. A read or integrity failure during inference can put the worker in `SlotStatus::Unavailable`. Withhold the request, check the pinned files and load a new worker. Restart the process if the shared math backend failed. A host can use `Anonymizer::load_for` once and call `review` for each isolated view. Treat every output as sensitive. On refusal, withhold the entire view. Avoid logging the input or draft.
+Allow about 3.5 GiB for resident dense weights in Rust plus memory for the tokenizer, the adapter, buffers and the host. The runner checks the full base on startup and reads selected embedding rows from that file during inference. Keep it immutable. A busy worker reports `busy`. Retry later under the same access controls. A read or integrity failure during inference can put the worker in `SlotStatus::Unavailable`. Withhold the request, check the pinned files and load a new worker. Restart the process if the shared math backend failed. A host can use `Anonymizer::load_for` once and call `review` for each isolated view. Treat every output as sensitive. On refusal, withhold the entire view. Avoid logging the input or draft.
 
 ## What was measured
 
