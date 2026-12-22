@@ -330,8 +330,8 @@ def validate_replay(overall, parity, mode):
         or stats["changed_calls"] > stats["compared"]
         or stats["changed_calls"]
         and not stats["changed_traces"]
-        or stats["changed_traces"] > overall["screen_passed"]
-        or stats["changed_metrics"] > overall["documents"]
+        or stats["changed_traces"] > min(stats["changed_calls"], overall["screen_passed"])
+        or stats["changed_metrics"] > stats["changed_traces"]
     ):
         raise ValueError("invalid replay counts")
 

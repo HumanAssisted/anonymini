@@ -31,7 +31,8 @@ CONTRAST = (
     "pairs both_exact both_returned both_focus_right exact rows returned refused "
     "probed exposed incomplete non_mention_overwritten "
     "controls controls_returned untouched_controls overedited change change_right "
-    "keep keep_right changed_keep marks returned_marks covered_marks links links_right"
+    "keep keep_right changed_keep marks returned_marks covered_marks links links_right "
+    "change_returned keep_returned focus_right links_returned"
 )
 RAW = " raw_scored raw_refused raw_exact both_raw_exact raw_tp raw_fn raw_fp"
 DIALOGUE = (
@@ -79,9 +80,13 @@ def contrasts(raw, rules, n):
         and p["both_focus_right"] <= p["both_exact"] <= p["both_returned"] <= n
         and max(0, p["exact"] - n) <= p["both_exact"] <= p["exact"] // 2
         and max(0, p["returned"] - n) <= p["both_returned"] <= p["returned"] // 2
-        and p["keep_right"] + p["change_right"] <= p["exact"] <= p["returned"]
-        and p["keep_right"] + p["changed_keep"] <= p["keep"]
-        and p["change_right"] <= p["change"]
+        and p["keep_returned"] + p["change_returned"] == p["returned"]
+        and p["keep_right"] + p["change_right"] == p["focus_right"] <= p["exact"] <= p["returned"]
+        and max(0, p["focus_right"] - n) <= p["both_focus_right"] <= p["focus_right"] // 2
+        and p["keep_right"] + p["changed_keep"] <= p["keep_returned"] <= p["keep"]
+        and p["change_right"] <= p["change_returned"] <= p["change"]
+        and p["controls_returned"] <= p["returned"]
+        and p["untouched_controls"] <= p["exact"]
         and p["controls_returned"]
         == p["untouched_controls"] + p["overedited"]
         <= p["controls"]
@@ -89,7 +94,7 @@ def contrasts(raw, rules, n):
         and p["exposed"] <= p["probed"] <= p["returned"]
         and max(p["incomplete"], p["non_mention_overwritten"]) <= p["returned"]
         and p["covered_marks"] <= p["returned_marks"] <= p["marks"]
-        and p["links_right"] <= p["links"] <= p["marks"]
+        and p["links_right"] <= p["links_returned"] <= p["links"] <= p["marks"]
     )
     if not rules:
         require(
@@ -118,6 +123,7 @@ def results(r, rules):
             require(
                 item["exact"] <= item["returned"]
                 and item["returned"] + item["refused"] == item["cases"] == cases * n
+                and max(item["link_cases_right"], item["ambiguous_kept"]) <= item["returned"]
                 and item["link_cases_right"] <= item["link_cases"] == links * n
                 and item["ambiguous_kept"] <= item["ambiguous"] == unclear * n
                 and max(item["exposed"], item["incomplete"], item["non_mention_overwritten"])
@@ -125,7 +131,9 @@ def results(r, rules):
             )
         require(
             o["pairs"] == 12 * n
-            and o["both_exact"] <= o["exact"] // 2
+            and max(0, o["exact"] - o["pairs"]) <= o["both_exact"] <= o["exact"] // 2
+            and o["follow_link_right"] <= o["returned"]
+            and max(0, o["follow_link_right"] - o["resolvable_pairs"]) <= o["both_follow_right"]
             and o["both_follow_right"] <= o["resolvable_pairs"] == 10 * n
             and 2 * o["both_follow_right"] <= o["follow_link_right"] <= o["follow_cases"] == 20 * n
         )
@@ -151,12 +159,8 @@ def results(r, rules):
         same_totals(total, (scores[lang][name] for lang in LANGUAGES))
     topics = {k: contrasts(r["pairs"][k], rules, 12) for k in privacy.TOPICS}
     same_totals(scores["all"]["contrasts"], topics.values())
-    scores["topics"] = {
-        k: select(
-            row, "both_exact exact exposed incomplete refused changed_keep non_mention_overwritten"
-        )
-        for k, row in topics.items()
-    }
+    # Keep denominators and both sides of every reviewed contrast.
+    scores["topics"] = topics
     return scores
 
 
@@ -401,20 +405,26 @@ def compare(parents, fits, check, *, suite="all"):
     audit_id = None
     for r, fit in [(p, None) for p in parents] + list(fits):
         check()
-        size = r["size"]
+        require(isinstance(r, dict) and (fit is None or isinstance(fit, dict)))
+        require(isinstance(r.get("python"), str) and re.fullmatch(r"3\.11\.[0-9]+", r["python"]))
+        require(type(r.get("peak_mib")) is int and r["peak_mib"] > 0)
+        size = r.get("size")
         rules = size == "rules"
         require(size in (*MODELS, "rules") and r["scope"] == "development" and r["suite"] == suite)
         require(
             r["edition"] == privacy.lineage()
             and r["decoder"] == (None if rules else CONTEXT_CONFIG)
         )
-        clean_limits(r.get("limits"))
+        limits = clean_limits(r.get("limits"))
         if rules not in digest_by_kind:
             digest_by_kind[rules] = challengers.code(rules)
         require(r["implementation"] == digest_by_kind[rules])
         record = {
             "evidence_sha256": digest(r),
             "implementation": r["implementation"],
+            "python": r["python"],
+            "peak_mib": r["peak_mib"],
+            "limits": limits,
             **results(r, rules),
         }
         if with_roles:
@@ -526,6 +536,16 @@ def compare(parents, fits, check, *, suite="all"):
     }
 
 
+def read(path):
+    require(not path.is_symlink() and path.is_file())
+    with path.open("rb") as handle:
+        raw = handle.read(2**21 + 1)
+    require(len(raw) <= 2**21)
+    record = strict_json(raw)
+    require(isinstance(record, dict))
+    return record
+
+
 def main():
     from research.pack import offline
     from research.resources import check_pressure, single_job
@@ -546,12 +566,6 @@ def main():
     with single_job():
         offline()
         check_pressure()
-
-        def read(path):
-            with path.open("rb") as handle:
-                raw = handle.read(2**21 + 1)
-            require(len(raw) <= 2**21)
-            return strict_json(raw)
 
         report = compare(
             [read(p) for p in args.parent],

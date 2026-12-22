@@ -218,6 +218,8 @@ class SampleTests(unittest.TestCase):
                     {"changed_calls": 2},
                     {"changed_calls": 1, "changed_traces": 0},
                     {"changed_traces": 2},
+                    {"changed_calls": 0, "changed_traces": 1},
+                    {"changed_calls": 0, "changed_metrics": 1},
                 ):
                     reject(dict(part, parity={**part["parity"], **updates}))
                 if mode != "sample":

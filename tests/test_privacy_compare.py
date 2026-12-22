@@ -17,6 +17,9 @@ class ComparisonTests(unittest.TestCase):
             "change": 2,
             "keep": 2,
             "change_right": 1,
+            "change_returned": 1,
+            "keep_returned": 2,
+            "focus_right": 2,
             "keep_right": 1,
             "changed_keep": 1,
             "exact": 2,
@@ -52,6 +55,10 @@ class ComparisonTests(unittest.TestCase):
             ("refused", True),
             ("controls_returned", 3),
             ("changed_keep", 2),
+            ("focus_right", 0),
+            ("change_returned", 2),
+            ("keep_returned", 1),
+            ("links_right", 1),
             ("exposed", 2),
             ("exact", 1.0),
             ("both_returned", 0),
@@ -59,6 +66,102 @@ class ComparisonTests(unittest.TestCase):
         ):
             with self.subTest(name=k), self.assertRaises(ValueError):
                 report.contrasts(dict(row, **{k: bad}), False, 2)
+
+    def test_pairs_require_two_correct_focuses(self):
+        base = {
+            "rows": 2,
+            "pairs": 1,
+            "keep": 1,
+            "change": 1,
+            "keep_returned": 1,
+            "change_returned": 1,
+            "returned": 2,
+            "exact": 2,
+            "both_returned": 1,
+            "both_exact": 1,
+        }
+        with self.assertRaises(ValueError):
+            report.contrasts(dict(base, both_focus_right=1), True, 1)
+        complete = dict(base, keep_right=1, change_right=1, focus_right=2)
+        with self.assertRaises(ValueError):
+            report.contrasts(complete, True, 1)
+        report.contrasts(dict(complete, both_focus_right=1), True, 1)
+
+    def test_topic_denominators_survive_and_owner_pairs_are_consistent(self):
+        from research import privacy
+
+        validation = [r for r, _ in privacy.proposals() if r["split"] == "validation"]
+        pairs = report.challengers.context_scores(validation, None, lambda: None)
+        data = {
+            "pairs": pairs,
+            "retired": {
+                "suite": report.frontier.DATA_SHA,
+                "scope": "development-after-disclosure",
+                "counts": {},
+            },
+            "dialogue_validation": {},
+            "ownership": {},
+        }
+        for lang in report.GROUPS:
+            n = 3 if lang == "all" else 1
+            data["retired"]["counts"][lang] = {
+                "cases": 80 * n,
+                "eligible": 74 * n,
+                "required": 6 * n,
+            }
+            data["dialogue_validation"][lang] = {
+                "rules": {
+                    "cases": 8 * n,
+                    "returned": 8 * n,
+                    "link_cases": 5 * n,
+                    "ambiguous": 2 * n,
+                }
+            }
+            data["ownership"][lang] = {
+                "rules": {
+                    "cases": 24 * n,
+                    "pairs": 12 * n,
+                    "returned": 24 * n,
+                    "link_cases": 20 * n,
+                    "ambiguous": 4 * n,
+                    "resolvable_pairs": 10 * n,
+                    "follow_cases": 20 * n,
+                }
+            }
+        out = report.results(data, True)
+        self.assertEqual(out["topics"]["repeat"]["links"], 12)
+        for name in report.privacy.TOPICS:
+            self.assertEqual(out["topics"][name], report.select(pairs[name], report.CONTRAST))
+        base = data["ownership"]["all"]["rules"]
+        for bad in (
+            {"exact": 37},
+            {"follow_link_right": 31},
+            {"returned": 0, "refused": 72, "link_cases_right": 1},
+            {"returned": 0, "refused": 72, "ambiguous_kept": 1},
+        ):
+            # Check the inequalities without relying on cross-language sums.
+            data["ownership"]["all"]["rules"] = dict(base, **bad)
+            with patch.object(report, "same_totals"), self.assertRaises(ValueError):
+                report.results(data, True)
+
+    def test_evidence_files_have_a_bounded_regular_object(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "result"
+            data.write_text('{"suite":"roles"}')
+            self.assertEqual(report.read(data), {"suite": "roles"})
+            link = root / "link"
+            link.symlink_to(data)
+            for bad in (root, link, root / "missing"):
+                with self.assertRaises(ValueError):
+                    report.read(bad)
+            for raw in ("[]", "null", '{"bad":2,"bad":1}', " " * 2**21 + "{}"):
+                data.write_text(raw)
+                with self.assertRaises(ValueError):
+                    report.read(data)
 
     def test_language_or_topic_discrepancies_reject_even_when_exact_counts_agree(self):
         report.same_totals({"exact": 1, "refused": 1}, [{"exact": 1}, {"refused": 1}])
@@ -157,6 +260,8 @@ class ComparisonTests(unittest.TestCase):
         selection.update(supplement=True, epoch=3, epochs=4, seed=1729)
         rules = {
             "size": "rules",
+            "python": "3.11.9",
+            "peak_mib": 18,
             "scope": "development",
             "suite": suite,
             "edition": privacy.lineage(),
@@ -508,6 +613,8 @@ class ComparisonTests(unittest.TestCase):
 
         rules = {
             "size": "rules",
+            "python": "3.11.9",
+            "peak_mib": 18,
             "scope": "development",
             "suite": "all",
             "implementation": "stable",
@@ -532,6 +639,15 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.compare([rules, rules], [], lambda: None)
             self.assertEqual(results.call_count, 3)
+            for bad in (
+                {"python": "3.10.19"},
+                {"python": "3.11.bad"},
+                {"python": None},
+                {"peak_mib": 0},
+                {"peak_mib": True},
+            ):
+                with self.assertRaises(ValueError):
+                    report.compare([dict(rules, **bad)], [], lambda: None)
             for change in (
                 {"nice": True},
                 {"nice": 19, "monitor_swap": False},
