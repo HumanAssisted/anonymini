@@ -7,9 +7,11 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from anonymini.__main__ import _Once
 from anonymini.schema import KINDS
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER
+from research.infer import adapter_files
 from research.resources import check_pressure
 from research.review import TRAIN_REVIEW, VALIDATION_REVIEW
 
@@ -104,7 +106,8 @@ def comparison_only(directory, *, expected_sha256=None):
     from anonymini.model import checksum, load_with_manifest
 
     python_version()
-    model, meta = load_with_manifest(directory, expected_sha256=expected_sha256)
+    with adapter_files(directory) as snapshot:
+        model, meta = load_with_manifest(snapshot, expected_sha256=expected_sha256)
     exp = meta["experiment"]
     keys = ("train_sha256", "validation_sha256", "review_sha256", "validation_review_sha256")
     if (
@@ -140,7 +143,8 @@ def report(directory, *, expected_sha256=None):
     from anonymini.model import load_with_manifest
 
     python_version()
-    instance, meta = load_with_manifest(directory, expected_sha256=expected_sha256)
+    with adapter_files(directory) as snapshot:
+        instance, meta = load_with_manifest(snapshot, expected_sha256=expected_sha256)
     return replay(instance, meta)
 
 
@@ -150,6 +154,7 @@ def replay(model, meta, *, progress=lambda name: None):
     from research.train import prepare, validate
 
     python_version()
+    before = experiment_provenance()
     packaged = clean_recipe(meta)
     fit = meta["experiment"]
     history = clean_progress(fit)
@@ -208,6 +213,8 @@ def replay(model, meta, *, progress=lambda name: None):
     for name in SUITES:
         progress(name)
         result[name] = evaluate(model, suite=name, check=check_pressure)
+    if experiment_provenance() != before or clean_recipe(meta) != packaged:
+        raise ValueError("changed replay inputs")
     return result
 
 
@@ -216,16 +223,17 @@ def main():
     from research.resources import single_job
 
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--adapter", required=True, type=Path)
-    parser.add_argument("--expected-sha256", help="trusted adapter digest")
+    parser.add_argument("--adapter", required=True, type=Path, action=_Once)
+    parser.add_argument(
+        "--expected-sha256", required=True, action=_Once, help="trusted adapter digest"
+    )
     parser.add_argument(
         "--comparison-only",
         action="store_true",
         help="score a prior checkpoint on transfer with the current runtime, without staging",
     )
     args = parser.parse_args()
-    if args.expected_sha256 is not None:
-        require_digest(args.expected_sha256)
+    require_digest(args.expected_sha256)
 
     with single_job():
         check_pressure()

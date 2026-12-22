@@ -76,7 +76,7 @@ def write_new(path, data, *, compress=False):
 
 
 @contextmanager
-def development_model(args, *, training=False):
+def development_model(args, *, training=False, prepare_resume=None):
     """Load a pinned experiment for diagnostics or a guarded development continuation."""
     from research.infer import CONTINUATIONS, DISK_BACKED, load_pinned
     from research.pack import clean_progress, clean_recipe, offline
@@ -105,10 +105,7 @@ def development_model(args, *, training=False):
         from research.review import VALIDATION_REVIEW
         from research.train import EPOCHS, prepare
 
-        pin_replay()
-        model, meta = load_pinned(args)
-        try:
-            check()
+        def parent_selection(meta):
             recipe = clean_recipe(meta)
             fit = clean_progress(meta["experiment"])
             _, validation_id = prepare("validation")
@@ -137,6 +134,32 @@ def development_model(args, *, training=False):
                 or not all(c in "0123456789abcdef" for c in selection["train_sha256"])
             ):
                 raise ValueError("bad training digest")
+            return selection
+
+        pin_replay()
+        original = None
+        if prepare_resume is not None:
+            from copy import copy
+
+            from anonymini.schema import strict_json
+            from research.infer import adapter_files
+
+            with adapter_files(args.adapter) as folder:
+                local = copy(args)
+                local.adapter = folder
+                original = strict_json((folder / "adapter.json").read_bytes())
+                selection = parent_selection(original)
+                prepare_resume(selection, check)
+                check()
+                model, meta = load_pinned(local)
+        else:
+            model, meta = load_pinned(args)
+        try:
+            check()
+            if original is None:
+                selection = parent_selection(meta)
+            elif meta != original:
+                raise ValueError("changed resume parent")
             yield model, selection, check
             # For training the last check runs under checkpoint protection,
             # before publishing the completed result.

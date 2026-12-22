@@ -382,6 +382,49 @@ def arms(suite):
     return reasons.ARMS
 
 
+def controls(size, arm):
+    """Use the same matched parent and replay controls on each evaluation."""
+    require(size in CONTINUATIONS)
+    required = [size]
+    if arm in (*role_training.ARMS, *binding_training.ALL_ARMS) and arm != "roles_token":
+        required.append(size + "/roles_token")
+    if arm in binding_training.ALL_ARMS and arm != "bindings_token":
+        required.append(size + "/bindings_token")
+    if arm in binding_training.DISPUTE_ARMS and arm != "disputes_token":
+        required.append(size + "/disputes_token")
+    return required
+
+
+def matched_headers(parents, fits, suite):
+    """Check controls and identical CPU settings before rebuilding even one batch."""
+    systems = set()
+    environments = {}
+    required = {"rules"}
+    fields = ("hardware", "runtime", "python", "limits")
+    for r in parents:
+        require(isinstance(r, dict))
+        size = r.get("size")
+        require(size in (*MODELS, "rules") and size not in systems and r.get("suite") == suite)
+        systems.add(size)
+        if size != "rules":
+            environments[size] = digest([r.get(k) for k in fields])
+    for r, fit in fits:
+        require(isinstance(r, dict) and isinstance(fit, dict) and r.get("suite") == suite)
+        size = r.get("size")
+        choice = section(r, "selection")
+        arm = choice.get("arm")
+        require(size in CONTINUATIONS and size in environments and arm in arms(suite))
+        name = size + "/" + arm
+        require(name not in systems)
+        systems.add(name)
+        required.update(controls(size, arm))
+        plan = section(fit, "plan")
+        for report in (r, plan):
+            require(all(k in report for k in fields))
+            require(environments[size] == digest([report[k] for k in fields]))
+    require(required <= systems)
+
+
 def verified_fit(r, parent, fit, designs, check):
     from research import adaptation
 
@@ -478,6 +521,8 @@ def compare(parents, fits, check, *, suite="all"):
     from research.pack import clean_limits
 
     require(suite in {"all", "roles", "bindings", "disputes"})
+    parents, fits = list(parents), list(fits)
+    matched_headers(parents, fits, suite)
     with_roles = suite in {"roles", "bindings", "disputes"}
     added = bindings.reviewed() if suite in {"bindings", "disputes"} else None
     current = disputes.reviewed() if suite == "disputes" else None
@@ -603,17 +648,7 @@ def compare(parents, fits, check, *, suite="all"):
             if "/" not in key:
                 continue
             size, arm = key.split("/")
-            control = size + "/roles_token"
-            if arm in binding_training.ALL_ARMS:
-                require(control in runs)
-            variant = arm in binding_training.ALL_ARMS and arm != "bindings_token"
-            if variant:
-                require(size + "/bindings_token" in runs)
-            for baseline in (size, control, size + "/bindings_token"):
-                if baseline == key or baseline not in runs:
-                    continue
-                if baseline.endswith("/bindings_token") and not variant:
-                    continue
+            for baseline in controls(size, arm):
                 check()
                 if current is not None:
                     natural_pairs[key + " minus " + baseline] = dispute_scores.paired(

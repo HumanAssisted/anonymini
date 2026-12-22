@@ -129,15 +129,11 @@ def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
     require_revision(version)
 
     def load(directory):
-        if size == "mbert":
-            from .infer import load_pinned
+        from .infer import load_pinned
 
-            return load_pinned(
-                argparse.Namespace(size=size, adapter=directory, expected_sha256=expected)
-            )
-        from .expanded import load_experiment
-
-        return load_experiment(size, directory, expected)
+        return load_pinned(
+            argparse.Namespace(size=size, adapter=directory, expected_sha256=expected)
+        )
 
     budget(root.parent, size)
     original, meta = load(Path(adapter))

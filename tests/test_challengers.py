@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -258,13 +259,16 @@ class Development(unittest.TestCase):
                     bench.continuation_binding(meta, "b" * 64, "270m")
 
     def test_conversation_replay_preflights_without_a_development_suite(self):
-        args = Namespace(size="mbert", plan_sha256="a" * 64, output=Path("result"))
+        args = Namespace(
+            size="mbert", plan_sha256="a" * 64, output=Path("result"), adapter=Path("fake")
+        )
         choice = {"arm": "disputes_token"}
         with (
             patch.object(bench, "single_job"),
             patch.object(bench, "budget"),
             patch("research.pack.offline"),
             patch("evaluation.report.pin_replay"),
+            patch("research.infer.adapter_files", return_value=nullcontext(args.adapter)),
             patch.object(bench, "preflight_binding_fit", return_value=choice) as first,
             patch.object(bench, "continuation_binding", return_value=choice),
             patch("research.infer.load_pinned", return_value=("example", {})) as load,
@@ -279,13 +283,20 @@ class Development(unittest.TestCase):
 
     def test_development_preflight_is_not_skipped_by_any_suite(self):
         for suite in ("standard", "pairs", "retired", "all", "roles", "bindings", "disputes"):
-            args = Namespace(size="mbert", plan_sha256="a" * 64, output=Path("result"), suite=suite)
+            args = Namespace(
+                size="mbert",
+                plan_sha256="a" * 64,
+                output=Path("result"),
+                suite=suite,
+                adapter=Path("fake"),
+            )
             with (
                 self.subTest(suite=suite),
                 patch.object(bench, "single_job"),
                 patch.object(bench, "budget"),
                 patch("research.pack.offline"),
                 patch("evaluation.report.pin_replay"),
+                patch("research.infer.adapter_files", return_value=nullcontext(args.adapter)),
                 patch.object(
                     bench, "preflight_binding_fit", side_effect=ValueError("stale")
                 ) as first,
@@ -295,6 +306,36 @@ class Development(unittest.TestCase):
                     self.fail("stale training plan reached the scorer")
                 first.assert_called_once_with(args, replay=False)
                 load.assert_not_called()
+
+    def test_continuation_rejects_special_files_before_preflight_or_model(self):
+        import os
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(bench, "budget"),
+            patch.object(bench, "single_job"),
+            patch("research.pack.offline"),
+            patch("evaluation.report.pin_replay"),
+            patch("research.infer._load") as load,
+            patch.object(bench, "preflight_binding_fit") as check,
+        ):
+            args = Namespace(
+                size="mbert",
+                adapter=Path(root),
+                plan_sha256="f" * 64,
+                output=Path("out"),
+                suite="disputes",
+            )
+            path = args.adapter / "adapter.json"
+            os.mkfifo(path)
+            with self.assertRaises(Reject), bench.participant(args):
+                self.fail()
+            path.unlink()
+            path.symlink_to("missing")
+            with self.assertRaises(Reject), bench.participant(args):
+                self.fail()
+            load.assert_not_called()
+            check.assert_not_called()
 
     def test_rules_offline_before_scoring_and_bounded_on_exit(self):
         with (

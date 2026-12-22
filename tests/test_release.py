@@ -92,6 +92,10 @@ class CardTests(unittest.TestCase):
         for word in (
             "bindings",
             "disputes",
+            "Unicode 14.0.0",
+            "sha256sum -c SHA256SUMS",
+            "ARM64",
+            "No GPU is required",
             '(cd "$ADAPTER" && shasum -a 256 -c SHA256SUMS)',
             '(cd "$DATASET" && shasum -a 256 -c SHA256SUMS)',
             "supplemental training review",
@@ -183,6 +187,13 @@ class CardTests(unittest.TestCase):
 
         sample = report() | {"private": "canary"}
         text = release.describe(sample, VERSION, 315)
+        for phrase in (
+            "5.1 billion total",
+            "2.3 billion effective",
+            "9.54 GiB",
+            "frozen prefix layers",
+        ):
+            self.assertIn(phrase, text)
         self.assertIn("license: apache-2.0", text)
         self.assert_pair_documented(text)
         self.assertIn("google/gemma-4-E2B-it", text)
@@ -236,7 +247,7 @@ class DraftTests(unittest.TestCase):
     def test_malformed_pin_and_existing_draft_stop_before_load(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("research.expanded.load_experiment") as load,
+            patch("research.infer.load_pinned") as load,
         ):
             root = Path(tmp)
             for bad in (None, "", VERSION[:-1], VERSION.upper()):
@@ -252,6 +263,41 @@ class DraftTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 release.stage(link, root, PIN)
             load.assert_not_called()
+
+    def test_paired_verification_rejects_stale_recipe_or_history_before_base(self):
+        from argparse import Namespace
+
+        from research import infer
+
+        with tempfile.TemporaryDirectory() as root, patch.object(infer, "_load") as load:
+            args = Namespace(size="e2b", adapter=Path(root), expected_sha256=PIN)
+            (args.adapter / "adapter.safetensors").write_bytes(b"example")
+            meta = manifest()
+            exp = meta["experiment"]
+            expected = {
+                k: exp[k]
+                for k in (
+                    "train_sha256",
+                    "validation_sha256",
+                    "review_sha256",
+                    "validation_review_sha256",
+                    "supplement",
+                )
+            }
+            for field, invalid in (
+                ("expanded_code", {}),
+                ("history", []),
+                ("fit_limits", {}),
+                ("recipe", {}),
+            ):
+                changed = {**meta, "experiment": {**exp, field: invalid}}
+                (args.adapter / "adapter.json").write_text(json.dumps(changed))
+                with self.subTest(field=field), self.assertRaises(Reject):
+                    infer.load_pinned(args, expected_fit=expected)
+                load.assert_not_called()
+            (args.adapter / "adapter.json").write_text(json.dumps(meta))
+            infer.load_pinned(args, expected_fit=expected)
+            load.assert_called_once()
 
     def test_replay_encoder_only_after_verified_reencoding(self):
         from huggingface_hub import ModelCard
@@ -414,7 +460,7 @@ class DraftTests(unittest.TestCase):
                 patch("evaluation.diagnostics.budget"),
                 patch("evaluation.report.pin_replay"),
                 patch(
-                    "research.expanded.load_experiment",
+                    "research.infer.load_pinned",
                     side_effect=[(original, meta), (final, readonly)],
                 ) as load,
                 patch("evaluation.report.replay", return_value=evidence) as replay,
@@ -473,9 +519,12 @@ class DraftTests(unittest.TestCase):
                         self.assertEqual(list(root.iterdir()), [])
                 self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
                 self.assertEqual(os.environ["TOKENIZERS_PARALLELISM"], "false")
-                self.assertEqual(load.call_args_list[0].args, ("e2b", adapter, PIN))
                 self.assertEqual(
-                    load.call_args_list[1].args, ("e2b", original.save.call_args.args[0], PIN)
+                    [
+                        (c.args[0].size, c.args[0].adapter, c.args[0].expected_sha256)
+                        for c in load.call_args_list
+                    ],
+                    [("e2b", adapter, PIN), ("e2b", original.save.call_args.args[0], PIN)],
                 )
                 original.close.assert_called_once()
                 final.close.assert_called_once()
@@ -495,7 +544,7 @@ class DraftTests(unittest.TestCase):
         with (
             patch(
                 "research.train.prepare",
-                side_effect=[(rows, IDS["train"]), ([], IDS["validation"])] * 2,
+                side_effect=[(rows, IDS["train"]), ([], IDS["validation"])] * 3,
             ),
             patch("research.train.validate", return_value=valid),
             patch.object(scoring, "span_breakdown", return_value={"PERSON": valid}),
@@ -509,7 +558,15 @@ class DraftTests(unittest.TestCase):
             # The orchestration must work with and without the optional logger.
             result = scoring.replay(Mock(), meta, progress=calls.append)
             self.assertEqual(result, scoring.replay(Mock(), meta))
-        self.assertEqual(evaluate.call_count, 2 * len(scoring.SUITES))
+            self.assertEqual(evaluate.call_count, 2 * len(scoring.SUITES))
+            with (
+                patch.object(
+                    scoring, "experiment_provenance", side_effect=[{"before": 1}, {"after": 2}]
+                ),
+                self.assertRaisesRegex(ValueError, "changed replay inputs"),
+            ):
+                scoring.replay(Mock(), meta)
+        self.assertEqual(evaluate.call_count, 3 * len(scoring.SUITES))
         self.assertEqual(
             calls,
             [
@@ -565,6 +622,50 @@ class DraftTests(unittest.TestCase):
             pin.assert_not_called()
             self.assertFalse(leaf.parent.exists())
 
+    def test_replay_cli_requires_one_trusted_pin_and_directory(self):
+        import io
+        import sys
+        from contextlib import redirect_stderr
+
+        from evaluation import report as scoring
+
+        for tail in (
+            [],
+            ["--expected-sha256", PIN, "--expected-sha256", PIN],
+            ["--expected-sha256", PIN, "--adapter", "other"],
+        ):
+            with (
+                patch.object(sys, "argv", ["report", "--adapter", "fit", *tail]),
+                patch("research.resources.single_job") as lock,
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                scoring.main()
+            lock.assert_not_called()
+
+    def test_staging_rejects_non_regular_adapter_before_loading_either_base(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("evaluation.diagnostics.budget"),
+            patch("research.infer._load") as load,
+        ):
+            source = Path(root)
+            for size in ("e2b", "mbert"):
+                for name in ("adapter.json", "adapter.safetensors"):
+                    path = source / name
+                    path.write_bytes(b"original")
+                bad = source / "adapter.safetensors"
+                bad.unlink()
+                os.mkfifo(bad)
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    release.stage_model(source / "draft", source, PIN, IDS, VERSION, size=size)
+                bad.unlink()
+                bad.symlink_to(source / "adapter.json")
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    release.stage_model(source / "draft", source, PIN, IDS, VERSION, size=size)
+                bad.unlink()
+            load.assert_not_called()
+
     def test_replay_cli_takes_lock_before_importing_model_libraries(self):
         import subprocess
         import sys
@@ -575,7 +676,7 @@ import sys
 from unittest.mock import patch
 from evaluation import report
 assert 'torch' not in sys.modules and 'transformers' not in sys.modules
-with patch.object(sys, 'argv', ['report', '--adapter', 'absent']), patch(
+with patch.object(sys, 'argv', ['report', '--adapter', 'absent', '--expected-sha256', 'a' * 64]), patch(
     'research.resources.single_job', side_effect=SystemExit('busy')
 ):
     try:

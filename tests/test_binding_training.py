@@ -459,6 +459,16 @@ class Training(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "adapter.safetensors").write_bytes(b"fixture")
+            selection = {
+                "supplement": True,
+                "epochs": 4,
+                "epoch": 1,
+                "seed": 1729,
+                "train_sha256": "a" * 64,
+                "validation_sha256": "b" * 64,
+                "validation_review_sha256": "c" * 64,
+            }
             for arm in ("roles_token", *study.ALL_ARMS):
                 args = argparse.Namespace(
                     adapter=root, size="mbert", arm=arm, expected_sha256="a" * 64
@@ -475,7 +485,7 @@ class Training(unittest.TestCase):
                     args.suite = "disputes"
                     design["dispute_edition"] = disputes.lineage()
                 with patch.object(model, "checksum", wraps=model.checksum) as checksum:
-                    plan = adaptation.recipe(args, {"supplement": True}, design)
+                    plan = adaptation.recipe(args, selection, design)
                 files = {
                     call.args[0].name
                     for call in checksum.call_args_list
@@ -526,15 +536,32 @@ class Training(unittest.TestCase):
                         self.fail("incompatible continuation reached scoring")
                     load.assert_not_called()
 
-                must_stop("all", "suite")
+                for single in ("all", "standard", "pairs", "retired"):
+                    must_stop(single, "suite")
+                for bad in (
+                    dict(selection, epoch=5),
+                    dict(selection, epoch=True),
+                    dict(selection, seed=0),
+                    dict(selection, extra=1),
+                    {"supplement": True},
+                ):
+                    manifest(args, dict(plan, selection=bad))
+                    must_stop("disputes", ".")
+                manifest(args, dict(plan, extra=1))
+                must_stop("disputes", "plan")
+                manifest(args, plan)
                 if paired:
                     must_stop("roles", "suite")
                 for field in ("limits", "runtime", "hardware", "python"):
                     manifest(args, plan | {field: {"changed": True}})
                     must_stop("disputes", "environment")
-                    self.assertEqual(
-                        challengers.preflight_binding_fit(args, replay=True)["arm"], arm
-                    )
+                    if field in ("limits", "python"):
+                        with self.assertRaises((ValueError, Reject)):
+                            challengers.preflight_binding_fit(args, replay=True)
+                    else:
+                        self.assertEqual(
+                            challengers.preflight_binding_fit(args, replay=True)["arm"], arm
+                        )
                 manifest(args, plan)
                 args.suite = "disputes"
                 if arm in study.DISPUTE_ARMS:

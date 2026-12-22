@@ -522,7 +522,34 @@ class ComparisonTests(unittest.TestCase):
                 adaptation, "recipe", side_effect=lambda args, *rest: dict(plans[args.arm])
             ),
         ):
-            for trials in ([], fits):
+            with (
+                patch.object(report.challengers, "validation") as prepare,
+                patch.object(adaptation, "inputs") as inputs,
+            ):
+                for field in ("hardware", "runtime", "python", "limits"):
+                    changed = "3.11.1" if field == "python" else {"changed": True}
+                    with self.subTest(field=field), self.assertRaises(ValueError):
+                        report.compare(
+                            [rules, dict(parent, **{field: changed})],
+                            fits,
+                            lambda: None,
+                            suite=suite,
+                        )
+                    record, fit = fits[0]
+                    forged = (
+                        dict(record, **{field: changed}),
+                        dict(fit, plan=dict(fit["plan"], **{field: changed})),
+                    )
+                    with self.assertRaises(ValueError):
+                        report.compare(
+                            [rules, parent], [forged, *fits[1:]], lambda: None, suite=suite
+                        )
+                missing = [(r, f) for r, f in fits if r["selection"]["arm"] != "roles_token"]
+                with self.assertRaises(ValueError):
+                    report.compare([rules, parent], missing, lambda: None, suite=suite)
+                prepare.assert_not_called()
+                inputs.assert_not_called()
+            for trials in ([], fits, fits[::-1]):
                 result = report.compare([rules, parent], trials, lambda: None, suite=suite)
                 self.assertEqual(result["input_audit_sha256"], digest(audit))
                 self.assertEqual(len(result["runs"]), 2 + len(trials))

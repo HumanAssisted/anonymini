@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from argparse import Namespace
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -45,7 +46,11 @@ class EncoderTests(unittest.TestCase):
 
         model = Mock(code=mbert.implementation())
         args = Namespace(size="mbert", adapter=Path("unused"), expected_sha256="a" * 64)
-        with patch.object(mbert, "_load_checked") as load, patch("anonymini.model._read") as read:
+        with (
+            patch.object(mbert, "_load_checked") as load,
+            patch("anonymini.model._read") as read,
+            patch.object(infer, "adapter_files", side_effect=lambda path: nullcontext(path)),
+        ):
             with self.assertRaisesRegex(Reject, "incompatible_adapter"):
                 mbert.load(args.adapter, "")
             load.assert_not_called()

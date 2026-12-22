@@ -11,6 +11,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from contextlib import contextmanager
+from copy import copy
 from pathlib import Path
 
 from anonymini.__main__ import _Once
@@ -356,6 +357,7 @@ def code(rules):
                     "evaluation/dispute_scores.py",
                     "research/binding_training.py",
                     "evaluation/binding_overlap.py",
+                    "evaluation/privacy_compare.py",
                     "evaluation/binding_scores.py",
                     "evaluation/role_overlap.py",
                     "evaluation/overlap.py",
@@ -429,12 +431,16 @@ def continuation_binding(meta, expected, size):
 
 def preflight_binding_fit(args, *, replay=False):
     """Fail before allocating a model if a matched continuation cannot be compared."""
-    from anonymini.model import _read
     from research import adaptation
+    from research.infer import open_directory, regular_bytes
+    from research.pack import clean_limits
+
+    from .privacy_compare import arms, selection_id
 
     try:
-        meta = strict_json(_read(args.adapter / "adapter.json", 65536))
-    except (Reject, OSError):
+        with open_directory(args.adapter) as root:
+            meta = strict_json(regular_bytes("adapter.json", 65536, parent=root))
+    except (Reject, OSError, ValueError):
         raise ValueError("invalid continuation manifest") from None
     choice = continuation_binding(meta, args.plan_sha256, args.size)
     if (
@@ -444,14 +450,21 @@ def preflight_binding_fit(args, *, replay=False):
     ):
         raise ValueError("dispute continuations require the disputes suite")
     suite = getattr(args, "suite", None)
-    if not replay and suite in ("all", "roles", "bindings", "disputes"):
-        from .privacy_compare import arms
-
-        if choice["arm"] not in arms(suite):
+    if not replay:
+        # The individual legacy suites predate matched controls. Keep them
+        # available for those fits only. All contextual fits use a matched suite.
+        if suite in ("standard", "pairs", "retired"):
+            if choice["arm"] in adaptation.CONTEXT_ARMS:
+                raise ValueError("incompatible continuation suite")
+        elif suite is not None and choice["arm"] not in arms(suite):
             raise ValueError("incompatible continuation suite")
+    plan = meta["experiment"]["adaptation"]
+    selection = plan["selection"]
+    required = selection_id(selection).keys() | {"epoch", "epochs", "seed", "supplement"}
+    if selection.keys() != required:
+        raise ValueError("unrecognized selection")
     if replay and choice["arm"] not in adaptation.CONTEXT_ARMS:
         return choice
-    plan = meta["experiment"]["adaptation"]
     current = adaptation.recipe(
         argparse.Namespace(size=args.size, arm=choice["arm"], expected_sha256=choice["parent"]),
         plan["selection"],
@@ -462,11 +475,16 @@ def preflight_binding_fit(args, *, replay=False):
     for key in ("adapter_lr", "head_lr", "ordinary_weight", "max_grad_norm"):
         if type(plan.get(key)) is not type(current[key]) or plan[key] != current[key]:
             raise ValueError("unrecognized continuation hyperparameters")
-    if not replay and any(
-        k not in plan or digest(plan[k]) != digest(current[k])
-        for k in ("limits", "python", "hardware", "runtime")
-    ):
-        raise ValueError("incompatible continuation environment")
+    if replay:
+        # The training machine need not be the replay machine. Still
+        # validate its CPU limits and every non-environment field.
+        clean_limits(plan.get("limits"))
+        for key in ("limits", "python", "hardware", "runtime"):
+            if key not in plan or type(plan[key]) is not type(current[key]):
+                raise ValueError("incompatible continuation environment")
+            current[key] = plan[key]
+    if digest(plan) != digest(current):
+        raise ValueError("incompatible continuation environment or plan")
     return choice
 
 
@@ -482,7 +500,7 @@ def participant(args):
             yield data
         return
 
-    from research.infer import load_pinned
+    from research.infer import adapter_files, load_pinned
     from research.pack import offline
 
     from .report import pin_replay
@@ -497,9 +515,12 @@ def participant(args):
         # The archived conversation replay does not select a development
         # suite. Verify its local continuation before opening the base too.
         suite = getattr(args, "suite", None)
-        before = preflight_binding_fit(args, replay=suite is None)
-        check()
-        model, meta = load_pinned(args)
+        with adapter_files(args.adapter) as folder:
+            local = copy(args)
+            local.adapter = folder
+            before = preflight_binding_fit(local, replay=suite is None)
+            check()
+            model, meta = load_pinned(local)
         try:
             check()
             choice = continuation_binding(meta, args.plan_sha256, args.size)
@@ -522,6 +543,8 @@ def validation(selection, check):
         or selection.get("supplement") is not True
         or selection.get("seed") != SEED
         or selection.get("epochs") != EPOCHS
+        or type(selection.get("epoch")) is not int
+        or not 1 <= selection["epoch"] <= EPOCHS
         or not {"validation_sha256", "train_sha256", "validation_review_sha256"} <= selection.keys()
     ):
         raise ValueError("unmatched parent")

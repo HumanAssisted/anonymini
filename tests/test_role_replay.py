@@ -54,7 +54,11 @@ class Replay(unittest.TestCase):
         )
         base = {"base": "m", "base_revision": "r", "adapter_sha256": pin}
         candidate = dict(base, parent=pin, adapter_sha256="c" * 64, plan_sha256="d" * 64)
-        systems = {"mbert": base, "mbert/roles_context": candidate}
+        systems = {
+            "mbert": base,
+            "mbert/roles_context": candidate,
+            "mbert/roles_token": dict(candidate, adapter_sha256="2" * 64, plan_sha256="e" * 64),
+        }
         development = {
             "scope": "development-only",
             "seed": fresh_stats.SEED,
@@ -89,6 +93,22 @@ class Replay(unittest.TestCase):
             replay = role_replay.analysis
             actual = replay(files, development, comparison, answers)
             self.assertNotIn("verdict", actual)
+            self.assertIn("mbert/roles_context vs mbert/roles_token", actual["paired"])
+            with self.assertRaises(ValueError):
+                replay(files[:2], development, comparison, answers)
+            invalid = Path(tmp) / "wrong-size"
+            invalid.write_text(
+                json.dumps(
+                    {
+                        "system": "qwen2b/roles_token",
+                        "binding": binding,
+                        "meta": candidate,
+                        "cases": outputs,
+                    }
+                )
+            )
+            with self.assertRaises(ValueError):
+                replay([files[0], invalid], development, comparison, answers)
             self.assertNotIn("turns", json.dumps(actual))
             self.assertEqual(actual["scope"], "exploratory-role-replay")
             self.assertEqual(actual["archived_binding"], comparison["binding"])
@@ -190,6 +210,18 @@ class Replay(unittest.TestCase):
                     replay(paths[:end], dict(trial, binding_edition={}), comparison, answers)
                 with self.assertRaises(ValueError):
                     replay([paths[0], *paths[2:end]], trial, comparison, answers)
+            for arm in ("bindings_focus", "bindings_rate", "bindings_context"):
+                key, meta, path = participant(arm, 5)
+                together = dict(expanded, suite="bindings", runs={**expanded["runs"], key: meta})
+                for subset in (
+                    [paths[0], path],
+                    [paths[0], paths[1], path],
+                    [paths[0], paths[2], path],
+                ):
+                    with self.assertRaises(ValueError):
+                        replay(subset, together, comparison, answers)
+                result = replay([path, *paths[:3]], together, comparison, answers)
+                self.assertIn(key + " vs mbert/bindings_token", result["paired"])
             comparison["systems"]["mbert"] = {"meta": dict(base, adapter_sha256="f" * 64)}
             with self.assertRaises(ValueError):
                 replay(files, development, comparison, answers)

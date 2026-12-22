@@ -240,7 +240,9 @@ def weighted_loss(logits, labels, weights, ordinary, *, by_row=False):
     return (losses * scale * row).sum() / (scale * row).sum()
 
 
-def continuation(model, batches, weights, plan, check, args, evaluate, finalize=None):
+def continuation(
+    model, batches, weights, plan, check, args, evaluate, finalize=None, *, snapshot=None
+):
     """Checkpoint only trainable tensors and optimizer state on an actual pressure stop."""
     import torch
 
@@ -306,7 +308,10 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     binding = digest(plan)
     progress = recovery.Progress()
     if args.resume_from:
-        snapshot = recovery.read(args.resume_from, args.resume_sha256, binding)
+        if snapshot is None:
+            snapshot = recovery.read(args.resume_from, args.resume_sha256, binding)
+        elif snapshot[0]["binding"] != binding:
+            raise ValueError("checkpoint training inputs changed")
         progress = recovery.restore(snapshot, params, opt, schedule)
         if (
             progress.history
@@ -590,11 +595,45 @@ def run(args):
     destinations(args)
     if args.score_only:
         return score_only(args)
-    with development_model(args, training=True) as (model, selection, check):
+    prepared = None
+
+    def resume(selection, check):
+        """Verify the external pin before batching and the full plan before model allocation."""
+        import hashlib
+
+        from . import recovery
+        from .infer import regular_bytes
+
+        nonlocal prepared
+        try:
+            payload = regular_bytes(args.resume_from, recovery.MAX_BYTES)
+        except (ValueError, OSError):
+            raise ValueError("invalid fit checkpoint") from None
+        if hashlib.sha256(payload).hexdigest() != args.resume_sha256:
+            raise ValueError("wrong fit checkpoint")
+        check()
+        with TemporaryDirectory() as root:
+            source = Path(root) / "resume.safetensors"
+            source.write_bytes(payload)
+            del payload
+            data = inputs(args.arm, selection, check)
+            plan = recipe(args, selection, data[3])
+            snapshot = recovery.read(source, args.resume_sha256, digest(plan))
+        prepared = data, plan, snapshot
+
+    before = resume if args.resume_from else None
+    with development_model(args, training=True, prepare_resume=before) as (model, selection, check):
         from anonymini.model import checksum
 
-        batches, weights, val, design = inputs(args.arm, selection, check)
-        plan = recipe(args, selection, design)
+        if prepared is None:
+            if before is not None:
+                raise ValueError("missing resume preflight")
+            batches, weights, val, design = inputs(args.arm, selection, check)
+            plan = recipe(args, selection, design)
+            snapshot = None
+        else:
+            (batches, weights, val, design), plan, snapshot = prepared
+            prepared = None
         plan_id = digest(plan)
         print(json.dumps({"plan_sha256": plan_id, "schedule": design}), flush=True)
         started = time.monotonic()
@@ -628,7 +667,15 @@ def run(args):
                 )
 
         continuation(
-            model, batches, weights, plan, check, args, lambda: score(model, val, check), finalize
+            model,
+            batches,
+            weights,
+            plan,
+            check,
+            args,
+            lambda: score(model, val, check),
+            finalize,
+            snapshot=snapshot,
         )
 
 
