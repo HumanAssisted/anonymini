@@ -302,6 +302,8 @@ class RoleTraining(unittest.TestCase):
                 "bio_token_plus_context",
                 "bio_token",
                 "bio_token_plus_context",
+                "bio_token",
+                "bio_token_plus_focus",
             ),
             strict=True,
         ):
@@ -328,7 +330,7 @@ class RoleTraining(unittest.TestCase):
                 settings = {"arm": arm, "objective": role_training.objective(arm)}
             plan = {
                 "seed": 1729,
-                "adapter_lr": 0.001,
+                "adapter_lr": binding_training.PEAK_RATE if arm == "bindings_rate" else 0.001,
                 "head_lr": 0.001,
                 "ordinary_weight": 0.45,
                 "max_grad_norm": 1.0,
@@ -346,7 +348,9 @@ class RoleTraining(unittest.TestCase):
             self.assertEqual((event["batches"], event["of"]), (10, 10))
             self.assertIn("bio_loss", event)
             self.assertNotIn("weighted_reason_loss", event)
-            if arm in ("roles_context", "bindings_context"):
+            if arm == "bindings_focus":
+                self.assertGreater(event["weighted_focus_loss"], 0.0)
+            elif arm in ("roles_context", "bindings_context"):
                 self.assertGreater(event["weighted_context_loss"], 0.0)
             else:
                 self.assertEqual(event["weighted_context_loss"], 0.0)

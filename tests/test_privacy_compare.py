@@ -323,7 +323,13 @@ class ComparisonTests(unittest.TestCase):
                 )
             parent["binding_audit_sha256"] = digest(binding_id)
             arms = ("roles_token", *binding_training.ARMS)
-            objectives = ("bio_token", "bio_token", "bio_token_plus_context")
+            objectives = (
+                "bio_token",
+                "bio_token",
+                "bio_token_plus_context",
+                "bio_token",
+                "bio_token_plus_focus",
+            )
         for i, (arm, obj) in enumerate(zip(arms, objectives, strict=True)):
             paired = arm in binding_training.ARMS
             design = {
@@ -345,6 +351,8 @@ class ComparisonTests(unittest.TestCase):
                 context_edition=privacy.lineage(),
                 parent_sha256=parent["adapter_sha256"],
             )
+            if arm == "bindings_rate":
+                plan["adapter_lr"] = binding_training.PEAK_RATE
             plans[arm] = plan
             choice = dict(
                 selection, arm=arm, parent=parent["adapter_sha256"], plan_sha256=digest(plan)
@@ -390,10 +398,12 @@ class ComparisonTests(unittest.TestCase):
             if suite == "bindings":
                 self.assertEqual(result["binding_audit_sha256"], digest(binding_id))
                 paired = result["paired_bindings"]
-                self.assertEqual(len(paired), 6)
+                self.assertEqual(len(paired), 12)
+                for pilot in ("bindings_rate", "bindings_focus"):
+                    self.assertIn("mbert/" + pilot + " minus mbert/bindings_token", paired)
                 delta = paired["mbert/bindings_context minus mbert/bindings_token"]
                 self.assertEqual(delta["pipeline"]["group_exact"]["interval95"], [0, 0])
-                for incomplete in (fits[1:], fits[::2]):
+                for incomplete in (fits[1:], fits[::2], [fits[0], fits[-1]], [fits[0], fits[-2]]):
                     with self.assertRaises(ValueError):
                         report.compare([rules, parent], incomplete, lambda: None, suite=suite)
                 for bad in (

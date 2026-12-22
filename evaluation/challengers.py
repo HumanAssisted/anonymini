@@ -399,6 +399,7 @@ def continuation_binding(meta, expected, size):
         or plan.get("seed") != SEED
         or arm not in (*ARMS, *legacy, *role_training.ARMS, *binding_training.ARMS)
         or (paired and plan["schedule"].get("binding_edition") != bindings.lineage())
+        or (arm == "bindings_rate" and plan.get("adapter_lr") != binding_training.PEAK_RATE)
         or (
             is_role
             and (

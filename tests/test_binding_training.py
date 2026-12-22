@@ -244,6 +244,78 @@ class Training(unittest.TestCase):
                 self.assertLess(logits.grad[i, start, r["labels"][start]].item(), 0)
                 self.assertEqual(stop, start + 1)
 
+    def test_focus_loss_protects_ordinary_and_private_values_equally_at_every_width(self):
+        import torch
+
+        from anonymini.model import LABELS
+
+        rows = rows_for("train")
+        for topic in ("age", "price", "pickup", "identity"):
+            quartet = next(
+                q
+                for q in bindings.siblings(rows)
+                if q[0]["topic"] == topic and q[0]["language"] == "en"
+            )
+            pair = next(study.pairs(quartet))
+            batch = [*pair, {"role": "PERSON"}]
+            n = max(len(r["labels"]) for r in pair)
+            logits = torch.zeros(3, n + 3, len(LABELS), requires_grad=True)
+            loss = study.focus_loss(logits, batch)
+            self.assertAlmostEqual(loss.item(), math.log(len(LABELS)), places=5)
+            loss.backward()
+            self.assertEqual(logits.grad[-1].count_nonzero().item(), 0)
+            for i, row in enumerate(pair):
+                touched = set()
+                for start, stop in row["binding_words"]:
+                    touched.update(range(start, stop))
+                    mass = 0
+                    for j in range(start, stop):
+                        v = logits.grad[i, j]
+                        self.assertEqual((v > 0).sum().item(), len(LABELS) - 1)
+                        self.assertLess(v[row["labels"][j]].item(), 0)
+                        mass -= v[row["labels"][j]].item()
+                    self.assertAlmostEqual(mass, (1 - 1 / len(LABELS)) / 4, places=6)
+                self.assertEqual(
+                    set(logits.grad[i].abs().sum(-1).nonzero().flatten().tolist()), touched
+                )
+            self.assertEqual(study.focus_loss(logits[-1:], batch[-1:]).item(), 0)
+            with self.assertRaisesRegex(ValueError, "pair"):
+                study.focus_loss(logits[1:], batch[1:])
+            for key, value, reason in (
+                ("binding_words", [[0, 1], [1, n + 1]], "word|labels|value"),
+                ("pair", "other", "pair"),
+                ("focuses", [], "focuses"),
+                ("labels", [-1] * n, "labels"),
+                ("text", "x" * 500, "value"),
+            ):
+                with self.assertRaisesRegex(ValueError, reason):
+                    study.focus_loss(logits, [batch[0], dict(batch[1], **{key: value}), batch[2]])
+
+    def test_single_pass_rate_pilot_peaks_at_five_percent_then_decays(self):
+        import torch
+
+        a, b = torch.nn.Parameter(torch.ones(1)), torch.nn.Parameter(torch.ones(1))
+        optimizer = torch.optim.AdamW(
+            [{"params": [a], "lr": study.PEAK_RATE}, {"params": [b], "lr": 4e-4}]
+        )
+        with self.assertRaisesRegex(ValueError, "warmup"):
+            study.rate_schedule(optimizer, 1)
+        scheduler = study.rate_schedule(optimizer, 1440)
+        rates = [scheduler.get_last_lr()]
+        for _ in range(1440):
+            optimizer.step()
+            scheduler.step()
+            rates.append(scheduler.get_last_lr())
+        self.assertEqual(scheduler.last_epoch, 1440)
+        for group, peak in enumerate((1.5e-4, 4e-4)):
+            series = [r[group] for r in rates]
+            self.assertAlmostEqual(series[0], peak / 72)
+            self.assertEqual(series.index(max(series)), 71)
+            self.assertEqual(series[71], peak)
+            self.assertTrue(all(a < b for a, b in zip(series[:71], series[1:72], strict=True)))
+            self.assertTrue(all(a > b for a, b in zip(series[71:-1], series[72:], strict=True)))
+            self.assertEqual(series[-1], 0.0)
+
     def test_controls_match_current_sources_before_allocating_weights(self):
         import argparse
         import json
@@ -295,6 +367,13 @@ class Training(unittest.TestCase):
 
                 manifest(args, plan)
                 self.assertEqual(challengers.preflight_binding_fit(args)["arm"], arm)
+                self.assertAlmostEqual(
+                    plan["adapter_lr"], 1.5e-4 if arm == "bindings_rate" else 6e-5
+                )
+                if arm == "bindings_rate":
+                    manifest(args, dict(plan, adapter_lr=6e-5))
+                    with self.assertRaisesRegex(ValueError, "unrecognized"):
+                        challengers.preflight_binding_fit(args)
                 plan["implementation_sha256"] = "0" * 64
                 manifest(args, plan)
                 with self.assertRaisesRegex(ValueError, "retrain matched controls"):

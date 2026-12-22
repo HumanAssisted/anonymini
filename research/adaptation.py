@@ -177,7 +177,7 @@ def recipe(args, selection, design):
         "seed": SEED,
         "runtime": runtime(),
         "python": sys.version.split()[0],
-        "adapter_lr": ADAPTER_LR / 5,
+        "adapter_lr": binding_training.PEAK_RATE if args.arm == "bindings_rate" else ADAPTER_LR / 5,
         "head_lr": HEAD_LR / 5,
         "ordinary_weight": ORDINARY_WEIGHT,
         "max_grad_norm": MAX_GRAD_NORM,
@@ -243,6 +243,7 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     arm = plan.get("schedule", {}).get("arm")
     by_row = True
     context_weight = 0.0
+    focus_weight = 0.0
     if arm in CONTEXT_ARMS:
         trial = binding_training if arm in binding_training.ARMS else role_training
         settings = trial.objective(arm)
@@ -250,6 +251,9 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
             raise ValueError("inconsistent role objective")
         by_row = settings["normalization"] == "row"
         context_weight = settings["context_weight"]
+        focus_weight = settings.get("focus_weight", 0.0)
+        if arm == "bindings_rate" and plan["adapter_lr"] != settings["adapter_lr"]:
+            raise ValueError("inconsistent warmup rate")
     main_parameters = list(params.values())
     if plan.get("schedule", {}).get("arm") in {"replay_reason", "pairs_reason"}:
         settings = plan["schedule"]
@@ -271,7 +275,11 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
     opt = torch.optim.AdamW(
         [{"params": adapter, "lr": plan["adapter_lr"]}, {"params": head, "lr": plan["head_lr"]}]
     )
-    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=len(batches))
+    schedule = (
+        binding_training.rate_schedule(opt, len(batches))
+        if arm == "bindings_rate"
+        else torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=len(batches))
+    )
     binding = digest(plan)
     progress = recovery.Progress()
     if args.resume_from:
@@ -309,6 +317,8 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
             )
             if context_weight:
                 auxiliary_loss = context_weight * trial.context_loss(logits, batch)
+            if focus_weight:
+                auxiliary_loss = focus_weight * binding_training.focus_loss(logits, batch)
             bio_loss = loss
             loss = bio_loss + auxiliary_loss
             if not torch.isfinite(loss):
@@ -333,12 +343,14 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
                             "of": len(batches),
                             "bio_loss": round(bio_loss.item(), 6),
                             (
-                                "weighted_context_loss"
+                                "weighted_focus_loss"
+                                if focus_weight
+                                else "weighted_context_loss"
                                 if arm in CONTEXT_ARMS
                                 else "weighted_reason_loss"
                             ): round(
                                 float(auxiliary_loss.detach())
-                                if reason is not None or context_weight
+                                if reason is not None or context_weight or focus_weight
                                 else 0.0,
                                 6,
                             ),
@@ -355,7 +367,9 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         # reason heads when enabled. Compare systems on common validation metrics.
         result = {
             "mean_batch_loss": round(progress.loss_sum / len(batches), 7),
-            "loss_objective": "bio_token_plus_context"
+            "loss_objective": "bio_token_plus_focus"
+            if focus_weight
+            else "bio_token_plus_context"
             if context_weight
             else ("bio_row" if by_row else "bio_token")
             if arm in CONTEXT_ARMS

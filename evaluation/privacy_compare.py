@@ -5,7 +5,7 @@ Use --suite bindings for two-value role reversals and their controls,
 for earlier context studies. Use --parent once per unadapted run (including rules), then --fit RUN REPORT
 for each continuation. Each REPORT is produced alongside the adapter. Inputs
 are local experiment records. Binding fits require a roles_token control
-from the same implementation. A bindings_context fit also requires the
+from the same implementation. Every binding variant also requires the
 bindings_token fit. Checks catch stale or mixed experiments but
 cannot authenticate the operator or prove a self-reported run took place.
 """
@@ -350,6 +350,8 @@ def verified_fit(r, parent, fit, designs, check):
         objective = {
             "bindings_context": "bio_token_plus_context",
             "bindings_token": "bio_token",
+            "bindings_rate": "bio_token",
+            "bindings_focus": "bio_token_plus_focus",
             "roles_token": "bio_token",
             "roles_row": "bio_row",
             "roles_context": "bio_token_plus_context",
@@ -498,12 +500,13 @@ def compare(parents, fits, check, *, suite="all"):
             control = size + "/roles_token"
             if arm in binding_training.ARMS:
                 require(control in runs)
-            if arm == "bindings_context":
+            variant = arm in binding_training.ARMS and arm != "bindings_token"
+            if variant:
                 require(size + "/bindings_token" in runs)
             for baseline in (size, control, size + "/bindings_token"):
                 if baseline == key or baseline not in runs:
                     continue
-                if baseline.endswith("/bindings_token") and arm != "bindings_context":
+                if baseline.endswith("/bindings_token") and not variant:
                     continue
                 check()
                 paired[key + " minus " + baseline] = binding_scores.paired(

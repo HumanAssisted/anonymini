@@ -5,6 +5,7 @@ They describe targets and an optional training-only contrast. The token arm
 and contrast arm have identical training order, labels and initial weights.
 """
 
+import math
 import random
 from collections import Counter, defaultdict
 
@@ -14,14 +15,25 @@ from . import bindings, edge, privacy, roles
 from . import role_training as control
 from .corpus import SEED, digest
 
-ARMS = ("bindings_token", "bindings_context")
+ARMS = ("bindings_token", "bindings_context", "bindings_rate", "bindings_focus")
+# Separate pilots. One changes the adapter learning rate and warms up
+# both parameter groups. The other keeps the original optimizer intact.
+PEAK_RATE = 1.5e-4
+WARMUP_FRACTION = 0.05
+FOCUS_WEIGHT = 0.10
 PER_LANGUAGE = 384
 
 
 def objective(arm):
     if arm not in ARMS:
         raise ValueError("unknown binding objective")
+    pilot = {}
+    if arm == "bindings_rate":
+        pilot = {"adapter_lr": PEAK_RATE, "warmup_fraction": WARMUP_FRACTION}
+    if arm == "bindings_focus":
+        pilot = {"focus_weight": FOCUS_WEIGHT, "focus_reduction": "mean_per_value_all_tags"}
     return {
+        **pilot,
         "normalization": "token",
         "context_weight": control.CONTEXT_WEIGHT if arm == "bindings_context" else 0.0,
         "context_reduction": "mean_both_reversed_focuses" if arm == "bindings_context" else None,
@@ -185,3 +197,75 @@ def context_loss(logits, batch):
             raise ValueError("binding value")
         losses.append(control.context_loss(scores, projected))
     return (losses[0] + losses[1]) / 2
+
+
+def rate_schedule(optimizer, steps):
+    """Linear warmup to the specified rates then cosine decay to zero.
+
+    Index zero sets the first update. The final scheduler step after the
+    final update reaches zero. A pressure checkpoint saves this index and
+    the two current rates. The plan fixes the callable and its parameters.
+    """
+    from torch.optim.lr_scheduler import LambdaLR
+
+    if type(steps) is not int or steps < 2:
+        raise ValueError("warmup schedule")
+    ramp = math.ceil(steps * WARMUP_FRACTION)
+
+    def multiplier(index):
+        if index < ramp:
+            return (index + 1) / ramp
+        angle = math.pi * (index + 1 - ramp) / (steps + 1 - ramp)
+        return 0.5 * (1 + math.cos(angle))
+
+    schedule = LambdaLR(optimizer, multiplier)
+    # recovery.restore checks the full training horizon as well as last_epoch.
+    schedule.T_max = steps
+    return schedule
+
+
+def focus_loss(logits, batch):
+    """Full tag cross-entropy on the four values in a role reversal.
+
+    Each value gets one vote, regardless of whether it should be retained,
+    whether the other value also needs protection or how many words it spans.
+    The ordinary-token discount is only applied to the original BIO loss.
+    """
+    import torch
+    from torch.nn import functional as F
+
+    if not batch or logits.ndim != 3 or logits.shape[0] != len(batch):
+        raise ValueError("binding shape")
+    selected = [(i, r) for i, r in enumerate(batch) if "focuses" in r]
+    if not selected:
+        return logits.new_zeros(())
+    if len(selected) != 2 or len({r["pair"] for _, r in selected}) != 1:
+        raise ValueError("binding pair")
+    losses = []
+    paired = {}
+    for i, row in selected:
+        ranges = row["binding_words"]
+        focuses = row["focuses"]
+        if len(ranges) != 2 or len(focuses) != 2:
+            raise ValueError("binding focuses")
+        prior = 0
+        for j, ((start, stop), focus) in enumerate(zip(ranges, focuses, strict=True)):
+            if not prior <= start < stop <= len(row["labels"]) <= logits.shape[1]:
+                raise ValueError("binding word")
+            prior = stop
+            surface = bindings.value(row, focus)
+            label = focus["kind"]
+            if j in paired:
+                text, role = paired[j]
+                if surface != text or role == label:
+                    raise ValueError("binding value")
+            paired[j] = (surface, label)
+            keys = row["labels"][start:stop]
+            if any(
+                type(k) is not int or not 0 <= k < logits.shape[2] or (k == 0) != (label == "KEEP")
+                for k in keys
+            ):
+                raise ValueError("binding labels")
+            target = torch.tensor(keys, device=logits.device, dtype=torch.long)
+            losses.append(F.cross_entropy(logits[i, start:stop], target))
+    return torch.stack(losses).mean()
