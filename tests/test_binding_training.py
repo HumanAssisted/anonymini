@@ -363,6 +363,41 @@ class Training(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     study.focus_loss(logits, [batch[0], dict(batch[1], **{key: value}), batch[2]])
 
+    def test_focus_loss_checks_all_tag_boundaries_and_widths(self):
+        import torch
+
+        from anonymini.model import LABELS
+
+        # Preserve an age as a count in the second sentence. A bad continuation
+        # tag still has a nonzero class index and must be rejected.
+        pair = next(
+            p
+            for p in study.pairs(rows_for("train"))
+            if any(
+                end - start > 1 and focus["kind"] == "AGE"
+                for (start, end), focus in zip(p[0]["binding_words"], p[0]["focuses"], strict=True)
+            )
+        )
+        a, b = pair
+        i = next(j for j, f in enumerate(a["focuses"]) if f["kind"] == "AGE")
+        start, end = a["binding_words"][i]
+        n = max(len(row["labels"]) for row in pair)
+        logits = torch.zeros(2, n, len(LABELS))
+        for j, tag in (
+            (start, "B-ID"),
+            (start, "I-AGE"),
+            (start + 1, "B-AGE"),
+            (start + 1, "I-ID"),
+        ):
+            bad = list(a["labels"])
+            bad[j] = LABELS.index(tag)
+            with self.assertRaisesRegex(ValueError, "labels"):
+                study.focus_loss(logits, [dict(a, labels=bad), b])
+        words = list(b["binding_words"])
+        words[i] = [words[i][0], words[i][1] - 1]
+        with self.assertRaisesRegex(ValueError, "value"):
+            study.focus_loss(logits, [a, dict(b, binding_words=words)])
+
     def test_single_pass_rate_pilot_peaks_at_five_percent_then_decays(self):
         import torch
 
@@ -370,8 +405,9 @@ class Training(unittest.TestCase):
         optimizer = torch.optim.AdamW(
             [{"params": [a], "lr": study.PEAK_RATE}, {"params": [b], "lr": 4e-4}]
         )
-        with self.assertRaisesRegex(ValueError, "warmup"):
-            study.rate_schedule(optimizer, 1)
+        for steps in (False, 1, 2, 20, 21.0):
+            with self.assertRaisesRegex(ValueError, "warmup"):
+                study.rate_schedule(optimizer, steps)
         scheduler = study.rate_schedule(optimizer, 1440)
         rates = [scheduler.get_last_lr()]
         for _ in range(1440):
@@ -387,6 +423,9 @@ class Training(unittest.TestCase):
             self.assertTrue(all(a < b for a, b in zip(series[:71], series[1:72], strict=True)))
             self.assertTrue(all(a > b for a, b in zip(series[71:-1], series[72:], strict=True)))
             self.assertEqual(series[-1], 0.0)
+        optimizer.step()
+        scheduler.step()
+        self.assertEqual(scheduler.get_last_lr(), [0.0, 0.0])
 
     def test_controls_match_current_sources_before_allocating_weights(self):
         import argparse
@@ -446,6 +485,11 @@ class Training(unittest.TestCase):
                     manifest(args, dict(plan, adapter_lr=6e-5))
                     with self.assertRaisesRegex(ValueError, "unrecognized"):
                         challengers.preflight_binding_fit(args)
+                for key in ("adapter_lr", "head_lr", "ordinary_weight", "max_grad_norm"):
+                    for bad in (None, 2 * plan[key]):
+                        manifest(args, plan | {key: bad})
+                        with self.assertRaisesRegex(ValueError, "unrecognized"):
+                            challengers.preflight_binding_fit(args)
                 plan["implementation_sha256"] = "0" * 64
                 manifest(args, plan)
                 with self.assertRaisesRegex(ValueError, "retrain matched controls"):

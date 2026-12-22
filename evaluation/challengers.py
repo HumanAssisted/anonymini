@@ -438,6 +438,9 @@ def preflight_binding_fit(args):
     )
     if plan.get("implementation_sha256") != current["implementation_sha256"]:
         raise ValueError("retrain matched controls with the current implementation")
+    for key in ("adapter_lr", "head_lr", "ordinary_weight", "max_grad_norm"):
+        if type(plan.get(key)) is not type(current[key]) or plan[key] != current[key]:
+            raise ValueError("unrecognized continuation hyperparameters")
     return choice
 
 

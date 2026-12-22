@@ -1,8 +1,10 @@
 """Replace two replay slots in matched batches with a two-value role reversal.
 
 No cue labels, entity type, reason or offsets are passed to the transformer.
-They describe targets and an optional training-only contrast. The token arm
-and contrast arm have identical training order, labels and initial weights.
+They describe targets and optional training-only losses. All binding arms
+share the same order, labels and initial weights. Rate and focus supervision
+are separate pilots. The latter keeps the original token discount in the
+main loss and gives each marked value equal weight in the auxiliary loss.
 """
 
 import math
@@ -19,7 +21,8 @@ ARMS = ("bindings_token", "bindings_context", "bindings_rate", "bindings_focus")
 # Separate pilots. One changes the adapter learning rate and warms up
 # both parameter groups. The other keeps the original optimizer intact.
 PEAK_RATE = 1.5e-4
-WARMUP_FRACTION = 0.05
+WARMUP_DENOMINATOR = 20
+WARMUP_FRACTION = 1 / WARMUP_DENOMINATOR
 FOCUS_WEIGHT = 0.10
 PER_LANGUAGE = 384
 
@@ -208,11 +211,13 @@ def rate_schedule(optimizer, steps):
     """
     from torch.optim.lr_scheduler import LambdaLR
 
-    if type(steps) is not int or steps < 2:
+    if type(steps) is not int or steps <= WARMUP_DENOMINATOR:
         raise ValueError("warmup schedule")
-    ramp = math.ceil(steps * WARMUP_FRACTION)
+    ramp = (steps + WARMUP_DENOMINATOR - 1) // WARMUP_DENOMINATOR
 
     def multiplier(index):
+        if index >= steps:
+            return 0.0
         if index < ramp:
             return (index + 1) / ramp
         angle = math.pi * (index + 1 - ramp) / (steps + 1 - ramp)
@@ -233,6 +238,8 @@ def focus_loss(logits, batch):
     """
     import torch
     from torch.nn import functional as F
+
+    from anonymini.model import LABELS
 
     if not batch or logits.ndim != 3 or logits.shape[0] != len(batch):
         raise ValueError("binding shape")
@@ -256,16 +263,19 @@ def focus_loss(logits, batch):
             surface = bindings.value(row, focus)
             label = focus["kind"]
             if j in paired:
-                text, role = paired[j]
-                if surface != text or role == label:
+                text, role, width = paired[j]
+                if surface != text or role == label or stop - start != width:
                     raise ValueError("binding value")
-            paired[j] = (surface, label)
+            paired[j] = (surface, label, stop - start)
             keys = row["labels"][start:stop]
-            if any(
-                type(k) is not int or not 0 <= k < logits.shape[2] or (k == 0) != (label == "KEEP")
-                for k in keys
-            ):
-                raise ValueError("binding labels")
+            for offset, key in enumerate(keys):
+                expected = "O" if label == "KEEP" else ("I-" if offset else "B-") + label
+                if (
+                    type(key) is not int
+                    or not 0 <= key < min(logits.shape[2], len(LABELS))
+                    or LABELS[key] != expected
+                ):
+                    raise ValueError("binding labels")
             target = torch.tensor(keys, device=logits.device, dtype=torch.long)
             losses.append(F.cross_entropy(logits[i, start:stop], target))
     return torch.stack(losses).mean()

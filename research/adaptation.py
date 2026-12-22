@@ -252,6 +252,8 @@ def continuation(model, batches, weights, plan, check, args, evaluate, finalize=
         by_row = settings["normalization"] == "row"
         context_weight = settings["context_weight"]
         focus_weight = settings.get("focus_weight", 0.0)
+        if context_weight and focus_weight:
+            raise ValueError("conflicting auxiliary objectives")
         if arm == "bindings_rate" and plan["adapter_lr"] != settings["adapter_lr"]:
             raise ValueError("inconsistent warmup rate")
     main_parameters = list(params.values())

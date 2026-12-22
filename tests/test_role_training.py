@@ -240,7 +240,8 @@ class RoleTraining(unittest.TestCase):
         import torch
         from torch import nn
 
-        from anonymini.model import checksum
+        from anonymini.model import LABELS, checksum
+        from research import recovery
         from research.adaptation import continuation
         from research.resources import MemoryPressure
 
@@ -248,7 +249,7 @@ class RoleTraining(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.encoder = nn.Linear(1, 8)
-                self.head = nn.Sequential(nn.Dropout(0.2), nn.Linear(8, 3))
+                self.head = nn.Sequential(nn.Dropout(0.2), nn.Linear(8, len(LABELS)))
 
             def forward(self, texts):
                 return self.head(self.encoder(torch.ones(len(texts), 2, 1)))
@@ -279,17 +280,17 @@ class RoleTraining(unittest.TestCase):
             },
         ]
 
-        def run(check):
+        def run(check, evaluate=lambda: {"evaluated": True}):
             torch.manual_seed(42)
             model = Tiny()
             report = continuation(
                 model,
-                [batch] * 10,
+                [batch] * steps,
                 {"i": 1.0, "k": 1.0},
                 plan,
                 check,
                 args,
-                lambda: {"evaluated": True},
+                evaluate,
             )
             return report, model.state_dict()
 
@@ -307,7 +308,9 @@ class RoleTraining(unittest.TestCase):
             ),
             strict=True,
         ):
+            steps = 200 if arm == "bindings_rate" else 10
             if arm in binding_training.ARMS:
+                identifier = LABELS.index("B-ID")
                 batch = [
                     {
                         "id": key,
@@ -321,8 +324,20 @@ class RoleTraining(unittest.TestCase):
                         ],
                     }
                     for key, text, labels, first, second in (
-                        ("i", "Word here for collection and as a colour", [1, 0], "ID", "KEEP"),
-                        ("k", "Word here as a colour and for collection", [0, 1], "KEEP", "ID"),
+                        (
+                            "i",
+                            "Word here for collection and as a colour",
+                            [identifier, 0],
+                            "ID",
+                            "KEEP",
+                        ),
+                        (
+                            "k",
+                            "Word here as a colour and for collection",
+                            [0, identifier],
+                            "KEEP",
+                            "ID",
+                        ),
                     )
                 ]
                 settings = {"arm": arm, "objective": binding_training.objective(arm)}
@@ -344,8 +359,53 @@ class RoleTraining(unittest.TestCase):
             out = StringIO()
             with redirect_stdout(out):
                 original, weights = run(lambda: None)
-            event = json.loads(out.getvalue())
-            self.assertEqual((event["batches"], event["of"]), (10, 10))
+            event = json.loads(out.getvalue().splitlines()[-1])
+            self.assertEqual((event["batches"], event["of"]), (steps, steps))
+            if arm == "bindings_rate":
+                # Keep both peaks fixed to isolate the warmup schedule.
+                plan["schedule"] = {
+                    "arm": "bindings_token",
+                    "objective": binding_training.objective("bindings_token"),
+                }
+                with redirect_stdout(StringIO()):
+                    _, plain = run(lambda: None)
+                self.assertTrue(any(not torch.equal(weights[k], plain[k]) for k in weights))
+                plan["schedule"] = settings
+                plan["adapter_lr"] = 6e-5
+                with self.assertRaisesRegex(ValueError, "inconsistent warmup"):
+                    run(lambda: None)
+                plan["adapter_lr"] = binding_training.PEAK_RATE
+            if arm == "bindings_focus":
+                from unittest.mock import patch
+
+                saved = settings["objective"]
+                settings["objective"] = dict(saved, context_weight=0.1)
+                with (
+                    patch.object(binding_training, "objective", return_value=settings["objective"]),
+                    self.assertRaisesRegex(ValueError, "conflicting"),
+                ):
+                    run(lambda: None)
+                settings["objective"] = saved
+                # Role-only batches occur during a genuine fit. They must
+                # report zero extra loss, and their AdamW updates must agree.
+                source = batch
+                batch = [
+                    {k: v for k, v in row.items() if k not in ("binding_words", "focuses", "pair")}
+                    for row in source
+                ]
+                zero = StringIO()
+                with redirect_stdout(zero):
+                    _, no_focus = run(lambda: None)
+                self.assertEqual(json.loads(zero.getvalue())["weighted_focus_loss"], 0.0)
+                plan["schedule"] = {
+                    "arm": "bindings_token",
+                    "objective": binding_training.objective("bindings_token"),
+                }
+                with redirect_stdout(StringIO()):
+                    _, control_weights = run(lambda: None)
+                self.assertTrue(all(torch.equal(no_focus[k], control_weights[k]) for k in no_focus))
+                batch = source
+                plan["schedule"] = settings
             self.assertIn("bio_loss", event)
             self.assertNotIn("weighted_reason_loss", event)
             if arm == "bindings_focus":
@@ -358,8 +418,6 @@ class RoleTraining(unittest.TestCase):
             self.assertTrue(original["evaluated"])
             outcomes[arm] = (original["mean_batch_loss"], weights)
             with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "resume.safetensors"
-                args.on_pressure = path
                 checks = 0
 
                 def pause():
@@ -368,10 +426,35 @@ class RoleTraining(unittest.TestCase):
                     if checks == 3:
                         raise MemoryPressure("test")
 
-                with self.assertRaises(MemoryPressure):
-                    run(pause)
-                args = Namespace(on_pressure=None, resume_from=path, resume_sha256=checksum(path))
-                resumed, final = run(lambda: None)
+                def stop_in_validation():
+                    raise MemoryPressure("validation")
+
+                with redirect_stdout(StringIO()):
+                    for position in [8, 16, 200] if arm == "bindings_rate" else [8]:
+                        checks = 0
+                        path = Path(tmp) / f"resume-{position}.safetensors"
+                        args.on_pressure = path
+                        with self.assertRaises(MemoryPressure):
+                            if position == steps:
+                                run(lambda: None, stop_in_validation)
+                            else:
+                                run(pause)
+                        pin = checksum(path)
+                        state, _ = recovery.read(path, pin, digest(plan))
+                        self.assertEqual(state["next_batch"], position)
+                        if arm == "bindings_rate":
+                            self.assertEqual(state["schedule"]["last_epoch"], position)
+                            if position == 8:
+                                self.assertEqual(
+                                    state["rates"],
+                                    [0.9 * binding_training.PEAK_RATE, 0.9 * plan["head_lr"]],
+                                )
+                            elif position == 16:
+                                self.assertTrue(0 < state["rates"][0] < binding_training.PEAK_RATE)
+                            else:
+                                self.assertEqual(state["rates"], [0.0, 0.0])
+                        args = Namespace(on_pressure=None, resume_from=path, resume_sha256=pin)
+                    resumed, final = run(lambda: None)
                 self.assertEqual(resumed, original)
                 for key in weights:
                     self.assertTrue(torch.equal(weights[key], final[key]))
