@@ -2,7 +2,7 @@
 //! roles and unsupported possessives withhold the entire conversation.
 use crate::{
     Checked, View,
-    policy::Policy,
+    policy::{Policy, rx},
     schema::{Span, checked, clean, is_word, key},
 };
 use std::collections::{HashMap, HashSet};
@@ -107,7 +107,9 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
     let alias_allowed = |name: &str| -> Checked<bool> {
         Ok(name == "hans"
             || !p.prefixes.contains(name)
-            || (view.language == "en" && p.regex["EN_NAME"].full(name)?))
+            || (view.language == "en"
+                && (p.regex["EN_NAME"].full(name)?
+                    || (p.regex["EN_DUAL"].full(name)? && !p.regex["PROTECTED"].full(name)?))))
     };
     for (turn, spans) in view.turns.iter().zip(groups.iter()) {
         for s in spans.iter().filter(|s| s.kind == "PERSON") {
@@ -127,6 +129,18 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             values.insert(name);
         }
     }
+    // Build compound surname aliases before visiting partial mentions.
+    let mut families = HashSet::new();
+    for name in &values {
+        if let Some(found) = p.regex["FAMILY_NAME"].exact(name)? {
+            let family = crate::policy::field(&found, "family")?.as_str();
+            families.insert(family.to_owned());
+            people
+                .entry(family.into())
+                .or_default()
+                .insert(name.clone());
+        }
+    }
     let mut mentions = values.clone();
     if sv {
         for t in &view.turns {
@@ -138,6 +152,9 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
     let mut stems = HashSet::new();
     let mut genitives = Vec::new();
     for name in &values {
+        if families.contains(name) {
+            continue;
+        }
         let parts: Vec<_> = name.split_whitespace().collect();
         let mut actor = name.as_str();
         if sv && name.ends_with('s') && (parts.len() > 1 || possessives.contains(name)) {
@@ -163,11 +180,14 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             }
         }
         if parts.len() > 1 {
-            for part in parts {
-                if matches!(
-                    part,
-                    "de" | "del" | "la" | "van" | "von" | "der" | "da" | "dos" | "di"
-                ) {
+            let last = parts.len() - 1;
+            for (index, part) in parts.into_iter().enumerate() {
+                if (index > 0 && index < last && matches!(part, "el" | "las" | "los" | "den"))
+                    || matches!(
+                        part,
+                        "de" | "del" | "la" | "van" | "von" | "der" | "da" | "dos" | "di"
+                    )
+                {
                     continue;
                 }
                 // A dotted initial is not a standalone name in an abbreviation.
@@ -200,6 +220,23 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
         for m in known.mentions(text, sv) {
             let raw = &text[m.start..m.name_end];
             let name = key(raw);
+            if view.language == "en"
+                && p.regex["EN_DUAL"].full(&name)?
+                && p.regex["EN_CALENDAR"].has(&clean(&text[..m.start]))?
+            {
+                continue;
+            }
+            if view.language == "en" && raw.chars().all(char::is_lowercase) {
+                let prior = clean(&text[..m.start]);
+                if (name == "al" && rx!(r"\bet +$").has(&prior)?)
+                    || (name == "min" && rx!(r"\b(?:a|one|per|few|\d+) +$").has(&prior)?)
+                    || (matches!(name.as_str(), "den" | "page" | "bill" | "rose")
+                        && rx!(r"\b(?:the|this|that|a|my|our|your|his|her|their) +$")
+                            .has(&prior)?)
+                {
+                    continue;
+                }
+            }
             if sv && name == "bo" && raw.chars().all(char::is_lowercase) {
                 continue;
             }

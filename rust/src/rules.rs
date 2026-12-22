@@ -112,9 +112,13 @@ pub(crate) fn role_subject(p: &Policy, text: &str, s: Span, lang: &str) -> Check
 /// Match the exact ranges, never erase adjacent or wider private clues.
 pub(crate) fn ordinary_uses(p: &Policy, text: &str, lang: &str) -> Checked<Vec<(usize, usize)>> {
     let mut uses = Vec::new();
-    for name in ["LANGUAGE_USE", "FOOD_USE"] {
+    for name in ["LANGUAGE_USE", "FOOD_USE", "ITEM_USE"] {
         for c in p.local(name, lang)?.groups(text)? {
-            let value = field(&c, "value")?;
+            let value = if let Some(device) = c.name("device") {
+                device
+            } else {
+                field(&c, "value")?
+            };
             uses.push((value.start(), value.end()));
             if let Some(m) = c.name("phrase") {
                 uses.push((m.start(), m.end()));
@@ -165,8 +169,15 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         let opener = p.local("OPENERS", lang)?.full(&value)?;
         let before = text[..s.start].trim_end();
+        let dual = lang == "en"
+            && p.regex["EN_DUAL"].full(s.source(text))?
+            && (p.regex["EN_ADDRESS"].has(&clean(&text[..s.start]))?
+                || p.regex["EN_REPORTS"].begins(&text[end..])?
+                || rx!(r"\bsaw +$").has(&clean(&text[..s.start]))?
+                    && p.regex["PROPER"].begins(text[end..].trim_start_matches(' '))?);
         if verbs.contains(&s.start)
             || (p.non_names.contains(&value)
+                && !dual
                 && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
             || (opener && text[end..].starts_with(' ') && p.regex["CLAUSE_START"].has(before)?)
             || rx!(r"(?:n't|'ve|'re|'d|'ll|'m)$").has(&value)?
@@ -174,11 +185,18 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         {
             continue;
         }
-        if let Some(previous) = available.last()
-            && rx!(r" +(?:(?:de(?: +la)?|van|von|del) +)?").full(&text[previous.end..m.start()])?
-        {
-            s.start = previous.start;
-            available.pop();
+        if let Some(previous) = available.last() {
+            let gap = &text[previous.end..m.start()];
+            let tail = previous.source(text).rsplit(' ').next();
+            if p.regex["NAME_GAP"].full(gap)?
+                || matches!(
+                    (tail, gap.trim_matches(' ')),
+                    (Some("Van"), "den" | "der") | (Some("Von"), "der")
+                )
+            {
+                s.start = previous.start;
+                available.pop();
+            }
         }
         available.push(s);
     }
@@ -230,6 +248,9 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         } else if p.local("PLACE_BEFORE",lang)?.has(&before)? {
             s.kind="PLACE";
         } else if !(relative_subject || hans || actors.contains(&s.start)
+                || (lang=="en" && (
+                    p.regex["EN_DUAL"].full(s.source(text))? && (p.regex["EN_ADDRESS"].has(&before)? || p.regex["EN_REPORTS"].begins(tail)?)
+                    || p.regex["EN_QUERY"].has(prior)? && p.regex["EN_REQUEST"].begins(tail)?))
                 || p.local("ACTOR_CUE",lang)?.has(&lead)?
                 || p.local("ACTOR_TAIL",lang)?.begins(tail)?
                 || (lang=="en" && rx!(r"\binclude +$").has(&before)? && (tail.starts_with("'s") || tail.starts_with("’s")))

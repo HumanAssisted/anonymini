@@ -19,6 +19,7 @@ from .descriptions import (
     BY_NOUN,
     CAP,
     NAME,
+    NAME_JOIN,
     PERSON_VERB,
     RELATIVE_LINK,
     RELATIVE_VERB,
@@ -602,12 +603,42 @@ FOOD_ACTOR = re.compile(
 )
 
 
+# Product names are ambiguous. Require an owner and a compatible state
+# or motion. Human predicates, an explicit name or a wider mark still win.
+_ITEM_USE = {
+    lang: re.compile(
+        rf"\b(?i:{owner}) +(?P<value>(?i:TV|GPS|PDF|USB|DVD|PC)|Volvo|Toyota|Mazda|Peugeot|Renault)"
+        rf"(?= +(?i:{predicate})\b|[.!?]?$)"
+        + (
+            r"|\b(?i:den|det) +(?P<device>TV|GPS|DVD|PC|USB|PDF)(?=:(?:n|en|et)\b)"
+            if lang == "sv"
+            else ""
+        )
+    )
+    for lang, (owner, predicate) in {
+        "en": (
+            r"my|your|our|his|her|their|bought +a +new",
+            r"has +(?:a|an|broken|stopped)|broke|stopped|arrived|won't +(?:start|open)|is +(?:broken|damaged)",
+        ),
+        "sv": (
+            r"min|din|mitt|ditt|vår[at]?|er[ta]?|hennes|deras|köpte +en +ny",
+            r"har +(?:en|ett|gått|slutat|stannat)|kan +(?:inte +)?(?:hitta|starta|öppnas)|stannade|kom|kommer|är +(?:trasig[t]?|skadad|sönder)",
+        ),
+        "es": (
+            r"mi|tu|su|nuestr[oa]|vuestr[oa]|compré +un[ao]?",
+            r"(?:no +)?(?:puede +(?:abrirse|arrancar|encenderse)|llegó|estuvo|se +(?:paró|rompió)|está +(?:roto|rota|listo|lista))",
+        ),
+    }.items()
+}
+
+
 def ordinary_uses(text, language):
     return {
         m.span(group)
-        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language])
+        for rule in (_LANGUAGE_USE[language], _FOOD_USE[language], _ITEM_USE[language])
         for m in rule.finditer(text)
         for group in rule.groupindex
+        if m[group] is not None
     }
 
 
@@ -875,13 +906,23 @@ EN_HOLDER = re.compile(
 )
 ACTOR_CUE = {
     "en": re.compile(r"\b(?:ran|bumped|run|bump) +into +$"),
-    "sv": re.compile(r"\b(?:träffade|mötte) +en +$"),
+    "sv": re.compile(
+        r"\b(?:(?:träffade|mötte) +en|tillhör(?:de)? +(?:den|det|de)(?: +[^\W\d_]+ +eller)?) +$"
+    ),
     "es": re.compile(r"\b(?:dijo|preguntó|respondió|contestó|escribió) +$"),
 }
 ACTOR_TAIL = {
     "en": re.compile(r" +(?:lives?|lived|resides?) +(?:in|near|outside) +", re.I),
     "sv": re.compile(r" +(?:som +(?:ringde|sa|skrev|svarade)|(?:bor|bodde) +(?:i|nära))\b", re.I),
-    "es": re.compile(r" +(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +", re.I),
+    "es": re.compile(
+        r" +(?:(?:vive|vivía|vivió|reside|trabaja) +(?:en|cerca de) +|"
+        r"(?:(?:me|te|le|les|nos|os) +)(?:llamó|dijo|avisó|escribió|prometió)\b|"
+        r"(?:no|nunca|tampoco) +(?:(?:me|te|se|le|les|lo|la|nos|os|los|las) +){0,2}"
+        r"(?:propuso|confirmó|solicita|quiere|pide|dijo|sabe|sabía|llamó|pagó|ofrece|acepta|"
+        r"rechazó|negó|aceptó|respondió|contestó|pidió|insistió|decidió|firmó|participó|reclamó|declaró|"
+        r"discutió|trabajó|preguntó|protestó|entendió|avisó|escribió|devolvió|recibió|prometió)\b)",
+        re.I,
+    ),
 }
 # In "travel from X to Y" an endpoint need not be listed in the
 # gazetteer. Keep the direction, and never guess its country or district.
@@ -1043,7 +1084,14 @@ PATTERNS = [
         "PERSON",
         rf"\b(?:returned|borrowed|bought|taken|damaged|packed|delivered|collected) +by +(?P<value>(?-i:{NAME}))\b",
     ),
-    ("PERSON", rf"{NAME_FIELD}(?P<value>(?:(?:de la|de|del|van|von) +)?(?-i:{NAME}))\b"),
+    # A named public event and a compound surname can share a connector.
+    # Capture the complete title before considering possible name parts.
+    (
+        "EVENT",
+        rf"\b(?P<value>(?:la +(?-i:Feria|Procesión|Fiesta|Carrera|Exposición|Marcha)|"
+        rf"el +(?-i:Festival|Desfile|Carnaval)) +de +(?:las|los) +(?-i:{CAP}(?: +{CAP})?))\b",
+    ),
+    ("PERSON", rf"{NAME_FIELD}(?P<value>(?:{NAME_JOIN} +)?(?-i:{NAME}))\b"),
     ("ORG", rf"(?-i:\b{INSTITUTION} +(?:El|La|Los|Las) +{NAME}\b)"),
     ("PERSON", rf"(?-i:\b[{UPPER}]\. +{CAP}\b)"),
     ("PERSON", rf"(?-i:\b{CAP} +[{UPPER}]\.)(?=\s|$)"),
@@ -1333,7 +1381,9 @@ DIRECT_ACTOR = {
     }.items()
 }
 SWEDISH_POSSESSION = re.compile(
-    r" +(?:(?:nya|gamla|första|senaste|mångåriga|nära|stora|lilla|röda|blå|svarta|bästa|dyra|andra|tidigare|egen|eget|egna) +)?"
+    r" +(?:(?:mycket|väldigt|allra|ganska|riktigt|så|mest) +)?"
+    r"(?:(?:nya|gamla|första|senaste|mångåriga|nära|stora|lilla|röda|blå|svarta|bästa|dyra|andra|tidigare|egen|eget|egna|"
+    r"äldre|yngre|goda|gamle|ende|enda|förra|närmaste|ursprungliga|personliga|äldsta|trogna|båda|försenade|före detta) +){0,2}"
     r"(?:faktura|adress|hemadress|mejladress|bil|brev|mejl|post|jacka|företag|butik|kvitton|pengar|husdjur|förslag|ansvar|krav|svar|hus|lägenhet|"
     r"begäran|beslut|konto|telefon|samtal|arbete|avtal|lön|hyra|kvitto|utkast|"
     r"kostnad|betalning|andel|plan|version|namn|firma|ord|nyckel|roll|tid|del|"
@@ -1367,13 +1417,31 @@ ES_USE = re.compile(
 ES_USE_ACTOR = re.compile(rf" +(?:(?:no|nunca) +)?(?-i:usa){ES_USE.pattern}", re.I)
 ES_USE_PRONOUN = re.compile(r"\b(?:lo|la|los|las) +$", re.I)
 PROPER = re.compile(rf"\b{CAP}\b")
+NAME_GAP = re.compile(rf" +(?:{NAME_JOIN} +)?")
+# A calendar word may be a given name. Require a clear person use.
+# A name containing a consent cue such as May still goes through PROTECTED.
+EN_DUAL = re.compile(r"April|May|June|August|Will", re.I)
+EN_CALENDAR = re.compile(
+    r"\b(?:in|during|throughout|last|next|early|late|month +of|beginning +of|end +of|\d{1,2}) +$"
+)
+EN_ADDRESS = re.compile(
+    r"\b(?:met|asked|named|told|thanked|spoke +(?:to|with)|invited|emailed|called|contacted)"
+    r" +(?:(?:[^\W\d_]+ +){1,2}(?:and|or) +)?$"
+)
+EN_REPORTS = re.compile(
+    rf"(?: +{CAP})? +(?:agreed|said|says|asked|disputes|confirmed|declined|called|paid|signed|refused|promised|offered|emailed|invited|thanked|responded|replied|wrote|objected)\b"
+)
+EN_QUERY = re.compile(rf"{_BOUNDARY}(?:Will|Can|Could|May|Did|Would|Should) +$")
+EN_REQUEST = re.compile(
+    r" +(?:sign|pay|accept|agree|reply|return|answer|confirm|call|send|respond|come|bring|meet|join)\b"
+)
 _POSSESSIVES = {
     "sv": r"min|mitt|mina|dina|ditt|din|vår[at]?|hennes|deras|er[ta]?|sitt",
     "es": r"mi|mis|su|sus|tus?|(?:nuestr|vuestr)[oa]s?",
 }
 OPENERS = {
     "en": re.compile(r"despite|unlike|except|perhaps|although|unless|besides"),
-    "sv": re.compile(rf"bara|återbetalningen|{_POSSESSIVES['sv']}"),
+    "sv": re.compile(rf"bara|tillhör(?:de)?|återbetalningen|{_POSSESSIVES['sv']}"),
     "es": re.compile(rf"solo|sólo|se|siempre|también|lo|hoy|mañana|{_POSSESSIVES['es']}"),
 }
 # "Min TV" and "Mi Toyota" alone do not establish a new person.
@@ -1472,9 +1540,22 @@ def proper_names(text, found, language):
         # A capitalized adverb at a sentence boundary may precede a name.
         # Keep these words available for explicit names or known aliases.
         opener = language in OPENERS and OPENERS[language].fullmatch(value)
+        dual = (
+            language == "en"
+            and EN_DUAL.fullmatch(s.source(text))
+            and (
+                EN_ADDRESS.search(clean(text[: s.start]))
+                or EN_REPORTS.match(text[end:])
+                or (
+                    re.search(r"\bsaw +$", clean(text[: s.start]))
+                    and PROPER.match(text[end:].lstrip(" "))
+                )
+            )
+        )
         if (
             m.start() in verbs
             or value in NON_NAME_KEYS
+            and not dual
             and not (language == "en" and EN_NAME.fullmatch(value))
             or opener
             and text[end:].startswith(" ")
@@ -1483,10 +1564,19 @@ def proper_names(text, found, language):
             or any(s.overlaps(v) for v in found)
         ):
             continue
-        if available and re.fullmatch(
-            r" +(?:(?:de(?: +la)?|van|von|del) +)?", text[available[-1].end : m.start()]
-        ):
-            s = Span(available.pop().start, end, "PERSON")
+        if available:
+            gap = text[available[-1].end : m.start()]
+            # A capitalized Van or Von was already seen as a candidate.
+            # A standalone den is a Swedish article, even between capitals.
+            tail = available[-1].source(text).rsplit(" ", 1)[-1]
+            if (
+                NAME_GAP.fullmatch(gap)
+                or tail == "Van"
+                and gap.strip(" ") in {"den", "der"}
+                or tail == "Von"
+                and gap.strip(" ") == "der"
+            ):
+                s = Span(available.pop().start, end, "PERSON")
         available.append(s)
     for s in available:
         if role_subject(text, s, language):
@@ -1530,6 +1620,15 @@ def proper_names(text, found, language):
         elif (
             " " in s.source(text)
             or s.start in actors
+            or (
+                language == "en"
+                and (
+                    EN_DUAL.fullmatch(s.source(text))
+                    and (EN_ADDRESS.search(before) or EN_REPORTS.match(text[s.end :]))
+                    or EN_QUERY.search(prior)
+                    and EN_REQUEST.match(text[s.end :])
+                )
+            )
             or ACTOR_CUE[language].search(clean(prior))
             or ACTOR_TAIL[language].match(text, s.end)
             or (

@@ -187,22 +187,24 @@ class ObjectTests(unittest.TestCase):
                 initial = review.ticket(row)
                 self.assertEqual((initial["binding"], live["binding"]), (old, new))
                 self.assertEqual(initial["target"], live["target"])
-                self.assertEqual(live["seed"][index]["kind"], "PERSON")
+                change = live["seed"][index]
+                expected_kind = next(
+                    s["kind"]
+                    for s in row["spans"]
+                    if (s["start"], s["end"]) == (change["start"], change["end"])
+                )
+                self.assertEqual(change["kind"], "EVENT" if expected_kind == "EVENT" else "PERSON")
                 expected = initial["seed"][:]
                 expected.insert(index, live["seed"][index])
                 self.assertEqual(expected, live["seed"])
-                labels = [s["kind"] for s in row["spans"]]
-                changes[split, labels[index]] += 1
-                if "ORG" in labels:
-                    self.assertIn("[ORG_1]", live["target"])
-                else:
-                    self.assertIn("[PERSON_1]", live["target"])
+                changes[split, expected_kind] += 1
+                self.assertIn(f"[{expected_kind}_1]", live["target"])
                 with (
                     patch.object(review, "deterministic", return_value=[]),
                     self.assertRaisesRegex(Reject, "^review_stale$"),
                 ):
                     review.ticket(row)
-        self.assertEqual(len(checked), 28)
+        self.assertEqual(len(checked), 42)
         from research import supplement
 
         approvals = review.decisions(supplement.LEDGER)
@@ -213,25 +215,46 @@ class ObjectTests(unittest.TestCase):
             checked.add(key)
             live = review.ticket(row, live=True)
             first = review.ticket(row)
-            self.assertEqual(
-                review._ACTOR_SEEDS[key], (0, approvals[key]["binding"], live["binding"])
-            )
-            self.assertEqual(live["seed"][1:], first["seed"])
+            index, previous, current = review._ACTOR_SEEDS[key]
+            self.assertEqual(previous, approvals[key]["binding"])
+            self.assertEqual(first["binding"], previous)
+            self.assertEqual(current, live["binding"])
+            self.assertEqual(live["seed"][:index] + live["seed"][index + 1 :], first["seed"])
             self.assertEqual(first["target"], live["target"])
-            self.assertEqual([s["kind"] for s in live["seed"]], ["PERSON", "PLACE"])
-            self.assertEqual([s["kind"] for s in row["spans"]], ["ORG", "PLACE"])
-            self.assertEqual(
-                live["target"], "El pedido de [ORG_1] llegó a un barrio urbano. Ya tenía daños."
-            )
+            self.assertEqual(live["seed"][index]["kind"], "PERSON")
+            kinds = [s["kind"] for s in row["spans"]]
+            changes["supplement", tuple(kinds)] += 1
+            if index == 0:
+                self.assertEqual([s["kind"] for s in live["seed"]], ["PERSON", "PLACE"])
+                self.assertEqual(kinds, ["ORG", "PLACE"])
+                self.assertEqual(
+                    live["target"], "El pedido de [ORG_1] llegó a un barrio urbano. Ya tenía daños."
+                )
+            else:
+                self.assertEqual(live["seed"][index], row["spans"][index])
+                if index == 1:
+                    self.assertIn("Could [PERSON_1] come", live["target"])
+                else:
+                    self.assertEqual(index, 2)
+                    self.assertIn("[PERSON_1] nunca aceptó prestarla.", live["target"])
         self.assertEqual(checked, set(review._ACTOR_SEEDS) | set(review._PLACE_TARGETS))
-        self.assertEqual(len(checked), 60)
+        self.assertEqual(len(checked), 138)
         with (
             patch.object(review, "_ACTOR_SHA256", "0" * 64),
             self.assertRaisesRegex(Reject, "^review_stale$"),
         ):
             review._actor_rechecks()
         self.assertEqual(
-            changes, {("train", "PERSON"): 17, ("train", "ORG"): 6, ("validation", "PERSON"): 4}
+            changes,
+            {
+                ("train", "PERSON"): 19,
+                ("train", "ORG"): 6,
+                ("train", "EVENT"): 12,
+                ("validation", "PERSON"): 4,
+                ("supplement", ("ORG", "PLACE")): 32,
+                ("supplement", ("PLACE", "PERSON")): 32,
+                ("supplement", ("PERSON", "DETAIL", "PERSON")): 32,
+            },
         )
 
     def test_reapproved_locations_bind_both_exact_receipts(self):

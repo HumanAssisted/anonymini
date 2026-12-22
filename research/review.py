@@ -70,7 +70,12 @@ def ticket(row, *, live=False):
             seeds = first
     if row["id"] in _ACTOR_SEEDS:
         index, original, current = _ACTOR_SEEDS[row["id"]]
-        if not 0 <= index < len(seeds) or seeds[index]["kind"] != "PERSON":
+        if (
+            not 0 <= index < len(seeds)
+            or seeds[index]["kind"] not in {"PERSON", "EVENT"}
+            or seeds[index]["kind"] == "EVENT"
+            and seeds[index] not in proposed
+        ):
             raise Reject("review_stale")
         first = seeds[:index] + seeds[index + 1 :]
         if digest([row, seeds, target]) != current or digest([row, first, target]) != original:
@@ -109,9 +114,11 @@ _SEED_REVIEWS = {
 
 # The first pass now suggests a Spanish owner, signature or supplier,
 # or the English subject of "lives in". The 38 supplier names still need
-# correction to ORG. The reviewed sources, labels and targets are intact.
+# correction to ORG. Later reviews cover actor questions, denials
+# and named events whose titles might otherwise look like people.
+# The reviewed sources, labels and targets are intact.
 _ACTOR_FILE = Path(__file__).with_name("actor-rechecks.jsonl")
-_ACTOR_SHA256 = "c5330b1b9b37db0d9f131d777f3de9de170c8991141c6d6b7c48d1a4cb30d723"
+_ACTOR_SHA256 = "4cd138f76468ba9122863e636f7f18bb4bc99da1bd6ae880d28cab03286c3589"
 
 
 def _actor_rechecks(path=_ACTOR_FILE):
@@ -126,7 +133,7 @@ def _actor_rechecks(path=_ACTOR_FILE):
             or r.keys() != {"id", "added", "previous", "binding", "reviewer", "decision"}
             or not all(isinstance(v, str) for k, v in r.items() if k != "added")
             or type(r["added"]) is not int
-            or r["added"] not in (0, 1)
+            or not 0 <= r["added"] <= 4
             or not re.fullmatch("[a-f0-9]{24}", r["id"])
             or not all(re.fullmatch("[a-f0-9]{64}", r[k]) for k in ("previous", "binding"))
             or r["previous"] == r["binding"]

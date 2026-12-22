@@ -7,7 +7,10 @@ from .schema import Reject, clean
 # Explicit capitals for regular expressions that also run in case-sensitive groups.
 UPPER = "A-ZÀ-ÖØ-ÞĀĂĄĆČĎĐĒĖĘĞĪĶĹĽŁŃŇŌŐŘŚŞŠŢŤŪŮŰŹŻŽ"
 CAP = rf"[{UPPER}](?:[^\W\d_]|[-’'](?=[^\W\d_]))+"
-NAME = rf"{CAP}(?: +(?:(?:de la|de|van|von|del) +)?{CAP}){{0,2}}"
+# Accept surname particles as parts of the same name. Keeping the
+# connector inside a single slot also covers title-cased "Van Den".
+NAME_JOIN = r"(?:[Vv]an +(?:[Dd]en|[Dd]er|[Dd]e)|[Vv]on +[Dd]er|[Dd]e +(?:[Ll]a|[Ll]as|[Ll]os)|de|van|von|del)"
+NAME = rf"{CAP}(?: +(?:{NAME_JOIN} +)?{CAP}){{0,2}}"
 
 # Only public, ordinary categories may reach a placeholder. Rare artifacts
 # deliberately share a parent. Never transcribe a brand, model or free-text noun.

@@ -33,6 +33,8 @@ from .rules import (
     DISTRICT,
     DURATION_ID,
     DURATION_RANGE,
+    EN_CALENDAR,
+    EN_DUAL,
     EN_HOLDER,
     EN_NAME,
     GROUP,
@@ -232,19 +234,22 @@ DELIMITERS = EDGE + "()"
 # Recover the object of a clause when the model includes the actor
 # and action in its prediction. Keep the possessive on the object so
 # object_links can retain its wording and resolve it from the speaker.
+# A quoted direct object still has an actor and an action. Consume the
+# opening delimiter here so DETAIL refinement starts at the actual noun.
+_OBJECT_LEAD = r"""(?:[("“”«‘'] *){0,3}"""
 CLAIM_INTRO = {
     "en": re.compile(
         r"^(?:(?:i|you|we|they|she|he) +)?(?:left|kept|gave|sent|loaned|lent|"
         r"borrowed|packed|carried|stored|took|returned|lost|found|brought|dropped|sold|"
         r"bought|saw|want|need)(?: +(?:me|her|him|you|us|them))? +"
-        rf"(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))",
+        rf"{_OBJECT_LEAD}(?=(?:my|your|his|her|our|their|the|a|an|this|that|another) +|(?-i:[{UPPER}]))",
         re.I,
     ),
     "sv": re.compile(
         r"^(?:(?:jag|vi|du|de|hon|han|ni) +)?(?:lämnade|behöll|gav|skickade|lånade|"
         r"packade|bar|ställde|tog|hämtade|tappade|hittade|köpte|såg)"
         r"(?: +(?:jag|vi|du|de|hon|han|ni))?(?: +(?:mig|dig|er|oss|dem))? +"
-        rf"(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))",
+        rf"{_OBJECT_LEAD}(?=(?:min|din|mitt|ditt|sin|sitt|hans|hennes|vår[ta]?|deras|er[ta]?|den|det|en|ett) +|(?-i:[{UPPER}]))",
         re.I,
     ),
     "es": re.compile(
@@ -252,7 +257,7 @@ CLAIM_INTRO = {
         r"(?:(?:dej|guard|envi|prest|llev|encontr|compr)(?:é|aste(?:is)?|ó|amos|aron)|"
         r"(?:devolv|perd)(?:í|iste(?:is)?|ió|imos|ieron)|d(?:i|iste(?:is)?|io|imos|ieron)|"
         r"traj(?:e|iste(?:is)?|o|imos|eron)|v(?:i|iste(?:is)?|io|imos|ieron)) +"
-        rf"(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[aeo]|est[aeo]|la|una)s?|el|los|un|unos) +|(?-i:[{UPPER}]))",
+        rf"{_OBJECT_LEAD}(?=(?:a|al|(?:mi|tu|su|nuestr[oa]|vuestr[oa]|es[aeo]|est[aeo]|la|una)s?|el|los|un|unos) +|(?-i:[{UPPER}]))",
         re.I,
     ),
 }
@@ -731,6 +736,13 @@ def hans_actor(text, end):
     return HANS_SUBJECT.match(text[end:]) or PERSON_VERB.match(text[end:])
 
 
+# Link a whole surname with its particles, for example "van den Berg".
+# A second full name with that surname makes the short form ambiguous.
+FAMILY_NAME = re.compile(
+    r"(?!van |von |de |del )\S+(?: (?!van |von |de |del )\S+)? (?P<family>(?:van(?: den| der| de)?|von(?: der)?|de(?: la| las| los)?|del) \S+)"
+)
+
+
 def aliases(view, groups):
     """Only propagate *person* aliases. A job or article must not become an alias."""
     people = defaultdict(set)
@@ -738,7 +750,11 @@ def aliases(view, groups):
     possessives = set()
     prefixes = PREFIXES - {"hans"}
     if view.language == "en":
-        prefixes = {x for x in prefixes if not EN_NAME.fullmatch(x)}
+        prefixes = {
+            x
+            for x in prefixes
+            if not (EN_NAME.fullmatch(x) or (EN_DUAL.fullmatch(x) and not PROTECTED.fullmatch(x)))
+        }
     for turn, spans in zip(view.turns, groups, strict=True):
         for span in spans:
             if span.kind != "PERSON":
@@ -754,12 +770,20 @@ def aliases(view, groups):
             ):
                 possessives.add(name)
 
+    families = set()
+    for name in values:
+        if matched := FAMILY_NAME.fullmatch(name):
+            family = matched["family"]
+            families.add(family)
+            people[family].add(name)
     mentions = set(values)
     if view.language == "sv":
         mentions.update(clean(m.group()) for t in view.turns for m in PROPER.finditer(t.text))
     stems = set()
     genitives = {}
     for name in values:
+        if name in families:
+            continue
         parts = name.split()
         actor = name
         if view.language == "sv" and name.endswith("s") and (len(parts) > 1 or name in possessives):
@@ -776,8 +800,10 @@ def aliases(view, groups):
                     people[name].add(actor)
                 people[stem].add(actor)
         if len(parts) > 1:
-            for part in parts:
-                if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"}:
+            for index, part in enumerate(parts):
+                if part in {"de", "del", "la", "van", "von", "der", "da", "dos", "di"} or (
+                    0 < index < len(parts) - 1 and part in {"el", "las", "los", "den"}
+                ):
                     continue
                 # A dotted initial is not evidence for the S. in "U.S.".
                 stem = part.rstrip(".")
@@ -806,6 +832,23 @@ def aliases(view, groups):
     for turn, spans in zip(view.turns, groups, strict=True):
         for match in phrase.finditer(turn.text):
             key = name_key(match["name"])
+            if (
+                view.language == "en"
+                and EN_DUAL.fullmatch(key)
+                and EN_CALENDAR.search(clean(turn.text[: match.start()]))
+            ):
+                continue
+            if view.language == "en" and match["name"].islower():
+                prior = clean(turn.text[: match.start()])
+                if (
+                    (key == "al" and re.search(r"\bet +$", prior))
+                    or (key == "min" and re.search(r"\b(?:a|one|per|few|\d+) +$", prior))
+                    or (
+                        key in {"den", "page", "bill", "rose"}
+                        and re.search(r"\b(?:the|this|that|a|my|our|your|his|her|their) +$", prior)
+                    )
+                ):
+                    continue
             if view.language == "sv" and key == "bo" and match["name"].islower():
                 continue
             if view.language == "sv" and key == "hans":

@@ -167,3 +167,28 @@
 {"language":"en","text":"A distance of 500m/year.","mark":"500m","kind":"MONEY","reject":"amount"}
 {"language":"en","text":"My rent is $5k/month.","mark":"5k","kind":"MONEY","output":"My rent is [MONEY_THOUSANDS]/month."}
 {"language":"en","text":"I paid $5k a month.","mark":"$5k","kind":"MONEY","output":"I paid [MONEY_THOUSANDS] a month."}
+{"language":"en","text":"I left \"Mira\" outside.","mark":"I left \"Mira\"","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I left “Mira”.","mark":"left “Mira”","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"He kept 'Mira'.","mark":"He kept 'Mira'","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I said, “I kept 'Mira'.”","mark":"“I kept 'Mira'","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I returned (Mira).","mark":"returned (Mira)","kind":"PERSON","reject":"meaning"}
+{"language":"en","text":"I left \"my silver suitcase\" behind.","mark":"I left \"my silver suitcase\"","kind":"DETAIL","output":"I left \"my [SUITCASE_1]\" behind."}
+{"language":"en","text":"I left \"my suitcase\" behind.","mark":"I left \"my suitcase\"","kind":"DETAIL","output":"I left \"my [SUITCASE_1]\" behind."}
+{"language":"en","text":"I kept \"the engraved suitcase\".","mark":"I kept \"the engraved suitcase\"","kind":"DETAIL","reject":"unsupported_detail"}
+{"language":"es","text":"Él dejó «Mira».","mark":"Él dejó «Mira»","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Dejé “Mira”.","mark":"Dejé “Mira”","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Guardé «mi maleta azul».","mark":"Guardé «mi maleta azul»","kind":"DETAIL","output":"Guardé «mi [SUITCASE_1]»."}
+{"language":"sv","text":"Jag lämnade ”Mira”.","mark":"Jag lämnade ”Mira”","kind":"PERSON","reject":"meaning"}
+{"language":"sv","text":"Jag gav ”min röda resväska” till dig.","mark":"Jag gav ”min röda resväska”","kind":"DETAIL","output":"Jag gav ”min [SUITCASE_1]” till dig."}
+{"language":"en","text":"I left \"Mira\" outside.","mark":"\"Mira\"","kind":"PERSON","output":"I left \"[PERSON_1]\" outside."}
+{"language":"en","text":"I left \"Mira\" outside.","mark":"left \"Mira\"","kind":"ORG","reject":"meaning"}
+{"language":"en","text":"I left \"Mira\" outside.","mark":"\"Mira\"","kind":"ORG","output":"I left \"[ORG_1]\" outside."}
+{"language":"es","text":"Mi PDF puede abrirse.","mark":"PDF","kind":"PERSON","output":"Mi PDF puede abrirse."}
+{"language":"sv","text":"Min TV har gått sönder.","mark":"TV","kind":"PERSON","output":"Min TV har gått sönder."}
+{"language":"sv","text":"Min Volvo stannade.","mark":"Volvo","kind":"PERSON","output":"Min Volvo stannade."}
+{"language":"es","text":"Mi Toyota llegó tarde.","mark":"Toyota","kind":"PERSON","output":"Mi Toyota llegó tarde."}
+{"language":"en","text":"I met Jan van den Berg.","mark":"Berg","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I met Jan van den Berg.","mark":"van den Berg","kind":"PERSON","output":"I met [PERSON_1]."}
+{"language":"en","text":"I saw April Rose.","mark":"April Rose","kind":"PERSON","output":"I saw [PERSON_1]."}
+{"language":"es","text":"Ana no pagó.","mark":"Ana no pagó","kind":"PERSON","reject":"meaning"}
+{"language":"es","text":"Rosa nunca pagó.","mark":"Rosa nunca pagó","kind":"PERSON","reject":"meaning"}

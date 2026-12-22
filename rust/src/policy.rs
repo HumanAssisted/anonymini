@@ -288,7 +288,7 @@ impl Policy {
             DANGLING DIRECT_REQUEST DISCLOSURE_REQUEST DURATION_RANGE DURATION_ID EN_NAME ES_USE ES_USE_LEAD ES_USE_ACTOR ES_USE_PRONOUN ES_COMPOUND FACT_PREFIX FALSE_SCALE FARM_BUILDING FEATURE FOOD_ACTOR
             GROUP GROUPED_PRICE GROUPS HANS_OWNERS HANS_SUBJECT HAS_ARTICLE HEAD_END IDENTIFIER IDENTIFIER_HEAD
             IDENTIFIER_TAIL INJECTION INSET LABEL MAY_DATE MINOR MINOR_SHORT MULTIPLIER
-            NAME_INTRO NAME_PART NOT_YET_ADULT NUMERIC OBFUSCATED ORIGIN_WORD ORNAMENT
+            EN_DUAL EN_CALENDAR EN_ADDRESS EN_REPORTS EN_QUERY EN_REQUEST FAMILY_NAME NAME_GAP NAME_INTRO NAME_PART NOT_YET_ADULT NUMERIC OBFUSCATED ORIGIN_WORD ORNAMENT
             OWNER PARTIAL PARTIAL_DESCRIPTION PERSON_VERB POLICY PRECEDING_OWNER PREFIX
             PRODUCT_HEAD PRODUCT_MODIFIER PROPER PROTECTED QUOTED RANGE RANGE_LINK RARE
             RELATIVE_LINK RELATIVE_VERB REPUTATION REQUEST_LITERAL RESIDUAL ROLE SELF_DESCRIPTION
@@ -297,7 +297,7 @@ impl Policy {
             SWEDISH_SUBJECT TRAIT_LEAD TRAIT_DESCRIPTOR TRAIT_END TRADE_AT_WORKPLACE TRAILING_SCALE MONETARY_RATE UNIT_TAIL UNSAFE_STORY WRITTEN_AGE";
         const LOCALIZED: &str =
             "AFTER AFTER_OWNER BRANDED BRAND_TAIL CLAIM_INTRO CLAIM_LEAD COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT EXHIBIT
-            FEATURE_CUE FOOD_USE IMPERATIVE LANGUAGE_USE LUGGAGE MODIFIER OCCASIONS
+            FEATURE_CUE FOOD_USE IMPERATIVE ITEM_USE LANGUAGE_USE LUGGAGE MODIFIER OCCASIONS
             OPENERS LOCAL_CONTEXT ACTOR_CUE ACTOR_TAIL PLACE_BEFORE DIRECT_ACTOR QUALIFIER REF SECOND_GENDER TRADES TRAIT_SUBJECT TRAIT_LINK";
         if RULES.split_whitespace().count() != self.regex.len()
             || LOCALIZED.split_whitespace().count() != self.localized.len()
@@ -396,7 +396,14 @@ mod tests {
     #[test]
     fn compile_policy_and_language_tables() -> Checked<()> {
         let p = policy()?;
-        assert_eq!(p.seeds.len(), 80);
+        assert_eq!(p.seeds.len(), 81);
+        assert!(p.seeds.iter().any(|(kind, rule, _)| {
+            KINDS[*kind] == "EVENT" && rule.full("la Feria de los Faroles").unwrap_or(false)
+        }));
+        assert!(p.regex["FAMILY_NAME"].full("jan van den berg")?);
+        assert!(!p.regex["FAMILY_NAME"].full("van den berg")?);
+        assert!(p.regex["NAME_GAP"].full(" van den ")?);
+        assert!(p.local("ITEM_USE", "sv")?.has("Min TV har gått sönder.")?);
         assert!(p.seeds.iter().any(|(kind, rule, _)| {
             KINDS[*kind] == "DATE" && rule.full("Black Friday").unwrap_or(false)
         }));
