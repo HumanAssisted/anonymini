@@ -267,11 +267,12 @@ class DraftTests(unittest.TestCase):
     def test_paired_verification_rejects_stale_recipe_or_history_before_base(self):
         from argparse import Namespace
 
-        from research import infer
+        from research import infer, mbert
+        from research.train import expanded_code
 
         with tempfile.TemporaryDirectory() as root, patch.object(infer, "_load") as load:
-            args = Namespace(size="e2b", adapter=Path(root), expected_sha256=PIN)
-            (args.adapter / "adapter.safetensors").write_bytes(b"example")
+            adapter = Path(root)
+            (adapter / "adapter.safetensors").write_bytes(b"example")
             meta = manifest()
             exp = meta["experiment"]
             expected = {
@@ -284,19 +285,52 @@ class DraftTests(unittest.TestCase):
                     "supplement",
                 )
             }
+            args = Namespace(size="e2b", adapter=adapter, expected_sha256=PIN)
             for field, invalid in (
                 ("expanded_code", {}),
                 ("history", []),
+                ("history", [exp["history"][0]]),
+                ("training_rows", 1),
+                ("seed", 1730),
                 ("fit_limits", {}),
                 ("recipe", {}),
             ):
                 changed = {**meta, "experiment": {**exp, field: invalid}}
-                (args.adapter / "adapter.json").write_text(json.dumps(changed))
-                with self.subTest(field=field), self.assertRaises(Reject):
-                    infer.load_pinned(args, expected_fit=expected)
+                (adapter / "adapter.json").write_text(json.dumps(changed))
+                with self.subTest(size="e2b", field=field, invalid=invalid):
+                    with self.assertRaises(Reject):
+                        infer.load_pinned(args, expected_fit=expected)
                 load.assert_not_called()
-            (args.adapter / "adapter.json").write_text(json.dumps(meta))
+            for top_field in ("base", "revision"):
+                changed = {**meta, top_field: "wrong"}
+                (adapter / "adapter.json").write_text(json.dumps(changed))
+                with self.subTest(size="e2b", top_field=top_field):
+                    with self.assertRaisesRegex(Reject, "dataset_mismatch"):
+                        infer.load_pinned(args, expected_fit=expected)
+                load.assert_not_called()
+            (adapter / "adapter.json").write_text(json.dumps(meta))
             infer.load_pinned(args, expected_fit=expected)
+            load.assert_called_once()
+
+            load.reset_mock()
+            mbert_meta = copy.deepcopy(meta)
+            mbert_meta.update(base=mbert.BASE, revision=mbert.REVISION)
+            mbert_meta["experiment"]["expanded_code"] = expanded_code(mbert.BASE)
+            mbert_meta["experiment"]["challenger_code"] = mbert.implementation()
+            mbert_args = Namespace(size="mbert", adapter=adapter, expected_sha256=PIN)
+            for field, invalid in (
+                ("training_rows", 1),
+                ("history", [exp["history"][0]]),
+                ("challenger_code", "stale"),
+            ):
+                changed = copy.deepcopy(mbert_meta)
+                changed["experiment"][field] = invalid
+                (adapter / "adapter.json").write_text(json.dumps(changed))
+                with self.subTest(size="mbert", field=field), self.assertRaises(Reject):
+                    infer.load_pinned(mbert_args, expected_fit=expected)
+                load.assert_not_called()
+            (adapter / "adapter.json").write_text(json.dumps(mbert_meta))
+            infer.load_pinned(mbert_args, expected_fit=expected)
             load.assert_called_once()
 
     def test_replay_encoder_only_after_verified_reencoding(self):
@@ -631,16 +665,20 @@ class DraftTests(unittest.TestCase):
 
         for tail in (
             [],
+            ["--expected-sha256", "not-a-digest"],
             ["--expected-sha256", PIN, "--expected-sha256", PIN],
             ["--expected-sha256", PIN, "--adapter", "other"],
         ):
+            err = io.StringIO()
             with (
                 patch.object(sys, "argv", ["report", "--adapter", "fit", *tail]),
                 patch("research.resources.single_job") as lock,
-                redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit),
+                redirect_stderr(err),
+                self.assertRaises(SystemExit) as exited,
             ):
                 scoring.main()
+            self.assertEqual(exited.exception.code, 2)
+            self.assertNotIn("Traceback", err.getvalue())
             lock.assert_not_called()
 
     def test_staging_rejects_non_regular_adapter_before_loading_either_base(self):

@@ -133,12 +133,10 @@ def load_pinned(args, *, regular_files=True, expected_fit=None):
         local = copy(args)
         local.adapter = directory
         if expected_fit is not None:
-            from .pack import clean_progress, clean_recipe
+            from .release import checked_experiment
 
             meta = strict_json((directory / "adapter.json").read_bytes())
-            fit = _match_fit(meta, expected_fit)
-            clean_recipe(meta)
-            clean_progress(fit)
+            checked_experiment(meta, expected_fit, size=args.size)
         return _load(local)
 
 

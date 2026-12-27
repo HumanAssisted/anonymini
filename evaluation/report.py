@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from anonymini.__main__ import _Once
-from anonymini.schema import KINDS
+from anonymini.schema import KINDS, Reject
 from research.corpus import annotations, digest
 from research.dialogues import LEDGER
 from research.infer import adapter_files
@@ -232,8 +232,11 @@ def main():
         action="store_true",
         help="score a prior checkpoint on transfer with the current runtime, without staging",
     )
-    args = parser.parse_args()
-    require_digest(args.expected_sha256)
+    try:
+        args = parser.parse_args()
+        require_digest(args.expected_sha256)
+    except Reject:
+        parser.error("invalid or duplicate arguments")
 
     with single_job():
         check_pressure()

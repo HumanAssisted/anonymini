@@ -306,7 +306,7 @@ Record local reference lines in sorted case order under `artifacts/frontier/answ
 
 ```sh
 python -m unittest discover -v
-nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 > artifacts/replay.json
+nice -n 19 python -m evaluation.report --adapter artifacts/experiment-1 --expected-sha256 "$TRUSTED_ADAPTER_SHA256" > artifacts/replay.json
 ```
 
 [The report](evaluation/results.json) records hashes, exact span and complete rewrite counts, language breakdowns, cohort checks, refusals and failure IDs. Selection maximizes mean exact-span F2 across validation languages. F2 favors recall. Ties favor fewer edits to ordinary paragraphs, then earlier epochs. The conversation suites never select a checkpoint.
@@ -339,7 +339,7 @@ Inspect the exact reference inputs offline with `python -m evaluation.score --su
 
 </details>
 
-For an earlier compatible adapter, run `python -m evaluation.report --comparison-only --adapter /path/to/prior`. The [comparison](evaluation/prior-transfer.json) uses the [previous fit](https://github.com/HumanAssisted/anonymini/tree/41ace906a599202c4c9044f71209431163c7659a) with the current runtime on `transfer`, `utility`, `generalization` and `coreference`. The old weights have SHA-256 `2718b758417a5e1363c51c69551135a007b353770c28eadfbf0373d5036bc744`. Use each linked revision for historical comparisons.
+For an earlier compatible adapter, run `python -m evaluation.report --comparison-only --adapter /path/to/prior --expected-sha256 "$TRUSTED_ADAPTER_SHA256"`. The [comparison](evaluation/prior-transfer.json) uses the [previous fit](https://github.com/HumanAssisted/anonymini/tree/41ace906a599202c4c9044f71209431163c7659a) with the current runtime on `transfer`, `utility`, `generalization` and `coreference`. The old weights have SHA-256 `2718b758417a5e1363c51c69551135a007b353770c28eadfbf0373d5036bc744`. Use each linked revision for historical comparisons.
 
 <details>
 <summary>Earlier results and reasons for changing the test</summary>

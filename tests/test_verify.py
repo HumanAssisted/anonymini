@@ -414,15 +414,13 @@ class VerificationTests(unittest.TestCase):
                 patch.dict(sys.modules, {"evaluation.report": Mock()}),
                 patch("research.resources.single_job"),
                 patch("research.resources.check_pressure"),
-                patch("research.pack.clean_recipe") as recipe,
-                patch("research.pack.clean_progress") as progress,
+                patch("research.release.checked_experiment") as checked,
                 patch.object(infer, "_load", side_effect=load),
                 patch.object(verify, "verify_dataset", side_effect=rebuild),
                 patch.object(verify, "_replay", return_value={"mismatches": []}),
             ):
                 self.assertTrue(verify.verify(args)["dataset_verified"])
-            recipe.assert_called_once_with(meta)
-            progress.assert_called_once_with(expected)
+            checked.assert_called_once_with(meta, expected, size="e2b")
             model.close.assert_called_once()
             self.assertEqual(args.adapter, directory)
 
