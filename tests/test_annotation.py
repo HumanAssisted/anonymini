@@ -1,6 +1,7 @@
 """Only a successful checked draft can yield local, sensitive annotations."""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -264,14 +265,23 @@ class AnnotationTests(unittest.TestCase):
 
     def test_adapter_diagnostics_cannot_mix_with_annotations_or_refusals(self):
         program = """
-import os, sys, types
+import atexit, ctypes, os, sys, types
 from anonymini.__main__ import main
-from anonymini.schema import Span
+from anonymini.schema import Reject, Span
+
+libc = ctypes.CDLL(None)
+libc.printf.argtypes = [ctypes.c_char_p]
+libc.printf.restype = ctypes.c_int
 
 def detect(text):
     print(text)
     os.write(1, b"diagnostic")
     os.write(2, b"diagnostic")
+    # Buffered C stdout without a newline must never flush to the caller at exit.
+    libc.printf(b"diagnostic: " + text.encode())
+    atexit.register(libc.printf, b"atexit-diagnostic: " + text.encode())
+    if os.environ.get("FORCE_CONFLICT") == "1":
+        raise Reject("conflict")
     return [Span(0, len(text) - 1, "PERSON")] if text.startswith("Mira") else []
 
 def load(*args, **kwargs):
@@ -280,33 +290,48 @@ def load(*args, **kwargs):
 sys.modules["anonymini.model"] = types.SimpleNamespace(load=load)
 raise SystemExit(main())
 """
-        for code, lines in (
-            (0, b"I paid 875."),
-            (2, b"I paid 875.\nMira Lind called Elena Roman."),
-        ):
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    "-c",
-                    program,
-                    "--adapter",
-                    "local",
-                    "--text",
-                    "en",
-                    "--output-mode",
-                    "annotate",
-                ],
-                input=lines,
-                capture_output=True,
-            )
-            self.assertEqual((result.returncode, result.stderr), (code, b""))
-            reply = json.loads(result.stdout)
-            if code == 0:
-                self.assertEqual(reply["status"], "annotated")
-                self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS| 875]."])
-            else:
-                self.assertEqual(reply, {"status": "abstain", "reason": "conflict"})
+        decoder = json.JSONDecoder()
+        for mode in ("replace", "annotate"):
+            for code, lines, force_conflict in (
+                (0, b"I paid 875.", "0"),
+                (2, b"I paid 875.", "1"),
+                (2, b"I paid 875.\nMira Lind called Elena Roman.", "0"),
+            ):
+                with self.subTest(mode=mode, code=code, force_conflict=force_conflict):
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            program,
+                            "--adapter",
+                            "local",
+                            "--text",
+                            "en",
+                            "--output-mode",
+                            mode,
+                        ],
+                        input=lines,
+                        env={**os.environ, "FORCE_CONFLICT": force_conflict},
+                        capture_output=True,
+                    )
+                    self.assertEqual((result.returncode, result.stderr), (code, b""))
+                    raw = result.stdout.decode("utf-8")
+                    reply, end = decoder.raw_decode(raw.lstrip())
+                    self.assertEqual(raw.lstrip()[end:].strip(), "")
+                    self.assertNotIn(b"diagnostic", result.stdout)
+                    if code == 0:
+                        if mode == "annotate":
+                            self.assertEqual(reply["status"], "annotated")
+                            self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS| 875]."])
+                        else:
+                            self.assertEqual(reply["status"], "review")
+                            self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS]."])
+                            self.assertNotIn(b"875", result.stdout)
+                    else:
+                        self.assertEqual(reply, {"status": "abstain", "reason": "conflict"})
+                        self.assertNotIn(b"875", result.stdout)
+                        self.assertNotIn(b"Mira", result.stdout)
 
     def test_unknown_missing_or_duplicate_mode_fails_closed(self):
         payload = request("I paid 875.")

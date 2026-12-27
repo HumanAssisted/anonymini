@@ -1,6 +1,7 @@
 """A single bounded view on stdin. No raw text in errors or logs."""
 
 import argparse
+import ctypes
 import json
 import os
 import sys
@@ -44,6 +45,14 @@ def _text_view(raw: bytes, language: str) -> View:
     return parse({"language": language, "view": "private", "turns": turns})
 
 
+def _flush_c_stdio():
+    with suppress(OSError, AttributeError, ValueError):
+        libc = ctypes.CDLL(None)
+        libc.fflush.argtypes = [ctypes.c_void_p]
+        libc.fflush.restype = ctypes.c_int
+        libc.fflush(None)
+
+
 @contextmanager
 def _quiet_stream(fd, original, system, redirect):
     """Single-process CLI only. Native code can write directly to the descriptor."""
@@ -53,6 +62,7 @@ def _quiet_stream(fd, original, system, redirect):
             if stream is not None:
                 with suppress(OSError, ValueError):
                     stream.flush()
+        _flush_c_stdio()
 
     flush_original()
     with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
@@ -84,7 +94,40 @@ def _quiet_dependencies(*, stdout=False):
         yield
 
 
-def main() -> int:
+def _isolate_response_channel(*, keep_stderr_quiet=False):
+    """Save a non-inheritable response fd and redirect fd 1 (and optionally fd 2) until exit."""
+    for stream in (sys.stdout, sys.__stdout__, sys.stderr, sys.__stderr__):
+        if stream is not None:
+            with suppress(OSError, ValueError):
+                stream.flush()
+    _flush_c_stdio()
+    response_fd = os.dup(sys.stdout.fileno())
+    try:
+        os.set_inheritable(response_fd, False)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, 1, inheritable=True)
+            if keep_stderr_quiet:
+                os.dup2(devnull, 2, inheritable=True)
+        finally:
+            os.close(devnull)
+    except Exception:
+        with suppress(OSError):
+            os.close(response_fd)
+        raise
+    for stream in (sys.stdout, sys.__stdout__):
+        if stream is not None:
+            with suppress(AttributeError, OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="ignore")
+    if keep_stderr_quiet:
+        for stream in (sys.stderr, sys.__stderr__):
+            if stream is not None:
+                with suppress(AttributeError, OSError, ValueError):
+                    stream.reconfigure(encoding="utf-8", errors="ignore")
+    return response_fd
+
+
+def main(*, _keep_stderr_quiet=False) -> int:
     parser = _Parser(prog="anonymini", allow_abbrev=False)
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--rules", action="store_true", help="use deterministic rules only")
@@ -104,6 +147,7 @@ def main() -> int:
         choices=("replace", "annotate"),
         help="replace (default) or annotate with original sensitive text for local review only",
     )
+    response_fd = None
     try:
         args = parser.parse_args()
         output_mode = args.output_mode or "replace"
@@ -122,9 +166,13 @@ def main() -> int:
             from .rules import screen_view
 
             screen_view(view)
-            # The CLI has a closed error protocol. Dependency diagnostics can
-            # contain filesystem paths and must not enter the host's logs.
-            with _quiet_dependencies(stdout=True):
+            # The CLI has a closed error protocol. Keep the response descriptor
+            # isolated through process shutdown so buffered native stdout cannot
+            # flush after the JSON response.
+            response_fd = _isolate_response_channel(keep_stderr_quiet=_keep_stderr_quiet)
+            with ExitStack() as stack:
+                if not _keep_stderr_quiet:
+                    stack.enter_context(_quiet_dependencies())
                 try:
                     from .model import load
 
@@ -143,16 +191,27 @@ def main() -> int:
     # The wire format is always UTF-8, including under an ASCII locale.
     # Unbuffered writes avoid a second, diagnostic flush on a broken pipe.
     try:
+        target_fd = response_fd if response_fd is not None else sys.stdout.fileno()
+        if response_fd is not None:
+            for stream in (sys.stdout, sys.__stdout__):
+                if stream is not None:
+                    with suppress(OSError, ValueError):
+                        stream.flush()
+            _flush_c_stdio()
         data = memoryview((json.dumps(response, ensure_ascii=False) + "\n").encode())
         while data:
-            n = os.write(sys.stdout.fileno(), data)
+            n = os.write(target_fd, data)
             if not n:
                 return 2
             data = data[n:]
     except (OSError, UnicodeError, AttributeError, ValueError):
         return 2
+    finally:
+        if response_fd is not None:
+            with suppress(OSError):
+                os.close(response_fd)
     return 0 if response["status"] in ("review", "annotated") else 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_keep_stderr_quiet=True))

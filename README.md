@@ -135,10 +135,14 @@ from anonymini.annotation import decode_annotated_text
 from anonymini.pipeline import draft
 from anonymini.schema import parse
 
-view = parse({"language": "en", "view": "shared", "turns": [
-    {"speaker": "A", "text": "Mira Lind called Elena Roman."},
-    {"speaker": "B", "text": "Elena called Mira back."},
-]})
+view = parse({
+    "language": "en",
+    "view": "shared",
+    "turns": [
+        {"speaker": "A", "text": "Mira Lind called Elena Roman."},
+        {"speaker": "B", "text": "Elena called Mira back."},
+    ],
+})
 result = draft(view, output_mode="annotate")
 first, second = [turn["text"] for turn in result["turns"]]
 assert first == "[PERSON_1| Mira Lind] called [PERSON_2| Elena Roman]."
