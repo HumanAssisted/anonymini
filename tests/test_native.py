@@ -333,6 +333,7 @@ class NativeTests(unittest.TestCase):
         import fcntl
         import sys
         import tempfile
+        import time
         from pathlib import Path
         from unittest.mock import patch
 
@@ -344,11 +345,21 @@ class NativeTests(unittest.TestCase):
                 "import sys,fcntl,time; f=open(sys.argv[1],'x'); "
                 "fcntl.flock(f,fcntl.LOCK_EX); f.write('started'); f.flush(); time.sleep(6)"
             )
+            # Expire the supervisor's deadline once the nested worker holds the lock.
+            # Keep a real upper bound in case the wrapper never starts the worker.
+            timeout = 30.0
+
+            def supervisor_time():
+                ready = marker.exists() and marker.stat().st_size
+                return time.monotonic() + (timeout if ready else 0)
+
             with (
+                patch.object(startup, "time", wraps=time) as clock,
                 patch.object(startup.os, "killpg", side_effect=PermissionError),
                 patch.object(startup, "check_resources"),
                 self.assertRaisesRegex(ValueError, "CLI measurement timeout"),
             ):
+                clock.monotonic.side_effect = supervisor_time
                 startup.supervise(
                     [
                         sys.executable,
@@ -366,7 +377,7 @@ class NativeTests(unittest.TestCase):
                     ],
                     b"{}",
                     Path(temp),
-                    timeout=1.5,
+                    timeout=timeout,
                 )
             self.assertEqual(marker.read_text(), "started")
             with marker.open("rb") as f:

@@ -10,8 +10,7 @@ from anonymini.schema import Reject, Span, parse
 from evaluation.utility import examples, labels_by_turn, utility
 from research.corpus import paragraphs
 from research.review import ticket
-
-from .test_pipeline import render, request
+from tests.test_pipeline import render, request
 
 
 class ShortReferenceTests(unittest.TestCase):

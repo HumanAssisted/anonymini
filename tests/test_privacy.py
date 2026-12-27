@@ -6,8 +6,7 @@ from anonymini.hai import typed_candidate
 from anonymini.pipeline import combine, draft
 from anonymini.rules import screen_view
 from anonymini.schema import Reject, Span, parse
-
-from .test_pipeline import render, request
+from tests.test_pipeline import render, request
 
 
 class NoInference:

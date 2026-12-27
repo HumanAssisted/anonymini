@@ -26,6 +26,7 @@ class CodeProvenanceTests(unittest.TestCase):
             {
                 "anonymini/rules.py",
                 "anonymini/pipeline.py",
+                "anonymini/annotation.py",
                 "anonymini/model.py",
                 "anonymini/amounts.py",
                 "anonymini/descriptions.py",
@@ -139,8 +140,7 @@ class LocalGemmaTests(unittest.TestCase):
     def test_real_inference(self):
         from anonymini.pipeline import draft
         from anonymini.schema import parse
-
-        from .test_pipeline import request
+        from tests.test_pipeline import request
 
         result = draft(
             parse(request("I can meet in Stockholm if we keep the rent as it is.")), self.model

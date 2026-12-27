@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import date
 
 from .amounts import corroborate_amounts, offers
+from .annotation import _annotate
 from .audit import LABEL, residual, validate_envelope
 from .descriptions import (
     BY_NOUN,
@@ -1564,9 +1565,27 @@ def detect(view, detector):
     return groups
 
 
-def draft(view: View, detector=None):
-    """Process the whole view or return nothing. No map survives the call."""
-    return _trace_draft(view, detector)[0]
+def draft(view: View, detector=None, *, output_mode="replace"):
+    """Process one whole view. Opt-in annotations contain original sensitive text."""
+    if type(output_mode) is not str or output_mode not in ("replace", "annotate"):
+        raise Reject("arguments")
+    if output_mode == "replace":
+        return _trace_draft(view, detector)[0]
+
+    result, groups, values = _trace_draft(view, detector, include_replacements=True)
+    # Keep the checked review envelope free of originals, even on a later codec failure.
+    turns = []
+    for turn, out, spans, replacements in zip(
+        view.turns, result["turns"], groups, values, strict=True
+    ):
+        text = _annotate(turn.text, out["text"], spans, replacements)
+        turns.append({"speaker": out["speaker"], "text": text})
+    return {
+        "status": "annotated",
+        "output_mode": "annotate",
+        "contains_original_text": True,
+        "turns": turns,
+    }
 
 
 def _check_marks(view, groups, texts):
@@ -1590,7 +1609,7 @@ def _check_marks(view, groups, texts):
 
 
 def _trace_draft(view, detector, *, include_replacements=False):
-    """Expose the final edits to local evaluation only, after every check."""
+    """Expose the final edits to local callers only, after every check."""
     groups = detect(view, detector)
     values = []
     renderer = Renderer(view, groups)
