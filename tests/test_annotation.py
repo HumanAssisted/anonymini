@@ -264,9 +264,13 @@ class AnnotationTests(unittest.TestCase):
         annotate.assert_not_called()
 
     def test_adapter_diagnostics_cannot_mix_with_annotations_or_refusals(self):
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('anonymini = "anonymini.__main__:cli"', pyproject)
         program = """
 import atexit, ctypes, os, sys, types
-from anonymini.__main__ import main
+from anonymini.__main__ import cli, main
 from anonymini.schema import Reject, Span
 
 libc = ctypes.CDLL(None)
@@ -277,61 +281,141 @@ def detect(text):
     print(text)
     os.write(1, b"diagnostic")
     os.write(2, b"diagnostic")
-    # Buffered C stdout without a newline must never flush to the caller at exit.
+    # Buffered C stdout and exit-time fd 1/2 writes must never reach the caller.
     libc.printf(b"diagnostic: " + text.encode())
     atexit.register(libc.printf, b"atexit-diagnostic: " + text.encode())
-    if os.environ.get("FORCE_CONFLICT") == "1":
+    if os.environ.get("ENTRY") == "cli":
+        atexit.register(os.write, 2, b"atexit-stderr: " + text.encode())
+    outcome = os.environ.get("OUTCOME", "ok")
+    if outcome == "conflict":
         raise Reject("conflict")
+    if outcome == "runtime":
+        raise RuntimeError(text)
+    if outcome == "exit":
+        raise SystemExit(text)
     return [Span(0, len(text) - 1, "PERSON")] if text.startswith("Mira") else []
 
 def load(*args, **kwargs):
     return types.SimpleNamespace(detect=detect)
 
 sys.modules["anonymini.model"] = types.SimpleNamespace(load=load)
-raise SystemExit(main())
+if os.environ.get("CLOSE_STDERR") == "1":
+    os.close(2)
+entry = cli if os.environ.get("ENTRY") == "cli" else main
+raise SystemExit(entry())
 """
         decoder = json.JSONDecoder()
-        for mode in ("replace", "annotate"):
-            for code, lines, force_conflict in (
-                (0, b"I paid 875.", "0"),
-                (2, b"I paid 875.", "1"),
-                (2, b"I paid 875.\nMira Lind called Elena Roman.", "0"),
-            ):
-                with self.subTest(mode=mode, code=code, force_conflict=force_conflict):
-                    result = subprocess.run(
-                        [
-                            sys.executable,
-                            "-B",
-                            "-c",
-                            program,
-                            "--adapter",
-                            "local",
-                            "--text",
-                            "en",
-                            "--output-mode",
-                            mode,
-                        ],
-                        input=lines,
-                        env={**os.environ, "FORCE_CONFLICT": force_conflict},
-                        capture_output=True,
-                    )
-                    self.assertEqual((result.returncode, result.stderr), (code, b""))
-                    raw = result.stdout.decode("utf-8")
-                    reply, end = decoder.raw_decode(raw.lstrip())
-                    self.assertEqual(raw.lstrip()[end:].strip(), "")
-                    self.assertNotIn(b"diagnostic", result.stdout)
-                    if code == 0:
-                        if mode == "annotate":
-                            self.assertEqual(reply["status"], "annotated")
-                            self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS| 875]."])
+        for entry in ("cli", "main"):
+            for mode in ("replace", "annotate"):
+                for code, lines, outcome, expected_reason in (
+                    (0, b"I paid 875.", "ok", None),
+                    (2, b"I paid 875.", "conflict", "conflict"),
+                    (2, b"I paid 875.", "runtime", "unavailable"),
+                    (2, b"I paid 875.", "exit", "unavailable"),
+                    (2, b"I paid 875.\nMira Lind called Elena Roman.", "ok", "conflict"),
+                ):
+                    with self.subTest(entry=entry, mode=mode, outcome=outcome, code=code):
+                        merged = entry == "cli"
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                "-B",
+                                "-c",
+                                program,
+                                "--adapter",
+                                "local",
+                                "--text",
+                                "en",
+                                "--output-mode",
+                                mode,
+                            ],
+                            input=lines,
+                            env={**os.environ, "ENTRY": entry, "OUTCOME": outcome},
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT if merged else subprocess.PIPE,
+                        )
+                        self.assertEqual(result.returncode, code)
+                        if not merged:
+                            self.assertEqual(result.stderr, b"")
+                        raw = result.stdout.decode("utf-8")
+                        reply, end = decoder.raw_decode(raw.lstrip())
+                        self.assertEqual(raw.lstrip()[end:].strip(), "")
+                        self.assertNotIn(b"diagnostic", result.stdout)
+                        self.assertNotIn(b"atexit-stderr", result.stdout)
+                        if code == 0:
+                            if mode == "annotate":
+                                self.assertEqual(reply["status"], "annotated")
+                                self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS| 875]."])
+                            else:
+                                self.assertEqual(reply["status"], "review")
+                                self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS]."])
+                                self.assertNotIn(b"875", result.stdout)
                         else:
-                            self.assertEqual(reply["status"], "review")
-                            self.assertEqual(texts(reply), ["I paid [MONEY_HUNDREDS]."])
+                            self.assertEqual(
+                                reply, {"status": "abstain", "reason": expected_reason}
+                            )
                             self.assertNotIn(b"875", result.stdout)
-                    else:
-                        self.assertEqual(reply, {"status": "abstain", "reason": "conflict"})
-                        self.assertNotIn(b"875", result.stdout)
-                        self.assertNotIn(b"Mira", result.stdout)
+                            self.assertNotIn(b"Mira", result.stdout)
+        # Closed stderr (2>&-) must never alias the saved response fd or drop JSON.
+        for entry in ("cli", "main"):
+            for mode in ("replace", "annotate"):
+                for code, outcome in ((0, "ok"), (2, "conflict")):
+                    with self.subTest(closed_stderr=True, entry=entry, mode=mode, outcome=outcome):
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                "-B",
+                                "-c",
+                                program,
+                                "--adapter",
+                                "local",
+                                "--text",
+                                "en",
+                                "--output-mode",
+                                mode,
+                            ],
+                            input=b"I paid 875.",
+                            env={
+                                **os.environ,
+                                "ENTRY": entry,
+                                "OUTCOME": outcome,
+                                "CLOSE_STDERR": "1",
+                            },
+                            capture_output=True,
+                        )
+                        self.assertEqual(result.returncode, code)
+                        reply = json.loads(result.stdout.decode("utf-8"))
+                        if code == 0:
+                            expected_status = "annotated" if mode == "annotate" else "review"
+                            self.assertEqual(reply["status"], expected_status)
+                        else:
+                            self.assertEqual(reply, {"status": "abstain", "reason": "conflict"})
+        # A partial redirection failure after saving response_fd still reports abstention.
+        redir_fail = """
+import os, sys
+from unittest.mock import patch
+from anonymini.__main__ import cli
+
+real_dup2 = os.dup2
+calls = []
+def flaky_dup2(a, b, inheritable=True):
+    calls.append(b)
+    if b == 2:
+        raise OSError("boom")
+    return real_dup2(a, b, inheritable=inheritable)
+
+with patch("anonymini.__main__.os.dup2", side_effect=flaky_dup2):
+    raise SystemExit(cli())
+"""
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", redir_fail, "--adapter", "local", "--text", "en"],
+            input=b"I paid 875.",
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(
+            json.loads(proc.stdout.decode("utf-8")), {"status": "abstain", "reason": "unavailable"}
+        )
 
     def test_unknown_missing_or_duplicate_mode_fails_closed(self):
         payload = request("I paid 875.")

@@ -7,6 +7,11 @@ import os
 import sys
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None
+
 from .schema import LANGUAGES, MAX_BYTES, MAX_TURNS, Reject, View, parse, strict_json
 
 
@@ -65,13 +70,20 @@ def _quiet_stream(fd, original, system, redirect):
         _flush_c_stdio()
 
     flush_original()
-    with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
+    try:
         previous = os.dup(fd)
-        try:
-            inherited = os.get_inheritable(fd)
+    except OSError:
+        previous = None
+    inherited = os.get_inheritable(fd) if previous is not None else False
+    try:
+        with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
+            sink_fd = sink.fileno()
             # Helpers inheriting the descriptor must get /dev/null, never a closed
             # descriptor that a later open could silently reuse.
-            os.dup2(sink.fileno(), fd, inheritable=True)
+            if sink_fd != fd:
+                os.dup2(sink_fd, fd, inheritable=True)
+            else:
+                os.set_inheritable(fd, True)
             try:
                 with redirect(sink):
                     yield
@@ -79,8 +91,13 @@ def _quiet_stream(fd, original, system, redirect):
                 try:
                     flush_original()
                 finally:
-                    os.dup2(previous, fd, inheritable=inherited)
-        finally:
+                    if previous is not None:
+                        os.dup2(previous, fd, inheritable=inherited)
+                    elif sink_fd != fd:
+                        with suppress(OSError):
+                            os.close(fd)
+    finally:
+        if previous is not None:
             os.close(previous)
 
 
@@ -94,27 +111,40 @@ def _quiet_dependencies(*, stdout=False):
         yield
 
 
-def _isolate_response_channel(*, keep_stderr_quiet=False):
-    """Save a non-inheritable response fd and redirect fd 1 (and optionally fd 2) until exit."""
-    for stream in (sys.stdout, sys.__stdout__, sys.stderr, sys.__stderr__):
-        if stream is not None:
-            with suppress(OSError, ValueError):
-                stream.flush()
-    _flush_c_stdio()
-    response_fd = os.dup(sys.stdout.fileno())
+def _dup_response_fd(fd: int) -> int:
+    """Duplicate fd onto a non-inheritable descriptor above standard stdio (0, 1, 2)."""
+    if fcntl is not None and hasattr(fcntl, "F_DUPFD_CLOEXEC"):
+        return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    extras = []
     try:
-        os.set_inheritable(response_fd, False)
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
+        while True:
+            copied = os.dup(fd)
+            if copied >= 3:
+                os.set_inheritable(copied, False)
+                return copied
+            extras.append(copied)
+    finally:
+        for extra in extras:
+            with suppress(OSError):
+                os.close(extra)
+
+
+def _redirect_stdio_to_devnull(*, keep_stderr_quiet=False):
+    """Redirect fd 1 (and optionally fd 2) to /dev/null through process exit."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        if devnull != 1:
             os.dup2(devnull, 1, inheritable=True)
-            if keep_stderr_quiet:
+        else:
+            os.set_inheritable(1, True)
+        if keep_stderr_quiet:
+            if devnull != 2:
                 os.dup2(devnull, 2, inheritable=True)
-        finally:
+            else:
+                os.set_inheritable(2, True)
+    finally:
+        if devnull != 1 and (not keep_stderr_quiet or devnull != 2):
             os.close(devnull)
-    except Exception:
-        with suppress(OSError):
-            os.close(response_fd)
-        raise
     for stream in (sys.stdout, sys.__stdout__):
         if stream is not None:
             with suppress(AttributeError, OSError, ValueError):
@@ -124,7 +154,14 @@ def _isolate_response_channel(*, keep_stderr_quiet=False):
             if stream is not None:
                 with suppress(AttributeError, OSError, ValueError):
                     stream.reconfigure(encoding="utf-8", errors="ignore")
-    return response_fd
+
+
+def _flush_all_stdio():
+    for stream in (sys.stdout, sys.__stdout__, sys.stderr, sys.__stderr__):
+        if stream is not None:
+            with suppress(OSError, ValueError):
+                stream.flush()
+    _flush_c_stdio()
 
 
 def main(*, _keep_stderr_quiet=False) -> int:
@@ -166,10 +203,13 @@ def main(*, _keep_stderr_quiet=False) -> int:
             from .rules import screen_view
 
             screen_view(view)
-            # The CLI has a closed error protocol. Keep the response descriptor
-            # isolated through process shutdown so buffered native stdout cannot
-            # flush after the JSON response.
-            response_fd = _isolate_response_channel(keep_stderr_quiet=_keep_stderr_quiet)
+            # The CLI has a closed error protocol. Save a response descriptor above
+            # stdio first so even a partial redirection failure still reports JSON,
+            # and keep stdio isolated through process shutdown so buffered native
+            # output cannot flush after the JSON response.
+            _flush_all_stdio()
+            response_fd = _dup_response_fd(sys.stdout.fileno())
+            _redirect_stdio_to_devnull(keep_stderr_quiet=_keep_stderr_quiet)
             with ExitStack() as stack:
                 if not _keep_stderr_quiet:
                     stack.enter_context(_quiet_dependencies())
@@ -213,5 +253,10 @@ def main(*, _keep_stderr_quiet=False) -> int:
     return 0 if response["status"] in ("review", "annotated") else 2
 
 
+def cli() -> int:
+    """Standalone CLI entry point keeping stdout and stderr isolated through exit."""
+    return main(_keep_stderr_quiet=True)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main(_keep_stderr_quiet=True))
+    raise SystemExit(cli())
