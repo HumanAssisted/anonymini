@@ -415,6 +415,9 @@ class Adaptation(unittest.TestCase):
                     {**base_meta, "next_batch": 3, "schedule": {"last_epoch": 3, "T_max": 2}},
                     {**base_meta, "history": [{"epoch": 1}]},
                     {**base_meta, "schedule": {"last_epoch": 0, "T_max": 2}},
+                    {**base_meta, "schedule": {"last_epoch": 1}},
+                    {**base_meta, "schedule": {"last_epoch": 1, "T_max": 3}},
+                    {**base_meta, "schedule": {"last_epoch": True, "T_max": 2}},
                 ):
                     with (
                         patch("research.recovery.read", return_value=(bad_meta, {})),

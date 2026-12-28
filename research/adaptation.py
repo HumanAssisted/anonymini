@@ -620,11 +620,14 @@ def run(args):
             plan = recipe(args, selection, data[3])
             snapshot = recovery.read(source, args.resume_sha256, digest(plan))
             meta = snapshot[0]
+            sched = meta["schedule"]
             if (
                 meta["history"]
                 or not 0 < meta["next_batch"] <= len(data[0])
-                or meta["schedule"].get("last_epoch") != meta["next_batch"]
-                or ("T_max" in meta["schedule"] and meta["schedule"]["T_max"] != len(data[0]))
+                or type(sched.get("last_epoch")) is not int
+                or sched["last_epoch"] != meta["next_batch"]
+                or type(sched.get("T_max")) is not int
+                or sched["T_max"] != len(data[0])
             ):
                 raise ValueError("inconsistent continuation position")
         prepared = data, plan, snapshot
