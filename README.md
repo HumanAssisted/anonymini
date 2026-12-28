@@ -1,6 +1,6 @@
 # anonymini
 
-Anonymini combines a fine-tuned span detector with local rules to find identifying details. The Rust CPU library runs the 177M multilingual BERT encoder, Gemma 3 270M and the text component of Gemma 4 E2B-it on Linux and macOS. Our [Python experiments](HANDOFF.md#what-helped-in-development) also compare Gemma 3 1B and Qwen3.5-2B-Base. The renderer keeps the ordinary noun, coarsens the amount and carries a reference across turns when the text supports it. The program copies unmarked text verbatim. It returns a draft for review or withholds the entire conversation.
+Anonymini combines a fine-tuned span detector with local rules to find identifying details. The Rust CPU library runs the 177M multilingual BERT encoder, Gemma 3 270M and the text component of Gemma 4 E2B-it on Linux and macOS. Our [Python experiments](HANDOFF.md#what-helped-in-development) also compare Gemma 3 1B and Qwen3.5-2B-Base. The renderer keeps the ordinary noun, coarsens the amount and carries a reference across turns when the text supports it. The program copies unmarked text verbatim. By default it returns a draft for review or withholds the entire conversation.
 
 **For fictional conversations only.** On the [144-conversation comparison](HANDOFF.md#how-close-is-the-local-model-to-gemini), the selected multilingual BERT system passed 118 and Gemini 4 Neon XHigh passed 139. The local system exposed two listed clues and returned five views that required refusal. Keep drafts under the same access controls as the originals. No result authorizes training or release.
 
@@ -109,9 +109,57 @@ A successful response gets fresh speaker labels for each call.
 
 - **Scope.** One or two speakers labeled A or B. Private views have one speaker. Never combine private views. English (`en`), Swedish (`sv`) and Spanish (`es`) are caller-declared and experimental.
 - **Limits.** Up to 32 KiB, 32 turns and 1,600 code points per turn. The learned detector also limits each turn to 256 model tokens and 256 word or punctuation units. No silent truncation.
-- **Review.** Exit 0 returns only the draft and new speaker labels. Local placeholders follow encounter order. Names can still be confused, especially shared surnames and Swedish possessives.
+- **Review.** By default, exit 0 returns only the draft and new speaker labels. Local placeholders follow encounter order. Names can still be confused, especially shared surnames and Swedish possessives.
 - **Abstention.** Exit 2 gives a reason such as `{"status":"abstain","reason":"ambiguous"}` without a partial draft or identity map. Checks cover malformed input, metadata, hidden controls, unsupported scripts, spelled-out contacts, privacy overrides, suspected minors, explicit birth dates, secrets and identity documents. Independent eligibility checks are still necessary.
 - **Generalization.** Age bands are 18–29, 30–49, 50–69 and 70+. Combined attributes can reduce the age to `[ADULT]`. Multiple unambiguous dates are ranked chronologically with `[DATE_ORDER_1]` and so on. A single date can retain a broad time period. Ambiguous dates can lose ordering. Durations retain their unit. Unmapped places may receive a generic numbered label.
+
+### Inspect inline originals locally (Python only)
+
+**Annotation contains original sensitive text.** Use only fictional adult examples in an authorized local environment. Keep stdout, decoded originals and annotations out of logs, anonymized exports, external requests and the HAI typed channel.
+
+```sh
+printf '%s\n' '{"language":"en","view":"private","turns":[{"speaker":"A","text":"I paid 875."}]}' |
+  python3 -m anonymini --rules --output-mode annotate
+```
+
+```json
+{"status":"annotated","output_mode":"annotate","contains_original_text":true,"turns":[{"speaker":"Speaker 45a0cf72a528f6cf8aed2172","text":"I paid [MONEY_HUNDREDS| 875]."}]}
+```
+
+The default `--output-mode replace` returns `I paid [MONEY_HUNDREDS].` in the usual `review` envelope. Both modes work with `--rules` or `--adapter` and accept JSON or single-speaker `--text` input. Both exit 0 on success. A missing or unknown mode value, a repeated `--output-mode` flag or a withheld view exits 2 with only an abstention. The Python API raises `Reject` on refusal. The Rust runner continues to produce replacement drafts only.
+
+Check the full envelope before using any turn. An annotation always has `status="annotated"` and `contains_original_text=true`, even when no edits were needed. An unmarked turn alone carries no indication of its origin.
+
+```python
+from anonymini.annotation import decode_annotated_text
+from anonymini.pipeline import draft
+from anonymini.schema import parse
+
+payload = {
+    "language": "en",
+    "view": "shared",
+    "turns": [
+        {"speaker": "A", "text": "Mira Lind called Elena Roman."},
+        {"speaker": "B", "text": "Elena called Mira back."},
+    ],
+}
+view = parse(payload)
+result = draft(view, output_mode="annotate")
+first, second = [turn["text"] for turn in result["turns"]]
+assert first == "[PERSON_1| Mira Lind] called [PERSON_2| Elena Roman]."
+assert second == "[PERSON_2| Elena] called [PERSON_1| Mira] back."
+original, replacement = decode_annotated_text(second)
+assert original == "Elena called Mira back."
+assert replacement == "[PERSON_2] called [PERSON_1] back."
+```
+
+The detector and reference resolver run once. After the **whole** replacement draft passes its checks, each final edit becomes `[SYMBOL| original]` with one separator space. An edit that produces prose or multiple tokens uses `[=replacement| original]`, for example `[=a larger city in Sweden| Stockholm]`. Each span uses zero-based Unicode code points in the untouched turn with an exclusive end. No offsets or identity map are exported.
+
+Inside either field, escape only `\`, `|`, `[` and `]` with a backslash. Fields must be nonempty with no leading or trailing whitespace. Unmarked text stays verbatim, including backslashes and pipes. Input screening still refuses square brackets. The decoder recovers each turn’s original wording and checked replacement or raises `Reject("annotation")` for malformed syntax. It cannot establish eligibility or validate untrusted drafts.
+
+Keep one authorized conversation together. Names follow first clear mention across turns, independently of speaker labels. A shared name can force abstention. Leave unresolved pronouns as written. A new request or a different view starts fresh. Swapping a $501 limit and $502 spend produces the same pair of replacement labels. Withhold any arithmetic verdict based only on those labels.
+
+Annotations are unreviewed predictions. This mode adds no storage, training input or transfer permission. Any future training intake would need separate retention and training authorization, a detector version, source lineage, usage restrictions and review state. Keep all variants of one source in the same split. Review and correct missed spans, false positives and links before use. Public availability alone grants no permission.
 
 ### What each label retains
 

@@ -5,7 +5,8 @@
 - Record the [research handoff](HANDOFF.md) with a second comparison against Gemini 4 Neon XHigh, matched training experiments, remaining errors and next steps.
 - Expand the reviewed fictional examples to 22,986 training and 2,031 validation paragraphs plus 168 conversations. Add dispute pairs, link each review to its examples and check for overlap with earlier validation and evaluation inputs.
 - Add a CPU library and command line for Rust, including a [host example](rust/examples/embedded.rs). Support Gemma 3 270M and experimental multilingual BERT and Gemma 4 E2B-it adapters. Extend policy and reference checks across English, Swedish and Spanish.
-- Keep the seven Hugging Face configurations and adapters in draft. Separate the [proposed annotation mode](https://github.com/HumanAssisted/anonymini/issues/1) from the default replacement behavior.
+- Keep the seven Hugging Face configurations and adapters in draft.
+- Add Python `--output-mode annotate` and `draft(..., output_mode="annotate")` ([issue #1](https://github.com/HumanAssisted/anonymini/issues/1)) for local inspection of fictional originals alongside their labels. The `annotated` response flags sensitive text even on unedited turns. `decode_annotated_text` recovers each original turn and its checked replacement. The default `replace` mode and whole-view refusal rules stay unchanged.
 
 ## 2026-12-20
 

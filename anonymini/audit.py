@@ -15,6 +15,8 @@ LABEL = re.compile(
     r"DATE_(?:JAN_APR|MAY_AUG|SEP_DEC|TIME|DAY|YEAR|ORDER)|"
     r"DURATION_(?:SECONDS|MINUTES|HOURS|DAYS|WEEKS|MONTHS|YEARS|INTERVAL))_[1-9]\d*)\]"
 )
+# Reject inline edits even if a caller rewraps their turns as a review.
+_INLINE = re.compile(r"\[(?:=|[^\[\]|]+\|)")
 IDENTIFIER = re.compile(
     r"\d|@|://|www\.|[$€£¥₹]|(?:\b(?:at|arroba|snabel-a)\b.{0,40}\b(?:dot|punto|punkt)\b)",
     re.IGNORECASE,
@@ -60,6 +62,7 @@ def validate_envelope(view, result):
             or set(out) != {"speaker", "text"}
             or not isinstance(out["text"], str)
             or not out["text"].strip()
+            or _INLINE.search(out["text"])
             or not isinstance(out["speaker"], str)
             or not re.fullmatch(r"Speaker [0-9a-f]{24}", out["speaker"])
             or speakers.setdefault(src.speaker, out["speaker"]) != out["speaker"]
@@ -154,7 +157,12 @@ def probe_hits(texts, clues):
 
 def residual(texts):
     """Use separate cues, never count an allowed placeholder as source PII."""
+    # Iterating an envelope would check only its keys, missing all original text.
+    if isinstance(texts, dict):
+        return True
     for t in texts:
+        if not isinstance(t, str):
+            return True
         outside = LABEL.sub(" ", t)
         if IDENTIFIER.search(outside) or "[" in outside or "]" in outside:
             return True

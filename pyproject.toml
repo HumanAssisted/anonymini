@@ -12,7 +12,7 @@ license = "Apache-2.0"
 dependencies = []
 
 [project.scripts]
-anonymini = "anonymini.__main__:main"
+anonymini = "anonymini.__main__:cli"
 
 [project.optional-dependencies]
 model = [

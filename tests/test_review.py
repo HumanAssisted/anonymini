@@ -8,8 +8,7 @@ from anonymini.hai import typed_candidate
 from anonymini.pipeline import aliases, combine, draft, refine
 from anonymini.schema import Reject, Span, parse
 from evaluation.score import score
-
-from .test_pipeline import render, request
+from tests.test_pipeline import render, request
 
 
 class ReviewRegressions(unittest.TestCase):

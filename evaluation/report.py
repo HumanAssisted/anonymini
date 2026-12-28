@@ -55,7 +55,7 @@ def code_provenance():
     """Pin the code around the weights, including the replacement and rejection policy."""
     root = Path(__file__).resolve().parents[1]
     files = {
-        "anonymini": "__init__ __main__ schema characters audit amounts descriptions references rules pipeline hai model",
+        "anonymini": "__init__ __main__ schema characters audit annotation amounts descriptions references rules pipeline hai model",
         "research": "__init__ adaptation bindings binding_training disputes export_rust roles role_training blend contextual edge privacy reasons context contrast corpus dialogue_frames dialogues frames lexicon meaning mixed ordinary readings review train pack resources scale recovery supplement supplement_frames expanded gemma4 mbert qwen release verify infer",
         "evaluation": "__init__ attribution binding_overlap binding_scores challengers compare contextual decoding diagnostics dispute_overlap dispute_scores experiment field fresh fresh_stats frontier frontier_stats hardware narratives native objects overlap ownership pairs performance privacy_compare report role_overlap role_replay sample_compare score sensitivity sources startup stratified stress utility validation",
     }

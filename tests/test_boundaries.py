@@ -4,8 +4,7 @@ import unittest
 
 from anonymini.descriptions import detail_kind
 from anonymini.schema import Reject, Span
-
-from .test_pipeline import render
+from tests.test_pipeline import render
 
 
 class Mark:

@@ -1,10 +1,16 @@
 """A single bounded view on stdin. No raw text in errors or logs."""
 
 import argparse
+import ctypes
 import json
 import os
 import sys
-from contextlib import contextmanager, redirect_stderr, suppress
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None
 
 from .schema import LANGUAGES, MAX_BYTES, MAX_TURNS, Reject, View, parse, strict_json
 
@@ -16,7 +22,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 class _Once(argparse.Action):
-    """Never allow a later path, digest or language to override the first."""
+    """Never allow a later value to override the first."""
 
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest) is not None:
@@ -44,41 +50,124 @@ def _text_view(raw: bytes, language: str) -> View:
     return parse({"language": language, "view": "private", "turns": turns})
 
 
+def _flush_c_stdio():
+    with suppress(OSError, AttributeError, ValueError):
+        libc = ctypes.CDLL(None)
+        libc.fflush.argtypes = [ctypes.c_void_p]
+        libc.fflush.restype = ctypes.c_int
+        libc.fflush(None)
+
+
 @contextmanager
-def _quiet_dependencies():
-    """Single-process CLI only. Native code can write directly to descriptor 2."""
-    original = sys.stderr
+def _quiet_stream(fd, original, system, redirect):
+    """Single-process CLI only. Native code can write directly to the descriptor."""
 
     def flush_original():
-        for stream in (original, sys.__stderr__):
+        for stream in (original, system):
             if stream is not None:
                 with suppress(OSError, ValueError):
                     stream.flush()
+        _flush_c_stdio()
 
     flush_original()
-    with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
-        previous = os.dup(2)
-        try:
-            inherited = os.get_inheritable(2)
-            # Helpers inheriting fd 2 must get /dev/null, never a closed
+    try:
+        previous = os.dup(fd)
+    except OSError:
+        previous = None
+    inherited = os.get_inheritable(fd) if previous is not None else False
+    try:
+        with open(os.devnull, "w", encoding="utf-8", errors="ignore") as sink:
+            sink_fd = sink.fileno()
+            # Helpers inheriting the descriptor must get /dev/null, never a closed
             # descriptor that a later open could silently reuse.
-            os.dup2(sink.fileno(), 2, inheritable=True)
+            if sink_fd != fd:
+                os.dup2(sink_fd, fd, inheritable=True)
+            else:
+                os.set_inheritable(fd, True)
             try:
-                with redirect_stderr(sink):
+                with redirect(sink):
                     yield
             finally:
                 try:
                     flush_original()
                 finally:
-                    os.dup2(previous, 2, inheritable=inherited)
-        finally:
+                    if previous is not None:
+                        os.dup2(previous, fd, inheritable=inherited)
+                    elif sink_fd != fd:
+                        with suppress(OSError):
+                            os.close(fd)
+    finally:
+        if previous is not None:
             os.close(previous)
 
 
-def main() -> int:
+@contextmanager
+def _quiet_dependencies(*, stdout=False):
+    # Research verification can emit checked examples during its model session.
+    with ExitStack() as stack:
+        stack.enter_context(_quiet_stream(2, sys.stderr, sys.__stderr__, redirect_stderr))
+        if stdout:
+            stack.enter_context(_quiet_stream(1, sys.stdout, sys.__stdout__, redirect_stdout))
+        yield
+
+
+def _dup_response_fd(fd: int) -> int:
+    """Duplicate fd onto a non-inheritable descriptor above standard stdio (0, 1, 2)."""
+    if fcntl is not None and hasattr(fcntl, "F_DUPFD_CLOEXEC"):
+        return fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    extras = []
+    try:
+        while True:
+            copied = os.dup(fd)
+            if copied >= 3:
+                os.set_inheritable(copied, False)
+                return copied
+            extras.append(copied)
+    finally:
+        for extra in extras:
+            with suppress(OSError):
+                os.close(extra)
+
+
+def _redirect_stdio_to_devnull(*, keep_stderr_quiet=False):
+    """Redirect fd 1 (and optionally fd 2) to /dev/null through process exit."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        if devnull != 1:
+            os.dup2(devnull, 1, inheritable=True)
+        else:
+            os.set_inheritable(1, True)
+        if keep_stderr_quiet:
+            if devnull != 2:
+                os.dup2(devnull, 2, inheritable=True)
+            else:
+                os.set_inheritable(2, True)
+    finally:
+        if devnull != 1 and (not keep_stderr_quiet or devnull != 2):
+            os.close(devnull)
+    for stream in (sys.stdout, sys.__stdout__):
+        if stream is not None:
+            with suppress(AttributeError, OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="ignore")
+    if keep_stderr_quiet:
+        for stream in (sys.stderr, sys.__stderr__):
+            if stream is not None:
+                with suppress(AttributeError, OSError, ValueError):
+                    stream.reconfigure(encoding="utf-8", errors="ignore")
+
+
+def _flush_all_stdio():
+    for stream in (sys.stdout, sys.__stdout__, sys.stderr, sys.__stderr__):
+        if stream is not None:
+            with suppress(OSError, ValueError):
+                stream.flush()
+    _flush_c_stdio()
+
+
+def main(*, _keep_stderr_quiet=False) -> int:
     parser = _Parser(prog="anonymini", allow_abbrev=False)
     choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--rules", action="store_true", help="deterministic review draft only")
+    choice.add_argument("--rules", action="store_true", help="use deterministic rules only")
     choice.add_argument("--adapter", action=_Once, help="path to a local Gemma adapter directory")
     parser.add_argument(
         "--expected-sha256", action=_Once, help="independent digest of adapter.safetensors"
@@ -89,8 +178,16 @@ def main() -> int:
         metavar="en|sv|es",
         help="read one private speaker's paragraphs, one per nonblank line, instead of JSON",
     )
+    parser.add_argument(
+        "--output-mode",
+        action=_Once,
+        choices=("replace", "annotate"),
+        help="replace (default) or annotate with original sensitive text for local review only",
+    )
+    response_fd = None
     try:
         args = parser.parse_args()
+        output_mode = args.output_mode or "replace"
         from .pipeline import draft
 
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
@@ -106,19 +203,27 @@ def main() -> int:
             from .rules import screen_view
 
             screen_view(view)
-            # The CLI has a closed error protocol. Dependency diagnostics can
-            # contain filesystem paths and must not enter the host's logs.
-            with _quiet_dependencies():
+            # The CLI has a closed error protocol. Save a response descriptor above
+            # stdio first so even a partial redirection failure still reports JSON,
+            # and keep stdio isolated through process shutdown so buffered native
+            # output cannot flush after the JSON response.
+            _flush_all_stdio()
+            response_fd = _dup_response_fd(sys.stdout.fileno())
+            _redirect_stdio_to_devnull(keep_stderr_quiet=_keep_stderr_quiet)
+            with ExitStack() as stack:
+                if not _keep_stderr_quiet:
+                    stack.enter_context(_quiet_dependencies())
                 try:
                     from .model import load
 
-                    response = draft(view, load(args.adapter, expected_sha256=args.expected_sha256))
+                    detector = load(args.adapter, expected_sha256=args.expected_sha256)
+                    response = draft(view, detector, output_mode=output_mode)
                 except Reject as exc:
                     response = {"status": "abstain", "reason": str(exc)}
                 except (Exception, SystemExit):
                     response = {"status": "abstain", "reason": "unavailable"}
         else:
-            response = draft(view)
+            response = draft(view, output_mode=output_mode)
     except Reject as exc:
         response = {"status": "abstain", "reason": str(exc)}
     except Exception:
@@ -126,16 +231,32 @@ def main() -> int:
     # The wire format is always UTF-8, including under an ASCII locale.
     # Unbuffered writes avoid a second, diagnostic flush on a broken pipe.
     try:
+        target_fd = response_fd if response_fd is not None else sys.stdout.fileno()
+        if response_fd is not None:
+            for stream in (sys.stdout, sys.__stdout__):
+                if stream is not None:
+                    with suppress(OSError, ValueError):
+                        stream.flush()
+            _flush_c_stdio()
         data = memoryview((json.dumps(response, ensure_ascii=False) + "\n").encode())
         while data:
-            n = os.write(sys.stdout.fileno(), data)
+            n = os.write(target_fd, data)
             if not n:
                 return 2
             data = data[n:]
     except (OSError, UnicodeError, AttributeError, ValueError):
         return 2
-    return 0 if response["status"] == "review" else 2
+    finally:
+        if response_fd is not None:
+            with suppress(OSError):
+                os.close(response_fd)
+    return 0 if response["status"] in ("review", "annotated") else 2
+
+
+def cli() -> int:
+    """Standalone CLI entry point keeping stdout and stderr isolated through exit."""
+    return main(_keep_stderr_quiet=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(cli())
