@@ -398,6 +398,30 @@ class Adaptation(unittest.TestCase):
             self.assertEqual(read.call_args.args[2], adaptation.digest({"test": True}))
             self.assertNotEqual(read.call_args.args[0], recovery)
             load.assert_not_called()
+            base_meta = {
+                "binding": adaptation.digest({"test": True}),
+                "history": [],
+                "shuffle": [],
+                "next_batch": 1,
+                "loss_sum": 0.0,
+                "schedule": {"last_epoch": 1, "T_max": 2},
+                "rates": [0.001],
+            }
+            with patch.object(
+                adaptation, "inputs", return_value=([1, 2], {}, [], {"arm": "replay"})
+            ):
+                for bad_meta in (
+                    {**base_meta, "next_batch": 0, "schedule": {"last_epoch": 0, "T_max": 2}},
+                    {**base_meta, "next_batch": 3, "schedule": {"last_epoch": 3, "T_max": 2}},
+                    {**base_meta, "history": [{"epoch": 1}]},
+                    {**base_meta, "schedule": {"last_epoch": 0, "T_max": 2}},
+                ):
+                    with (
+                        patch("research.recovery.read", return_value=(bad_meta, {})),
+                        self.assertRaisesRegex(ValueError, "inconsistent continuation position"),
+                    ):
+                        adaptation.run(args)
+            load.assert_not_called()
             self.assertEqual(recovery.read_bytes(), b"truncated")
             self.assertFalse(args.output.exists())
 

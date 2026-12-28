@@ -456,8 +456,20 @@ class Training(unittest.TestCase):
         from anonymini import model
         from evaluation import challengers
         from research import adaptation
+        from research.resources import THREADS
 
-        with tempfile.TemporaryDirectory() as tmp:
+        valid_limits = {
+            "threads": dict.fromkeys(THREADS, "1"),
+            "device": "cpu",
+            "nice": 19,
+            "monitor_swap": True,
+            "reserve_override_gib": None,
+        }
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(adaptation, "runtime_limits", return_value=valid_limits),
+        ):
             root = Path(tmp)
             (root / "adapter.safetensors").write_bytes(b"fixture")
             selection = {

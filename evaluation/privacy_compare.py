@@ -407,7 +407,12 @@ def matched_headers(parents, fits, suite):
         require(size in (*MODELS, "rules") and size not in systems and r.get("suite") == suite)
         systems.add(size)
         if size != "rules":
-            environments[size] = digest([r.get(k) for k in fields])
+            require(
+                all(k in r for k in fields)
+                and isinstance(r["hardware"], dict)
+                and isinstance(r["runtime"], dict)
+            )
+            environments[size] = digest([r[k] for k in fields])
     for r, fit in fits:
         require(isinstance(r, dict) and isinstance(fit, dict) and r.get("suite") == suite)
         size = r.get("size")

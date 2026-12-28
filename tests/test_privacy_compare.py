@@ -553,6 +553,18 @@ class ComparisonTests(unittest.TestCase):
                 missing = [(r, f) for r, f in fits if r["selection"]["arm"] != "roles_token"]
                 with self.assertRaises(ValueError):
                     report.compare([rules, parent], missing, lambda: None, suite=suite)
+                parent_no_env = {
+                    k: v for k, v in parent.items() if k not in ("hardware", "runtime")
+                }
+                null_fits = [
+                    (
+                        dict(r, hardware=None, runtime=None),
+                        dict(f, plan=dict(f["plan"], hardware=None, runtime=None)),
+                    )
+                    for r, f in fits
+                ]
+                with self.assertRaises(ValueError):
+                    report.compare([rules, parent_no_env], null_fits, lambda: None, suite=suite)
                 prepare.assert_not_called()
                 inputs.assert_not_called()
             for trials in ([], fits, fits[::-1]):
