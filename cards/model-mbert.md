@@ -32,9 +32,11 @@ The format is `anonymini-mbert-cased-bio-v1`. The SHA-256 of `adapter.safetensor
 
 `SHA256SUMS` lists this draft's files. The companion `dataset.json` identifies the dataset inventory, the `review.json` decision record and the default training and validation digests. Paired verification rebuilds the expanded data from the matching source, compares each dataset file, checks the inventory and checks training and validation digests, both original review digests and the supplemental training review and source files against the loaded manifest. The separate checksum commands also cover the model card, evaluation and notices. It cannot establish how someone obtained the weights.
 
+The paired check compares the training recipe, the training code recorded by the fit and the validation history before loading the base. It rechecks the dataset link against the loaded adapter. The checksum lists need a trusted source.
+
 ## Replay offline
 
-Obtain the base revision `{{base_revision}}` and install the model extras from the matching checkout. Use Python 3.11 and set `ANONYMINI_BASE_MBERT` to the pinned snapshot. Set `ADAPTER` and `DATASET` to the model and expanded dataset directories. Use regular local copies of both directories. Hub cache snapshots with symbolic links fail verification. Check both checksum lists against a trusted copy before using them. Run the following offline.
+Obtain the base revision `{{base_revision}}` and install the model extras from the matching checkout. Use Python 3.11 and set `ANONYMINI_BASE_MBERT` to the pinned snapshot. Set `ADAPTER` and `DATASET` to the model and expanded dataset directories. Use regular local copies of both directories. Hub cache snapshots with symbolic links fail verification. Check both checksum lists against a trusted copy before using them. Run the following offline. On Linux with GNU coreutils you can use `sha256sum -c SHA256SUMS` in each directory in place of `shasum -a 256 -c SHA256SUMS`.
 
 ```sh
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1
@@ -48,6 +50,8 @@ python -m research.infer --size mbert --adapter "$ADAPTER" \
 ```
 
 The verifier exits with code 1 for a mismatch against a fictional example. Check each failure. Keep the original and every draft under the same access controls.
+
+Python replay requires Python 3.11 with Unicode 14.0.0. The CPU targets are macOS and Linux on ARM64 (`arm64` or `aarch64`) and `x86_64`. No GPU is required. Measure cold startup separately from repeat requests. Reading and checking the base can dominate startup. CPU architecture, numerical libraries, thread limits and text length affect response time. This draft carries no latency guarantee for a particular host.
 
 ### Rust on Linux or macOS
 

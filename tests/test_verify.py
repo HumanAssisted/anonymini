@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -148,6 +148,13 @@ class VerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "layout"):
                     verify.verify_dataset(ds)
                 path.unlink()
+            moved = root / "other"
+            (ds / "data").rename(moved)
+            (ds / "data").symlink_to(moved, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "layout"):
+                verify.verify_dataset(ds)
+            (ds / "data").unlink()
+            moved.rename(ds / "data")
             original = ds / "data/train.jsonl"
             target = root / "external"
             original.rename(target)
@@ -303,6 +310,129 @@ class VerificationTests(unittest.TestCase):
                     infer.load_pinned(args, regular_files=True)
                 load.assert_not_called()
 
+    def test_unpaired_replay_and_inference_require_bounded_files(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ),
+            patch.dict(sys.modules, {"evaluation.report": Mock()}),
+            patch("research.resources.single_job"),
+            patch("research.resources.check_pressure"),
+            patch.object(infer, "_load") as load,
+        ):
+            args = Namespace(
+                size="e2b",
+                adapter=Path(root),
+                expected_sha256="d" * 64,
+                show=False,
+                dataset=None,
+                text="en",
+            )
+            metadata = args.adapter / "adapter.json"
+            weights = args.adapter / "adapter.safetensors"
+            metadata.write_bytes(b"{}")
+            for path in (metadata, weights):
+                metadata.write_bytes(b"{}")
+                weights.write_bytes(b"weights")
+                path.unlink()
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    verify.verify(args)
+                os.mkfifo(path)
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    infer.response(args, b"The door is open.")
+                path.unlink()
+                path.symlink_to("other")
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    infer.response(args, b"The door is open.")
+                path.unlink()
+                path.mkdir()
+                with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                    infer.load_pinned(args)
+                path.rmdir()
+                for size in (0, 65537 if path == metadata else 16_000_001):
+                    with path.open("wb") as out:
+                        out.truncate(size)
+                    with self.assertRaisesRegex(Reject, "incompatible_adapter"):
+                        infer.load_pinned(args)
+            metadata.write_bytes(b"{}")
+            weights.write_bytes(b"weights")
+            with self.assertRaisesRegex(Reject, "arguments"):
+                infer.load_pinned(args, regular_files=False)
+            real = os.fstat
+            reads = 0
+
+            def changed(fd):
+                nonlocal reads
+                reads += 1
+                info = real(fd)
+                if reads == 1:
+                    metadata.write_bytes(b"grew")
+                return info
+
+            with (
+                patch.object(os, "fstat", side_effect=changed),
+                self.assertRaisesRegex(Reject, "incompatible_adapter"),
+            ):
+                infer.load_pinned(args)
+            load.assert_not_called()
+
+    def test_paired_source_is_opened_once_even_if_download_directory_is_replaced(self):
+        expected = {
+            k + "_sha256": "e" * 64 for k in ("train", "validation", "review", "validation_review")
+        }
+        expected["supplement"] = supplement.lineage()
+        meta = {"experiment": expected}
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "model"
+            directory.mkdir()
+            (directory / "adapter.json").write_text(json.dumps(meta))
+            (directory / "adapter.safetensors").write_bytes(b"pinned")
+            (directory / "dataset.json").write_text("linked")
+            args = Namespace(
+                size="e2b",
+                adapter=directory,
+                expected_sha256="d" * 64,
+                dataset=Path(root) / "data",
+                show=False,
+            )
+
+            def rebuild(_dataset, *, adapter, code_revision):
+                self.assertNotEqual(directory, adapter)
+                self.assertEqual((adapter / "dataset.json").read_text(), "linked")
+                directory.rename(Path(root) / "previous")
+                directory.mkdir()
+                (directory / "adapter.safetensors").write_bytes(b"different")
+                return expected
+
+            model = Mock()
+
+            def load(local):
+                self.assertEqual((local.adapter / "adapter.safetensors").read_bytes(), b"pinned")
+                return model, meta
+
+            with (
+                patch.dict(os.environ),
+                patch.dict(sys.modules, {"evaluation.report": Mock()}),
+                patch("research.resources.single_job"),
+                patch("research.resources.check_pressure"),
+                patch("research.release.checked_experiment") as checked,
+                patch.object(infer, "_load", side_effect=load),
+                patch.object(verify, "verify_dataset", side_effect=rebuild),
+                patch.object(verify, "_replay", return_value={"mismatches": []}),
+            ):
+                self.assertTrue(verify.verify(args)["dataset_verified"])
+            checked.assert_called_once_with(meta, expected, size="e2b")
+            model.close.assert_called_once()
+            self.assertEqual(args.adapter, directory)
+
+    def test_public_adapter_link_is_checked_before_base_loader(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(infer, "_load") as load:
+            args = Namespace(size="e2b", adapter=Path(root), expected_sha256="d" * 64)
+            (args.adapter / "adapter.json").write_text('{"experiment":{}}')
+            (args.adapter / "adapter.safetensors").write_bytes(b"pinned")
+            with self.assertRaisesRegex(Reject, "dataset_mismatch"):
+                infer.load_pinned(args, expected_fit={"train_sha256": "e" * 64})
+            load.assert_not_called()
+
     def test_paired_session_checks_four_digests_and_supplement_before_loading(self):
         args = Namespace(size="e2b", adapter=Path("local"), expected_sha256="f" * 64)
         good = {
@@ -355,7 +485,10 @@ class VerificationTests(unittest.TestCase):
                     patch.dict(sys.modules, {"evaluation.report": Mock()}),
                     patch("research.resources.single_job"),
                     patch("research.resources.check_pressure"),
-                    patch.object(infer, "load_pinned", return_value=(model, {"experiment": fit})),
+                    patch.object(verify, "adapter_files", return_value=nullcontext(args.adapter)),
+                    patch.object(
+                        infer, "load_pinned", return_value=(model, {"experiment": fit})
+                    ) as load,
                     patch.object(verify, "verify_dataset", return_value=expected),
                     patch.object(verify, "_replay", return_value={"mismatches": []}) as replay,
                 ):
@@ -370,7 +503,8 @@ class VerificationTests(unittest.TestCase):
                         with self.assertRaisesRegex(Reject, "dataset_mismatch"):
                             verify.verify(args)
                         replay.assert_not_called()
-                    self.assertEqual(model.close.call_count, int(size == "e2b"))
+                    load.assert_called_once_with(args, regular_files=True, expected_fit=expected)
+                self.assertEqual(model.close.call_count, int(size == "e2b"))
 
     def test_verify_manifest_matches_the_loaded_bytes_before_replay_and_closes(self):
         expected = {
@@ -411,13 +545,15 @@ class VerificationTests(unittest.TestCase):
                 patch.dict(sys.modules, {"evaluation.report": Mock()}),
                 patch("research.resources.single_job"),
                 patch("research.resources.check_pressure"),
-                patch.object(infer, "load_pinned", return_value=(model, bad)),
+                patch.object(verify, "adapter_files", return_value=nullcontext(args.adapter)),
+                patch.object(infer, "load_pinned", return_value=(model, bad)) as load,
                 patch.object(verify, "verify_dataset", return_value=expected) as check,
                 patch.object(verify, "_replay") as replay,
                 patch.object(verify, "write_result") as output,
                 self.assertRaisesRegex(Reject, "dataset_mismatch"),
             ):
                 verify.verify(args)
+            load.assert_called_once_with(args, regular_files=True, expected_fit=expected)
             check.assert_called_once_with(
                 args.dataset, code_revision=args.code_revision, adapter=args.adapter
             )
@@ -459,6 +595,7 @@ class ResearchInferenceTests(unittest.TestCase):
                 ),
                 patch("research.resources.single_job"),
                 patch("research.resources.check_pressure") as check,
+                patch.object(infer, "adapter_files", return_value=nullcontext(args.adapter)),
                 infer.model_session(args) as (loaded, guard),
             ):
                 self.assertIs(loaded, model)
@@ -481,6 +618,7 @@ class ResearchInferenceTests(unittest.TestCase):
                 ),
                 patch("research.resources.single_job") as slot,
                 patch("research.resources.check_pressure", side_effect=events) as check,
+                patch.object(infer, "adapter_files", return_value=nullcontext(args.adapter)),
             ):
                 entered = False
                 try:
@@ -520,7 +658,11 @@ class ResearchInferenceTests(unittest.TestCase):
             patch("research.resources.single_job"),
             patch("research.resources.check_pressure"),
         ):
-            with self.assertRaisesRegex(Reject, "size"), infer.model_session(args) as (loaded, _):
+            with (
+                self.assertRaisesRegex(Reject, "size"),
+                patch.object(infer, "adapter_files", return_value=nullcontext(args.adapter)),
+                infer.model_session(args) as (loaded, _),
+            ):
                 self.assertIs(loaded, model)
                 raise Reject("size")
             qwen.load.assert_called_once_with(args.adapter, args.expected_sha256)
@@ -533,7 +675,10 @@ class ResearchInferenceTests(unittest.TestCase):
             qwen.check_load.assert_called_once_with()
             args.expected_sha256 = "1" * 64
             qwen.check_load.side_effect = SystemExit("pressure")
-            with self.assertRaisesRegex(SystemExit, "pressure"):
+            with (
+                self.assertRaisesRegex(SystemExit, "pressure"),
+                patch.object(infer, "adapter_files", return_value=nullcontext(args.adapter)),
+            ):
                 infer.load_pinned(args)
             self.assertEqual(model.close.call_count, 2)
 

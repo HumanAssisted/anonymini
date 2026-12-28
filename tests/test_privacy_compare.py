@@ -1,6 +1,7 @@
 """Public development tables must not mix fits, validation records or scorer editions."""
 
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from evaluation import privacy_compare as report
@@ -498,31 +499,75 @@ class ComparisonTests(unittest.TestCase):
                 "dialogue_validation": r["dialogue_validation"],
             }
             fits.append((r, fit))
-        with (
-            patch.object(report.challengers, "code", return_value="stable"),
-            patch.object(report.challengers, "validation", return_value=([], [])),
-            patch.object(report, "expected_base", return_value=("name", "revision")),
-            patch.object(report, "results", return_value={}),
-            patch.object(report, "role_results", return_value={}),
-            patch.object(report, "check_validation"),
-            patch.object(edge, "reviewed_rows"),
-            patch.object(privacy, "reviewed", return_value={"train": [], "validation": []}),
-            patch.object(roles, "reviewed"),
-            patch.object(bindings, "reviewed", return_value={"validation": validation}),
-            patch.object(binding_overlap, "audit", return_value=binding_id),
-            patch.object(dispute_overlap, "audit", return_value=audit_disputes),
-            patch.object(disputes, "reviewed", return_value=disputed),
-            patch.object(role_overlap, "complete", return_value=audit),
-            patch.object(
+        patches = (
+            (report.challengers, "code", {"return_value": "stable"}),
+            (report.challengers, "validation", {"return_value": ([], [])}),
+            (report, "expected_base", {"return_value": ("name", "revision")}),
+            (report, "results", {"return_value": {}}),
+            (report, "role_results", {"return_value": {}}),
+            (report, "check_validation", {}),
+            (edge, "reviewed_rows", {}),
+            (privacy, "reviewed", {"return_value": {"train": [], "validation": []}}),
+            (roles, "reviewed", {}),
+            (bindings, "reviewed", {"return_value": {"validation": validation}}),
+            (binding_overlap, "audit", {"return_value": binding_id}),
+            (dispute_overlap, "audit", {"return_value": audit_disputes}),
+            (disputes, "reviewed", {"return_value": disputed}),
+            (role_overlap, "complete", {"return_value": audit}),
+            (
                 adaptation,
                 "inputs",
-                side_effect=lambda arm, *args: (None, None, None, plans[arm]["schedule"]),
+                {"side_effect": lambda arm, *args: (None, None, None, plans[arm]["schedule"])},
             ),
-            patch.object(
-                adaptation, "recipe", side_effect=lambda args, *rest: dict(plans[args.arm])
+            (
+                adaptation,
+                "recipe",
+                {"side_effect": lambda args, *rest: dict(plans[args.arm])},
             ),
-        ):
-            for trials in ([], fits):
+        )
+        with ExitStack() as stack:
+            for target, attr, kwargs in patches:
+                stack.enter_context(patch.object(target, attr, **kwargs))
+            with (
+                patch.object(report.challengers, "validation") as prepare,
+                patch.object(adaptation, "inputs") as inputs,
+            ):
+                for field in ("hardware", "runtime", "python", "limits"):
+                    changed = "3.11.1" if field == "python" else {"changed": True}
+                    with self.subTest(field=field), self.assertRaises(ValueError):
+                        report.compare(
+                            [rules, dict(parent, **{field: changed})],
+                            fits,
+                            lambda: None,
+                            suite=suite,
+                        )
+                    record, fit = fits[0]
+                    forged = (
+                        dict(record, **{field: changed}),
+                        dict(fit, plan=dict(fit["plan"], **{field: changed})),
+                    )
+                    with self.assertRaises(ValueError):
+                        report.compare(
+                            [rules, parent], [forged, *fits[1:]], lambda: None, suite=suite
+                        )
+                missing = [(r, f) for r, f in fits if r["selection"]["arm"] != "roles_token"]
+                with self.assertRaises(ValueError):
+                    report.compare([rules, parent], missing, lambda: None, suite=suite)
+                parent_no_env = {
+                    k: v for k, v in parent.items() if k not in ("hardware", "runtime")
+                }
+                null_fits = [
+                    (
+                        dict(r, hardware=None, runtime=None),
+                        dict(f, plan=dict(f["plan"], hardware=None, runtime=None)),
+                    )
+                    for r, f in fits
+                ]
+                with self.assertRaises(ValueError):
+                    report.compare([rules, parent_no_env], null_fits, lambda: None, suite=suite)
+                prepare.assert_not_called()
+                inputs.assert_not_called()
+            for trials in ([], fits, fits[::-1]):
                 result = report.compare([rules, parent], trials, lambda: None, suite=suite)
                 self.assertEqual(result["input_audit_sha256"], digest(audit))
                 self.assertEqual(len(result["runs"]), 2 + len(trials))
@@ -836,11 +881,12 @@ class ComparisonTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 report.compare([rules, dict(rules, implementation="stale")], [], lambda: None)
-            self.assertEqual(results.call_count, 1)
+            results.assert_not_called()
             with self.assertRaises(ValueError):
                 report.compare([rules, rules], [], lambda: None)
-            self.assertEqual(results.call_count, 3)
+            results.assert_not_called()
             for bad in (
+                {"implementation": "stale"},
                 {"python": "3.10.19"},
                 {"python": "3.11.bad"},
                 {"python": None},
@@ -859,4 +905,4 @@ class ComparisonTests(unittest.TestCase):
                     report.compare(
                         [dict(rules, limits=dict(rules["limits"], **change))], [], lambda: None
                     )
-            self.assertEqual(results.call_count, 3)
+            results.assert_not_called()

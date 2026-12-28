@@ -277,72 +277,88 @@ class DevelopmentTests(unittest.TestCase):
         from research.review import VALIDATION_REVIEW
         from research.train import EPOCHS
 
-        args = Namespace(
-            output=Path("unused"), size="e2b", adapter=Path("tmp"), expected_sha256="f" * 64
-        )
-        validation = {
-            "train_sha256": "c" * 64,
-            "validation_sha256": "a" * 64,
-            "validation_review_sha256": checksum(VALIDATION_REVIEW),
-        }
-        model = Mock()
-        progress = {"history": [None] * EPOCHS, "selected_epoch": 1, "seed": 9}
-        recipe = {"supplement": True, "training_rows": 12906}
-        with (
-            patch("evaluation.diagnostics.single_job", return_value=nullcontext()),
-            patch("evaluation.diagnostics.budget", return_value=300),
-            patch("research.pack.offline"),
-            patch("evaluation.report.pin_replay"),
-            patch("research.train.prepare", return_value=([], validation["validation_sha256"])),
-            patch(
-                "research.expanded.load_experiment",
-                return_value=(model, {"experiment": validation}),
-            ),
-            patch("research.pack.clean_recipe", return_value=recipe),
-            patch("research.pack.clean_progress", return_value=progress),
-        ):
-            with development_model(args) as (_, selection, _):
-                self.assertEqual(selection["epochs"], EPOCHS)
-                self.assertEqual(selection["validation_sha256"], validation["validation_sha256"])
-            for item, wrong, clear in (
-                (validation, {"validation_review_sha256": "0" * 64}, False),
-                (validation, {"validation_sha256": "0" * 64}, False),
-                (progress, {"history": [None]}, False),
-                (recipe, {"training_rows": 12905}, False),
-                (recipe, {}, True),
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = Path(tmp)
+            (adapter / "adapter.json").write_text("{}")
+            (adapter / "adapter.safetensors").write_bytes(b"weights")
+            args = Namespace(
+                output=Path("unused"), size="e2b", adapter=adapter, expected_sha256="f" * 64
+            )
+            validation = {
+                "train_sha256": "c" * 64,
+                "validation_sha256": "a" * 64,
+                "validation_review_sha256": checksum(VALIDATION_REVIEW),
+            }
+            model = Mock()
+            progress = {"history": [None] * EPOCHS, "selected_epoch": 1, "seed": 9}
+            recipe = {"supplement": True, "training_rows": 12906}
+            with (
+                patch("evaluation.diagnostics.single_job", return_value=nullcontext()),
+                patch("evaluation.diagnostics.budget", return_value=300),
+                patch("research.pack.offline"),
+                patch("evaluation.report.pin_replay"),
+                patch("research.train.prepare", return_value=([], validation["validation_sha256"])),
+                patch(
+                    "research.expanded.load_experiment",
+                    return_value=(model, {"experiment": validation}),
+                ),
+                patch("research.pack.clean_recipe", return_value=recipe),
+                patch("research.pack.clean_progress", return_value=progress),
             ):
-                with (
-                    patch.dict(item, wrong, clear=clear),
-                    self.assertRaisesRegex(ValueError, "incomplete experiment"),
-                    development_model(args),
+                with development_model(args) as (_, selection, _):
+                    self.assertEqual(selection["epochs"], EPOCHS)
+                    self.assertEqual(
+                        selection["validation_sha256"], validation["validation_sha256"]
+                    )
+                for item, wrong, clear in (
+                    (validation, {"validation_review_sha256": "0" * 64}, False),
+                    (validation, {"validation_sha256": "0" * 64}, False),
+                    (progress, {"history": [None]}, False),
+                    (recipe, {"training_rows": 12905}, False),
+                    (recipe, {}, True),
                 ):
-                    self.fail("incompatible model was evaluated")
-            with patch.dict(validation), self.assertRaisesRegex(ValueError, "training digest"):
-                del validation["train_sha256"]
-                with development_model(args):
-                    self.fail("missing training digest")
-            self.assertEqual(model.close.call_count, 7)
-            args.size = "qwen2b"
-            qmodel = Mock()
-            with patch(
-                "research.qwen.load", return_value=(qmodel, {"experiment": validation})
-            ) as load:
-                with development_model(args) as (detector, _, _):
-                    self.assertIs(detector, qmodel)
-                load.assert_called_once_with(args.adapter, args.expected_sha256)
-                qmodel.close.assert_called_once()
-                with (
-                    patch.dict(recipe, {}, clear=True),
-                    self.assertRaisesRegex(ValueError, "incomplete experiment"),
-                    development_model(args),
-                ):
-                    self.fail("challenger must be an expanded fit")
-                self.assertEqual(qmodel.close.call_count, 2)
-                with (
-                    self.assertRaisesRegex(ValueError, "unsupported continuation"),
-                    development_model(args, training=True),
-                ):
-                    self.fail("the Qwen runner cannot enter an adaptation arm")
+                    with (
+                        patch.dict(item, wrong, clear=clear),
+                        self.assertRaisesRegex(ValueError, "incomplete experiment"),
+                        development_model(args),
+                    ):
+                        self.fail("incompatible model was evaluated")
+                with patch.dict(validation), self.assertRaisesRegex(ValueError, "training digest"):
+                    del validation["train_sha256"]
+                    with development_model(args):
+                        self.fail("missing training digest")
+                self.assertEqual(model.close.call_count, 7)
+                args.size = "qwen2b"
+                qmodel = Mock()
+                seen = []
+
+                def load_qwen(path, pin):
+                    seen.append((path, pin, path.is_dir()))
+                    return qmodel, {"experiment": validation}
+
+                with patch("research.qwen.load", side_effect=load_qwen) as load:
+                    with development_model(args) as (detector, _, _):
+                        self.assertIs(detector, qmodel)
+                    self.assertEqual(load.call_count, 1)
+                    snapshot, pin, existed = seen[-1]
+                    self.assertNotEqual(snapshot, args.adapter)
+                    self.assertEqual(pin, args.expected_sha256)
+                    self.assertTrue(existed)
+                    self.assertFalse(snapshot.exists())
+                    qmodel.close.assert_called_once()
+                    with (
+                        patch.dict(recipe, {}, clear=True),
+                        self.assertRaisesRegex(ValueError, "incomplete experiment"),
+                        development_model(args),
+                    ):
+                        self.fail("challenger must be an expanded fit")
+                    self.assertFalse(seen[-1][0].exists())
+                    self.assertEqual(qmodel.close.call_count, 2)
+                    with (
+                        self.assertRaisesRegex(ValueError, "unsupported continuation"),
+                        development_model(args, training=True),
+                    ):
+                        self.fail("the Qwen runner cannot enter an adaptation arm")
                 self.assertEqual(load.call_count, 2)
 
     def test_length_mismatch_fails_before_scoring(self):

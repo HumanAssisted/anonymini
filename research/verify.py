@@ -2,7 +2,8 @@
 
 import hashlib
 import os
-import stat
+from contextlib import nullcontext
+from copy import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,29 +13,49 @@ from anonymini.pipeline import draft
 from anonymini.schema import MAX_BYTES, Reject, parse, strict_json
 from evaluation.hardware import python_version
 
-from .infer import directory, model_arguments, model_session, validate_arguments, write_result
+from .infer import (
+    adapter_files,
+    directory,
+    model_arguments,
+    model_session,
+    open_directory,
+    regular_bytes,
+    validate_arguments,
+    write_result,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = "4fdbb3ea94110f3cf8c5935ba1fb9b14b56ecb704e6c055c886f07324b82bf99"
 
 
-def checked(path, expected, limit=MAX_BYTES):
-    def opener(name, flags):
-        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-
+def checked(path, expected, limit=MAX_BYTES, *, parent=None):
     try:
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("missing or non-regular fixture")
-        with open(path, "rb", opener=opener) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                raise ValueError("missing or oversized fixture")
-            data = stream.read(limit + 1)
-    except OSError:
+        data = regular_bytes(path, limit, parent=parent)
+    except (OSError, ValueError):
         raise ValueError("unreadable fixture") from None
-    if hashlib.sha256(data).hexdigest() != expected or len(data) > limit:
+    if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("fixture changed")
     return data
+
+
+def _verify_tree(expected, directory, *, root=True):
+    """Walk the rebuilt inventory and open each child relative to its checked parent."""
+    allowed = {p.name for p in expected.iterdir()}
+    if root:
+        allowed.update({".cache", ".git", ".gitattributes"})
+    if any(entry not in allowed for entry in os.listdir(directory)):
+        raise ValueError("unexpected dataset layout")
+    for p in expected.iterdir():
+        if p.is_dir():
+            with open_directory(p.name, parent=directory) as child:
+                _verify_tree(p, child, root=False)
+        else:
+            checked(
+                p.name,
+                hashlib.sha256(p.read_bytes()).hexdigest(),
+                p.stat().st_size,
+                parent=directory,
+            )
 
 
 def examples(root=ROOT):
@@ -122,29 +143,24 @@ def verify_dataset(directory, *, code_revision=None, adapter=None):
         dataset = output / "dataset"
         # A Hub checkout can add its own local version-control and cache metadata.
         # Only matching payload files are verified. Unknown paths never get opened.
-        for folder in [dataset, *(p for p in dataset.rglob("*") if p.is_dir())]:
-            source = directory / folder.relative_to(dataset)
-            allowed = {p.name for p in folder.iterdir()}
-            if folder == dataset:
-                allowed.update({".cache", ".git", ".gitattributes"})
-            if (
-                source.is_symlink()
-                or not source.is_dir()
-                or any(entry.name not in allowed for entry in source.iterdir())
-            ):
-                raise ValueError("unexpected dataset layout")
-        for expected in dataset.rglob("*"):
-            if expected.is_file():
-                # Only follow known paths from our checkout. Never trust names in a download.
-                checked(
-                    directory / expected.relative_to(dataset),
-                    hashlib.sha256(expected.read_bytes()).hexdigest(),
-                    expected.stat().st_size,
-                )
+        try:
+            with open_directory(directory) as parent:
+                _verify_tree(dataset, parent)
+        except OSError:
+            raise ValueError("unexpected dataset layout") from None
         if adapter is not None:
             reference = dataset_binding(dataset, ids)
             payload = (serialized(reference) + "\n").encode()
-            checked(adapter / "dataset.json", hashlib.sha256(payload).hexdigest(), len(payload))
+            try:
+                with open_directory(adapter) as model:
+                    checked(
+                        "dataset.json",
+                        hashlib.sha256(payload).hexdigest(),
+                        len(payload),
+                        parent=model,
+                    )
+            except OSError:
+                raise ValueError("unreadable dataset link") from None
             # The expanded default split also includes 6,480 paragraphs
             # reviewed separately from the original training material.
             receipts = strict_json((dataset / "review.json").read_bytes())["receipts"]
@@ -167,19 +183,24 @@ def verify(args):
     if code_revision is not None and args.dataset is None:
         raise Reject("arguments")
     cases = list(examples())
-    expected_fit = None
-    if args.dataset is not None:
-        expected_fit = verify_dataset(
-            args.dataset, code_revision=code_revision, adapter=args.adapter
-        )
-    if args.adapter is None:
-        result = _replay(cases, None, args.show, lambda: None)
-    else:
-        with model_session(args, expected_fit=expected_fit, regular_files=True) as (
-            detector,
-            check,
-        ):
-            result = _replay(cases, detector, args.show, check)
+    paired = args.adapter is not None and args.dataset is not None
+    source = adapter_files(args.adapter, paired=True) if paired else nullcontext(args.adapter)
+    with source as adapter:
+        expected_fit = None
+        if args.dataset is not None:
+            expected_fit = verify_dataset(
+                args.dataset, code_revision=code_revision, adapter=adapter
+            )
+        if adapter is None:
+            result = _replay(cases, None, args.show, lambda: None)
+        else:
+            local = copy(args)
+            local.adapter = adapter
+            with model_session(local, expected_fit=expected_fit, regular_files=True) as (
+                detector,
+                check,
+            ):
+                result = _replay(cases, detector, args.show, check)
     result["method"] = args.size or "rules"
     result["dataset_verified"] = args.dataset is not None
     return result

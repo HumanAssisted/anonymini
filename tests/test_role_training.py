@@ -259,7 +259,7 @@ class RoleTraining(unittest.TestCase):
 
         self.addCleanup(torch.set_num_threads, torch.get_num_threads())
         torch.set_num_threads(1)
-        batch = [
+        role_batch = [
             {
                 "text": "Word here",
                 "labels": [1, 0],
@@ -319,14 +319,20 @@ class RoleTraining(unittest.TestCase):
                         "text": "Soy xilógrafo",
                         "labels": [0, LABELS.index("B-JOB")],
                         "pair": "same",
-                        "focuses": [{"start": 4, "end": 13, "kind": "JOB"}],
+                        "focuses": [
+                            {"start": 0, "end": 3, "kind": "KEEP"},
+                            {"start": 4, "end": 13, "kind": "JOB"},
+                        ],
                     },
                     {
                         "id": "k",
                         "text": "Buscamos xilógrafo",
                         "labels": [0, 0],
                         "pair": "same",
-                        "focuses": [{"start": 9, "end": 18, "kind": "KEEP"}],
+                        "focuses": [
+                            {"start": 0, "end": 8, "kind": "KEEP"},
+                            {"start": 9, "end": 18, "kind": "KEEP"},
+                        ],
                     },
                 ]
                 settings = {"arm": arm, "objective": binding_training.objective(arm)}
@@ -363,6 +369,7 @@ class RoleTraining(unittest.TestCase):
                 ]
                 settings = {"arm": arm, "objective": binding_training.objective(arm)}
             else:
+                batch = role_batch
                 settings = {"arm": arm, "objective": role_training.objective(arm)}
             plan = {
                 "seed": 1729,

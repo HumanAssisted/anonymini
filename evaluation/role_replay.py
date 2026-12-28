@@ -10,7 +10,7 @@ from pathlib import Path
 
 from anonymini.__main__ import _Once
 from anonymini.schema import strict_json
-from research import binding_training, bindings, disputes, roles
+from research import bindings, disputes, roles
 from research.corpus import digest
 from research.infer import CONTINUATIONS, MODELS
 
@@ -18,6 +18,7 @@ from . import fresh, fresh_stats, frontier
 from .diagnostics import vacant, write_new
 from .fresh_stats import aggregate, checked, paired, require
 from .privacy_compare import arms, pin, read_payload, section
+from .privacy_compare import controls as required_controls
 
 
 def read(path):
@@ -107,11 +108,7 @@ def analysis(paths, development, comparison, answers):
     controls = {}
     for key in children:
         parent, arm = key.split("/")
-        required = [parent]
-        if arm in binding_training.ALL_ARMS:
-            required.append(parent + "/roles_token")
-            if arm != "bindings_token":
-                required.append(parent + "/bindings_token")
+        required = required_controls(parent, arm)
         require(all(k in observations for k in required))
         controls[key] = required
     for key, scores in observations.items():

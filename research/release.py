@@ -59,44 +59,76 @@ def revision(root=ROOT):
     return value.decode("ascii")
 
 
+def _expected_base(size):
+    if size == "e2b":
+        from .gemma4 import BASE, REVISION
+    elif size == "mbert":
+        from .mbert import BASE, REVISION
+    elif size == "270m":
+        from anonymini.model import BASE, REVISION
+    elif size == "1b":
+        from .scale import ONE_B as BASE
+        from .scale import REVISION
+    elif size == "qwen2b":
+        from .qwen import BASE, REVISION
+    else:
+        raise Reject("arguments")
+    return BASE, REVISION
+
+
+def checked_experiment(meta, expected, *, size="e2b"):
+    """Validate an expanded fit manifest against the fixed release recipe."""
+    if size not in ("270m", "1b", "e2b", "qwen2b", "mbert"):
+        raise Reject("arguments")
+    exp = meta.get("experiment") if isinstance(meta, dict) else None
+    if (
+        not isinstance(exp, dict)
+        or not isinstance(expected, dict)
+        or not expected
+        or any(exp.get(k) != v for k, v in expected.items())
+    ):
+        raise Reject("dataset_mismatch")
+    base, rev = _expected_base(size)
+    if meta.get("base") != base or meta.get("revision") != rev:
+        raise Reject("dataset_mismatch")
+    from .train import EPOCHS
+
+    fit = clean_recipe(meta)
+    progress = clean_progress(exp)
+    if (
+        "supplement" not in fit
+        or fit["training_rows"] != 12906
+        or progress["seed"] != SEED
+        or len(progress["history"]) != EPOCHS
+    ):
+        raise Reject("dataset_mismatch")
+    extras = {}
+    if size in ("mbert", "qwen2b"):
+        if size == "mbert":
+            from .mbert import implementation
+        else:
+            from .qwen import implementation
+
+        code = implementation()
+        if exp.get("challenger_code") != code:
+            raise Reject("invalid_fit")
+        extras["challenger_code"] = code
+    return {**expected, **extras, **fit, **progress}
+
+
 def experiment(meta, ids, *, size="e2b"):
     """Reconstruct the fixed recipe. Drop unrelated manifest fields or paths."""
     from anonymini.model import checksum
 
-    from .train import EPOCHS
-
-    if size == "e2b":
-        from .gemma4 import BASE, REVISION
-    elif size == "mbert":
-        from .mbert import BASE, REVISION, implementation
-    else:
+    if size not in ("e2b", "mbert"):
         raise Reject("arguments")
-
-    fit = clean_recipe(meta)
-    exp = meta["experiment"]
-    progress = clean_progress(exp)
     inputs = {
         "train_sha256": ids["train"],
         "validation_sha256": ids["validation"],
         "review_sha256": checksum(TRAIN_REVIEW),
         "validation_review_sha256": checksum(VALIDATION_REVIEW),
     }
-    if (
-        meta.get("base") != BASE
-        or meta.get("revision") != REVISION
-        or "supplement" not in fit
-        or fit["training_rows"] != 12906
-        or progress["seed"] != SEED
-        or len(progress["history"]) != EPOCHS
-        or any(exp.get(k) != v for k, v in inputs.items())
-    ):
-        raise Reject("dataset_mismatch")
-    if size == "mbert":
-        code = implementation()
-        if exp.get("challenger_code") != code:
-            raise Reject("invalid_fit")
-        inputs["challenger_code"] = code
-    return {**inputs, **fit, **progress}
+    return checked_experiment(meta, inputs, size=size)
 
 
 def describe(report, version, parameters, *, size="e2b"):
@@ -129,15 +161,11 @@ def stage_model(root, adapter, expected, ids, version, *, size="e2b"):
     require_revision(version)
 
     def load(directory):
-        if size == "mbert":
-            from .infer import load_pinned
+        from .infer import load_pinned
 
-            return load_pinned(
-                argparse.Namespace(size=size, adapter=directory, expected_sha256=expected)
-            )
-        from .expanded import load_experiment
-
-        return load_experiment(size, directory, expected)
+        return load_pinned(
+            argparse.Namespace(size=size, adapter=directory, expected_sha256=expected)
+        )
 
     budget(root.parent, size)
     original, meta = load(Path(adapter))

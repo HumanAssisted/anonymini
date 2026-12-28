@@ -338,6 +338,96 @@ class Adaptation(unittest.TestCase):
                 self.assertFalse(measure.call_args.kwargs["exploratory"])
                 self.assertEqual(model.close.call_count, 2)
 
+    def test_resume_checks_digest_and_plan_before_model_allocation(self):
+        import hashlib
+        import json
+        import os
+
+        from research import adaptation
+        from tests.test_release import IDS, manifest
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ, {"ANONYMINI_MONITOR_SWAP": "1"}),
+            patch("evaluation.diagnostics.single_job"),
+            patch("evaluation.diagnostics.check_pressure"),
+            patch("research.scale.budget", return_value={"peak_mib": 10}),
+            patch("evaluation.report.pin_replay"),
+            patch("research.train.prepare", return_value=([], IDS["validation"])),
+            patch("research.infer.load_pinned") as load,
+            patch.object(
+                adaptation, "inputs", return_value=([], {}, [], {"arm": "replay"})
+            ) as inputs,
+            patch.object(adaptation, "recipe", return_value={"test": True}),
+        ):
+            path = Path(root)
+            parent = path / "adapter"
+            parent.mkdir()
+            (parent / "adapter.json").write_text(json.dumps(manifest()))
+            (parent / "adapter.safetensors").write_bytes(b"fixture")
+            recovery = path / "previous.safetensors"
+            recovery.write_bytes(b"truncated")
+            args = Namespace(
+                adapter=parent,
+                size="e2b",
+                expected_sha256="a" * 64,
+                score_only=False,
+                arm="replay",
+                resume_from=recovery,
+                resume_sha256="0" * 64,
+                output=path / "output",
+                on_pressure=None,
+            )
+            with self.assertRaisesRegex(ValueError, "wrong fit checkpoint"):
+                adaptation.run(args)
+            inputs.assert_not_called()
+            load.assert_not_called()
+            args.resume_sha256 = hashlib.sha256(recovery.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "invalid fit checkpoint"):
+                adaptation.run(args)
+            inputs.assert_called_once()
+            load.assert_not_called()
+            with (
+                patch(
+                    "research.recovery.read",
+                    side_effect=ValueError("checkpoint training inputs changed"),
+                ) as read,
+                self.assertRaisesRegex(ValueError, "training inputs changed"),
+            ):
+                adaptation.run(args)
+            self.assertEqual(read.call_args.args[2], adaptation.digest({"test": True}))
+            self.assertNotEqual(read.call_args.args[0], recovery)
+            load.assert_not_called()
+            base_meta = {
+                "binding": adaptation.digest({"test": True}),
+                "history": [],
+                "shuffle": [],
+                "next_batch": 1,
+                "loss_sum": 0.0,
+                "schedule": {"last_epoch": 1, "T_max": 2},
+                "rates": [0.001],
+            }
+            with patch.object(
+                adaptation, "inputs", return_value=([1, 2], {}, [], {"arm": "replay"})
+            ):
+                for bad_meta in (
+                    {**base_meta, "next_batch": 0, "schedule": {"last_epoch": 0, "T_max": 2}},
+                    {**base_meta, "next_batch": 3, "schedule": {"last_epoch": 3, "T_max": 2}},
+                    {**base_meta, "history": [{"epoch": 1}]},
+                    {**base_meta, "schedule": {"last_epoch": 0, "T_max": 2}},
+                    {**base_meta, "schedule": {"last_epoch": 1}},
+                    {**base_meta, "schedule": {"last_epoch": 1, "T_max": 3}},
+                    {**base_meta, "schedule": {"last_epoch": True, "T_max": 2}},
+                ):
+                    with (
+                        patch("research.recovery.read", return_value=(bad_meta, {})),
+                        self.assertRaisesRegex(ValueError, "inconsistent continuation position"),
+                    ):
+                        adaptation.run(args)
+            load.assert_not_called()
+            self.assertEqual(recovery.read_bytes(), b"truncated")
+            self.assertFalse(args.output.exists())
+
     def test_mid_batch_boundary_and_validation_stop_resume_exactly(self):
         import torch
         from torch import nn

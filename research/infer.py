@@ -64,47 +64,80 @@ def validate_arguments(args, *, optional=False):
         raise Reject("arguments")
 
 
-def _snapshot(source, destination):
-    """Read a bounded regular file through the descriptor we actually checked.
+# Use an opened directory for every component below the selected root.
+# A local Hub checkout must materialize the model payload as regular files.
+READ_FLAGS = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_NOCTTY", 0)
 
-    The pinned historical training loader accepts paths. Give it a private
-    copy so a later reopen cannot pick up a changed download or follow a
-    symbolic link. Only the two adapter files are needed by the loader.
-    """
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+@contextmanager
+def open_directory(name, *, parent=None):
+    fd = os.open(name, READ_FLAGS | os.O_DIRECTORY, dir_fd=parent)
     try:
-        directory = os.open(source, flags | os.O_DIRECTORY)
-        try:
-            for name, limit in (("adapter.json", 65536), ("adapter.safetensors", 16_000_000)):
-                fd = os.open(name, flags, dir_fd=directory)
-                try:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                        raise Reject("incompatible_adapter")
-                    with os.fdopen(fd, "rb", closefd=False) as stream:
-                        data = stream.read(info.st_size + 1)
-                    if len(data) != info.st_size:
-                        raise Reject("incompatible_adapter")
-                finally:
-                    os.close(fd)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def regular_bytes(name, limit, *, parent=None):
+    fd = os.open(name, READ_FLAGS, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("expected bounded regular file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(info.st_size + 1)
+        if len(data) != info.st_size or os.fstat(fd).st_size != info.st_size:
+            raise ValueError("file changed")
+        return data
+    finally:
+        os.close(fd)
+
+
+def _snapshot(source, destination, *, paired=False):
+    """Copy one complete, bounded adapter out of the same directory descriptor."""
+    files = [("adapter.json", 65536), ("adapter.safetensors", 16_000_000)]
+    if paired:
+        files.append(("dataset.json", 4096))
+    try:
+        with open_directory(source) as parent:
+            for name, limit in files:
+                data = regular_bytes(name, limit, parent=parent)
                 with (destination / name).open("xb") as out:
                     out.write(data)
-        finally:
-            os.close(directory)
-    except OSError:
+    except (OSError, ValueError):
         raise Reject("incompatible_adapter") from None
 
 
-def load_pinned(args, *, regular_files=False):
+@contextmanager
+def adapter_files(source, *, paired=False):
+    """Bind the manifest and weights before validating or reopening either file."""
+    with TemporaryDirectory(prefix="anonymini-check-") as root:
+        directory = Path(root)
+        _snapshot(source, directory, paired=paired)
+        yield directory
+
+
+def _match_fit(meta, expected):
+    fit = meta.get("experiment") if isinstance(meta, dict) else None
+    if not isinstance(fit, dict) or any(fit.get(key) != value for key, value in expected.items()):
+        raise Reject("dataset_mismatch")
+    return fit
+
+
+def load_pinned(args, *, regular_files=True, expected_fit=None):
     """Only the operator may select the model. Never dispatch from file content."""
     validate_arguments(args)
-    if regular_files:
-        with TemporaryDirectory(prefix="anonymini-check-") as root:
-            local = copy(args)
-            local.adapter = Path(root)
-            _snapshot(args.adapter, local.adapter)
-            return _load(local)
-    return _load(args)
+    if regular_files is not True:
+        raise Reject("arguments")
+    with adapter_files(args.adapter) as directory:
+        local = copy(args)
+        local.adapter = directory
+        if expected_fit is not None:
+            from .release import checked_experiment
+
+            meta = strict_json((directory / "adapter.json").read_bytes())
+            checked_experiment(meta, expected_fit, size=args.size)
+        return _load(local)
 
 
 def _load(args):
@@ -141,7 +174,7 @@ def _load(args):
 
 
 @contextmanager
-def model_session(args, *, expected_fit=None, regular_files=False):
+def model_session(args, *, expected_fit=None, regular_files=True):
     """For a standalone CLI process. Do not mutate BLAS settings in an embedding host."""
     validate_arguments(args)
     if expected_fit is not None:
@@ -174,17 +207,11 @@ def model_session(args, *, expected_fit=None, regular_files=False):
         pin_replay()
         # Unlike a fit, replay does not reserve any checkpoint space.
         check_pressure()
-        instance, meta = (
-            load_pinned(args, regular_files=regular_files) if regular_files else load_pinned(args)
-        )
+        instance, meta = load_pinned(args, regular_files=regular_files, expected_fit=expected_fit)
         try:
             if expected_fit is not None:
                 # Check the very same manifest decoded with the pinned weights.
-                fit = meta.get("experiment") if isinstance(meta, dict) else None
-                if not isinstance(fit, dict) or any(
-                    fit.get(key) != value for key, value in expected_fit.items()
-                ):
-                    raise Reject("dataset_mismatch")
+                _match_fit(meta, expected_fit)
             check_pressure()
             yield instance, check_pressure
             check_pressure()
