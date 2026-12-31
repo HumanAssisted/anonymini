@@ -32,10 +32,10 @@ def card(name, **fields):
         code = fields.get("code")
         if name == "dataset" and code is None:
             # An unpacked source archive or dirty research tree has no verified
-            # checkout to link to. Keep the description without a stale URL.
+            # checkout to link to. Keep the description without repository URLs.
             fields.pop("code", None)
             result = re.sub(
-                r"\[([^\]]+)\]\(https://github\.com/HumanAssisted/anonymini/(?:blob|tree)/\{\{code\}\}[^)]*\)",
+                r"\[([^\]]+)\]\(https://github\.com/HumanAssisted/anonymini/(?:blob|tree)/(?:\{\{code\}\}|[0-9a-f]{40})[^)]*\)",
                 r"\1",
                 result,
             )

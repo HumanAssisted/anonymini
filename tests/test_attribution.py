@@ -272,7 +272,24 @@ class AttributionTests(unittest.TestCase):
             x for x in study.examples() if x[0] == "objects_control" and len(x[1].source.turns) >= 2
         )
         turns = item[1].source.turns
-        groups = [[Span(0, 1, "PERSON")], *[Reject("size") for _ in turns[1:]]]
+        first_word_end = turns[0].text.find(" ")
+        self.assertGreater(first_word_end, 1)
+        # Sub-word PERSON spans must still fail closed as invalid_spans rather
+        # than earning refusal credit or counting as clean turns.
+        invalid = [[Span(0, 1, "PERSON")], *[Reject("size") for _ in turns[1:]]]
+        for strategy in ("greedy", "contextual"):
+            with (
+                self.subTest(strategy=strategy),
+                patch.object(study, "examples", return_value=[item]),
+                patch.object(
+                    study.objects,
+                    "observed_strategies",
+                    return_value={strategy: invalid},
+                ),
+                self.assertRaisesRegex(Reject, "^invalid_spans$"),
+            ):
+                study.compare(object())
+        groups = [[Span(0, first_word_end, "PERSON")], *[Reject("size") for _ in turns[1:]]]
         with (
             patch.object(study, "examples", return_value=[item]),
             patch.object(

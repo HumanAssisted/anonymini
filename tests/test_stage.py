@@ -35,11 +35,13 @@ class DistributionTests(unittest.TestCase):
         plain = card("dataset", **fields)
         self.assertIn("Release on hold", plain)
         self.assertIn("Gemini 4 Neon XHigh", plain)
+        self.assertIn("edition 1, edition 2 and edition 3", plain)
         self.assertNotIn("github.com/HumanAssisted/anonymini/", plain)
         pin = "e" * 40
         stamped = card("dataset", code=pin, **fields)
         self.assertIn("tree/" + pin + "/research", stamped)
         self.assertIn("blob/" + pin + "/research/actor-rechecks.jsonl", stamped)
+        self.assertIn("blob/" + pin + "/research/dispute-frames.jsonl", stamped)
         self.assertNotIn("{{", stamped)
         with self.assertRaisesRegex(Reject, "source_changed"):
             card("dataset", code="main", **fields)
@@ -482,10 +484,11 @@ class DistributionTests(unittest.TestCase):
                             seeds = proposal["seed"]
                             if not row["spans"]:
                                 self.assertFalse(seeds)
-                                suggestions["ordinary"] += 1
+                                suggestions[split, "ordinary"] += 1
                             else:
                                 suggestions[
-                                    "all" if seeds == row["spans"] else "some" if seeds else "none"
+                                    split,
+                                    "all" if seeds == row["spans"] else "some" if seeds else "none",
                                 ] += 1
                         counts[config, record["review"]] += 1
                         counts[config, split] += int(proposal["disagreement"])
@@ -509,12 +512,30 @@ class DistributionTests(unittest.TestCase):
                     ("disputes", "validation"): 406,
                 },
             )
-            self.assertEqual(suggestions, {"all": 332, "some": 334, "none": 1638, "ordinary": 576})
-            text = (ds / "README.md").read_text()
-            self.assertIn(
-                "332 of 2,304 sensitive paragraphs, some spans in 334 and none in 1,638", text
+            self.assertEqual(
+                suggestions,
+                {
+                    ("train", "all"): 287,
+                    ("validation", "all"): 50,
+                    ("train", "some"): 266,
+                    ("validation", "some"): 78,
+                    ("train", "none"): 1295,
+                    ("validation", "none"): 328,
+                    ("train", "ordinary"): 456,
+                    ("validation", "ordinary"): 120,
+                },
             )
-            self.assertIn("576 ordinary paragraphs unchanged", text)
+            text = (ds / "README.md").read_text()
+            for label, bucket in (
+                ("All intended spans", "all"),
+                ("Some intended spans", "some"),
+                ("No intended spans found", "none"),
+                ("Ordinary paragraph left intact", "ordinary"),
+            ):
+                self.assertIn(
+                    f"| {label} | {suggestions['train', bucket]:,} | {suggestions['validation', bucket]:,} |",
+                    text,
+                )
             self.assertEqual(
                 scope_counts,
                 {
