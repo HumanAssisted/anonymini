@@ -1480,6 +1480,44 @@ Offer Reject Accept Decline Pay Disagree Revoke Refuse Cancel Request Propose Si
 """.split()
 )
 NON_NAME_KEYS = {clean(word) for word in NON_NAMES}
+_SHARED_UPPER_ACRONYMS = (
+    "ASAP FYI ETA EOD COB TBD TBA RSVP WIP FAQ PDF URL SMS PIN NDA SLA OK OKAY"
+)
+UPPER_NON_NAMES = {
+    "en": frozenset(
+        (
+            _SHARED_UPPER_ACRONYMS
+            + """
+TODAY TOMORROW YESTERDAY TONIGHT NOW SOON LATER DIRECTLY IMMEDIATELY URGENT URGENTLY
+PLEASE THANKS AGAIN FIRST NEXT HERE THERE BACK ALONE TOGETHER ONCE TWICE
+RIGHT AWAY VERY QUITE RATHER PRETTY JUST ONLY EVEN ALSO STILL ALREADY ALWAYS NEVER
+PERSONALLY PROMPTLY QUICKLY SHORTLY SEPARATELY PRIVATELY CAREFULLY BRIEFLY POLITELY QUIETLY NICELY CLEARLY
+WEEKLY BIWEEKLY MONTHLY QUARTERLY YEARLY ANNUALLY HOURLY NIGHTLY
+REGULARLY FREQUENTLY PERIODICALLY OCCASIONALLY ROUTINELY REPEATEDLY CONSTANTLY
+"""
+        ).split()
+    ),
+    "sv": frozenset(
+        (
+            _SHARED_UPPER_ACRONYMS
+            + """
+IDAG IMORGON IGÅR IKVÄLL IMORSE NU SNART SEN SEDAN SENARE SENAST DIREKT GENAST STRAX SNABBT FORT IGEN TILLBAKA
+OMGÅENDE OMEDELBART SNARAST FÖRST NÄSTA HÄR DÄR OCKSÅ GÄRNA TACK SNÄLLA TILLSAMMANS ENSAM SEPARAT PRIVAT PERSONLIGEN
+REDAN FORTFARANDE ÄNNU
+"""
+        ).split()
+    ),
+    "es": frozenset(
+        (
+            _SHARED_UPPER_ACRONYMS
+            + """
+HOY MAÑANA AYER ANOCHE AHORA PRONTO LUEGO DESPUÉS ANTES TARDE TEMPRANO ENSEGUIDA DIRECTO RÁPIDO DESPACIO PRIMERO
+YA AÚN TODAVÍA TAMBIÉN TAMPOCO AQUÍ ALLÍ ACÁ ALLÁ GRACIAS INMEDIATAMENTE URGENTEMENTE RÁPIDAMENTE CLARAMENTE
+DIRECTAMENTE PERSONALMENTE
+"""
+        ).split()
+    ),
+}
 # A small set of name parts collides with Swedish or Spanish function
 # words. The English name detector still needs a separate person cue.
 EN_NAME = re.compile(r"hans|vi|han|min|su|al|tu|mi|du|de|la|las|los|del|el|den")
@@ -1734,6 +1772,7 @@ def proper_names(text, found, language):
             and not dual
             and not (s.source(text) == "De" and FAMILY_LEAD.match(text, s.start))
             and not (language == "en" and EN_NAME.fullmatch(value))
+            or _is_upper_non_name(s.source(text), language)
             or opener
             and text[end:].startswith(" ")
             and CLAUSE_START.search(text[: s.start])
@@ -1844,6 +1883,815 @@ def proper_names(text, found, language):
             or QUOTED_ACTOR.search(before)
         ):
             yield s
+
+
+# Lowercase person names in explicit interaction, greeting, field or subject
+# contexts. Avoid a name gazetteer so ordinary words stay intact outside
+# person slots, while protected modals (may, will) still fail closed.
+_LOWER_WORD = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
+_LOWER_PARTICLE = (
+    r"(?:van +(?:den|der|de)|von +der|de +(?:la|las|los)|del|de|van|von|da|di|dos)"
+)
+_LOWER_FIELD = (
+    rf"(?:{NAME_FIELD}|(?:^|[.!?;] +)(?:(?:full +)?name|namn|nombre(?: +completo)?) *: *)"
+)
+LOWER_NON_NAMES = {
+    "en": frozenset(
+        """
+a an the my your his her its our their this that these those some any no every each either neither both all half such another other others
+one two three four five six seven eight nine ten several many few more most much less least next last first second third new old own same
+local upper lower front back main head chief senior junior former current outside external internal general public private regional national central
+building property customer client member guest human tech technical room lost help et
+i me we us you he him she it they them myself yourself himself herself itself ourselves yourselves themselves
+someone somebody something anyone anybody anything everyone everybody everything nobody nothing none
+who whom whose whoever whomever which what whatever where when why how whether if there here ones
+in on at to for from by with without about around before after during until unless since while through over under into onto out off up down away again
+despite regardless including excluding except beyond within across among amongst against toward towards upon throughout beneath underneath beside besides unlike via per versus vs plus minus between behind above below near past along amid amidst following considering assuming barring save whereas whereby wherein whereupon wherever however moreover furthermore nonetheless nevertheless therefore thus hence consequently accordingly likewise conversely alternatively
+now then later soon today tomorrow yesterday tonight overnight already still yet just only even also too not never always often sometimes maybe perhaps
+please yes ok okay thanks sorry and or but nor so because although though as than regarding concerning whenever once twice thrice
+upstairs downstairs outside inside indoors outdoors nearby abroad home online offline remotely alone together instead anyway otherwise finally earlier
+forthwith nowadays someday sometime anytime everywhere somewhere anywhere nowhere elsewhere forever seldom late early straightaway aloud pronto posthaste
+directly personally immediately promptly quickly shortly urgently separately privately carefully briefly politely quietly asap normally usually actually really simply easily
+especially specifically explicitly clearly plainly closely kindly openly jointly mutually formally informally verbally orally publicly officially repeatedly recently lately currently previously formerly originally initially eventually suddenly constantly frequently regularly typically generally commonly rarely occasionally fully completely entirely totally partly partially strictly solely purely exactly precisely roughly approximately similarly differently independently obviously apparently evidently presumably supposedly reportedly allegedly effectively essentially basically literally practically ultimately meanwhile thereafter afterward afterwards beforehand almost nearly barely hardly merely truly surely certainly definitely probably possibly likely unlikely properly correctly wrongly safely calmly gently warmly freely willingly gladly happily sadly hopefully thankfully unfortunately fortunately further ahead aside apart forth forward
+monday tuesday wednesday thursday friday saturday sunday
+january february march april june july august september october november december
+unknown missing blank empty omitted redacted withheld listed shown given provided required optional wrong incorrect correct unchanged pending
+is am are was were be been being have has had do does did can could should would must shall might
+get got let make take send sent give gave keep kept leave left put set go went come came see saw know knew think thought want need try use work wait
+pay paid sign signed agree agreed refuse refused accept accepted decline declined reject rejected cancel canceled cancelled
+confirm confirmed reply replied respond responded check checked call called ask asked tell told write wrote written read move moved
+return returned bring brought hold held show showed include included remove removed delete deleted change changed update updated fix fixed repair repaired replace replaced review reviewed approve approved verify verified
+explain explained clarify clarified discuss discussed decide decided arrange arranged schedule scheduled book booked order ordered deliver delivered collect collected pick picked drop dropped open opened close closed lock locked unlock unlocked start started stop stopped finish finished complete completed continue continued follow followed stay stayed meet met
+share shared copy copied print printed file filed submit submitted report reported list listed note noted add added cut run ran walk walked drive drove ship shipped pack packed store stored clean cleaned wash washed dry paint painted turn turned pull pulled push pushed lift lifted carry carried pass passed hand handed
+reach reached contact contacted email emailed phone phoned message messaged text texted notify notified remind reminded invite invited thank thanked inform informed consult consulted coordinate coordinated speak spoke talk talked chat chatted listen look watch hear heard
+find found lose lost break broke damage damaged claim claimed dispute disputed offer offered propose proposed promise promised owe owed charge charged refund refunded reimburse reimbursed
+cover covered settle settled negotiate negotiated insist insisted object objected complain complained deny denied admit admitted revoke revoked withdraw withdrew
+advise advised proceed proceeded assist assisted help helped resolve resolved handle handled address addressed investigate investigated escalate escalated revert reverted acknowledge acknowledged
+opt opted opting opt-out opt-in unsubscribe unsubscribed subscribe subscribed inquire inquired enquire enquired countersign countersigned cosign cosigned co-sign co-signed resign resigned initial initialed initialled mediate mediated arbitrate arbitrated notarize notarized notarise notarised retract retracted redact redacted resubmit resubmitted fax faxed pinged sync synced log logged alert alerted flag flagged step stepped
+very quite rather pretty somewhat super ultra mostly scarcely utterly wholly endorse endorsed vouch vouched attest attested concur concurred ratify ratified certify certified validate validated expedite expedited reconcile reconciled archive archived dispatch dispatched rescind rescinded comply complied remit remitted disburse disbursed itemize itemized prioritize prioritized synchronize synchronized annotate annotated collate collated tabulate tabulated adjourn adjourned convene convened debrief debriefed triage triaged remediate remediated rectify rectified toll-free sign-off follow-up check-in wrap-up close-out e-mail cross-check cross-checked doublecheck reverify reverified counteroffer counterclaim prepay prepaid overpay overpaid underpay underpaid backdate postdate unfreeze withhold withheld xerox xeroxed photocopy photocopied shred shredded staple stapled visit visited visiting inspect inspected inspecting weekly biweekly monthly quarterly yearly annually hourly nightly
+recheck rechecked double-check reconfirm reconfirmed reconsider reconsidered reopen reopened rebook rebooked reissue reissued resend resent repay repaid recalculate recalculated
+act acted apply applied attach attached attend attended avoid avoided begin began build built buy bought purchase purchased choose chose compare compared create created delay delayed describe described determine determined document documented edit edited ensure ensured enter entered estimate estimated evaluate evaluated examine examined exchange exchanged expect expected extend extended fill filled finalize finalized finalise finalised gather gathered issue issued release released process processed record recorded register registered scan scanned upload uploaded download downloaded save saved pause paused resume resumed repeat repeated retry retried attempt attempted manage managed sort sorted organize organized organise organised plan planned reserve reserved load loaded unload unloaded modify modified adjust adjusted amend amended revise revised connect connected disconnect disconnected detach detached exclude excluded mention mentioned state stated specify specified detail detailed outline outlined summarize summarized summarise summarised indicate indicated demonstrate demonstrated prove proved contest contested challenge challenged appeal appealed request requested demand demanded require required prefer preferred recommend recommended suggest suggested disagree disagreed consent consented authorize authorized authorise authorised permit permitted allow allowed forbid forbade block blocked prevent prevented postpone postponed reschedule rescheduled renew renewed terminate terminated end ended apologize apologized apologise apologised guide guided direct directed lead led track tracked monitor monitored audit audited assess assessed measure measured calculate calculated quote quoted credit credited debit debited transfer transferred deposit deposited split divide divided deduct deducted waive waived lodge lodged raise raised refer referred assign assigned delegate delegated fetch fetched place placed obtain obtained acquire acquired receive received locate located discover discovered identify identified recognize recognized recognise recognised remember remembered forget forgot understand understood learn learned learnt believe believed assume assumed suppose supposed guess guessed wonder wondered doubt doubted fear feared worry worried care cared mind minded matter mattered seem seemed appear appeared become became remain remained happen happened occur occurred exist existed fail failed succeed succeeded travel traveled travelled arrive arrived depart departed exit exited live lived reside resided own owned rent rented lease leased sell sold trade traded swap swapped borrow borrowed lend lent loan loaned operate operated install installed setup configure configured reset restart restarted switch switched scratch scratched dent dented crack cracked tear tore stain stained spill spilled spilt misplace misplaced steal stole
+able clear sure ready free available broken right good bad better best fine true false full different similar separate
+verbal oral printed typed formal informal official complete partial brief short quick prompt immediate urgent direct exact detailed specific explicit prior advance additional extra final initial original revised valid proper due equal fair reasonable mutual joint sole total net gross average standard regular ordinary common usual basic plain raw fresh active invalid void null zero fast hard well long far close wide deep high low left straight enough
+support reception management staff billing accounting maintenance security legal admin administration hr finance sales operations dispatch payroll
+customs insurance counsel service services housing facilities logistics shipping delivery receiving warehouse office desk engineering police fire medical emergency
+campus transit parking housekeeping catering cleaning plumbing heating electrical landscaping repairs warranty claims collections returns refunds
+orders bookings reservations scheduling membership registration admissions records compliance audit procurement purchasing inventory stores supply
+transport freight mail post courier licensing permits planning inspection inspections testing quality safety health benefits recruiting training
+communications marketing press media events community outreach relations team teams committee board council union guild department division branch headquarters hq helpdesk concierge
+neighbors neighbours tenants residents owners landlords vendors suppliers contractors clients customers members participants witnesses parties signers
+workers employees colleagues coworkers friends parents family folks people guests drivers cleaners movers authorities officials regulators
+builders plumbers electricians mechanics doctors nurses lawyers attorneys managers directors supervisors inspectors agents brokers carriers shippers buyers sellers merchants technicians clerks
+sir madam owner tenant landlord neighbor neighbour manager director supervisor vendor supplier contractor driver clerk agent broker lawyer attorney doctor nurse
+friend colleague partner spouse husband wife mother father mom dad sister brother parent witness buyer seller worker employee plumber electrician mechanic builder inspector technician
+caretaker custodian guard officer chief secretary assistant receptionist coordinator accountant adjuster surveyor appraiser sender recipient
+person persons individual individuals party representative spokesperson user applicant claimant complainant defendant plaintiff respondent signatory guarantor beneficiary trustee executor assignee holder subscriber passenger visitor caller speaker writer author editor reviewer advisor adviser consultant specialist expert handler operator dispatcher courier porter mover cleaner attendant host cashier teller underwriter examiner investigator mediator arbitrator solicitor barrister notary registrar principal chair chairperson chairman chairwoman president treasurer administrator lead leader boss renter lessee lessor occupant roommate flatmate housemate relative guardian sibling cousin uncle aunt nephew niece son daughter child minor adult
+care caution patience attention respect urgency discretion accuracy precision diligence ease speed clarity confidence tact courtesy kindness delight pride relief trust faith peace love prudence skill force honesty candor warmth empathy humility restraint calm firmness openness directness sincerity sensitivity compassion dignity courage integrity pleasure gratitude regret sorrow anger concern doubt surprise hesitation interest enthusiasm effort intent purpose
+consensus compromise settlement resolution conclusion conclusions decision decisions accord truce stalemate deadlock closure completion maturity parity quorum threshold milestone target goal peak bottom safety stability confirmation verification clarification explanation documentation authorization authorisation notification certification reimbursement compensation restitution redress remediation acknowledgment acknowledgement instructions suggestions recommendations alternatives options objections updates news word
+time money cash card credit debit cheque tape glue water soap oil light heat power paper ink paint wood glass metal plastic fabric cloth wool cotton silk tweed leather stone granite cork
+sand snow rain wind ice frost dust dirt mud smoke steam air gas fuel food coffee tea bread rice curry salmon lamb trout haddock fish meat fruit milk sugar salt butter cheese wine beer
+evidence proof photos pictures notes details receipts invoices records documents files forms copies numbers dates prices quotes estimates
+questions feedback comments messages emails letters calls complaints requests offers proposals terms conditions permission approval consent agreement notice warning
+delay delays success failure resistance concerns doubts apologies
+account address addresses info information number count body header subject line link url domain site id code reference ref invoice order ticket
+parks mills gates bridges hills rivers
+period limit capacity gallery payment collector street road avenue floor section area zone policy clause fee charge rate tax cost price amount balance status history access funding program programme scheme application award tone manner words advice discussion conversation answer response statement comment assessment opinion view
+""".split()
+    ),
+    "sv": frozenset(
+        """
+en ett den det de min mitt mina din ditt dina vår vårt våra hans hennes deras sin sitt sina er ert era denna detta dessa
+någon något några ingen inget inga alla båda både annan annat andra varje vilken vilket vilka vem vad var när hur varför om att som
+flera flesta färre många olika ny nytt nya gammal gammalt gamla första tredje sista samma gång gånger gången
+jag mig du dig han honom hon henne hen vi oss ni dem sig själv själva varandra man
+i på till för från med utan vid hos över under efter före innan genom kring bland mellan
+och eller men för så eftersom medan trots än
+inte aldrig alltid ofta ibland kanske bara redan fortfarande ännu nu då sedan sen snart idag igår imorgon ikväll imorse tillbaka kvar åter här där hit dit bort ut in upp ner av bortom fram hem
+först sist tidigare senare numera nyligen faktiskt gärna direkt genast snabbt långsamt fort strax nyss precis exakt visst väl nog ju hemma borta ute inne uppe nere framme igen
+tyvärr äntligen dessutom däremot därefter samtidigt plötsligt slutligen annars dock ändå
+särskilt speciellt uttryckligen tydligt noga noggrant försiktigt vänligt artigt snällt kort långt sent tidigt högt lågt tyst lugnt öppet hemligt privat separat ensam tillsammans personligen skriftligen muntligen återigen omgående omedelbart snarast ytterligare extra också heller ens knappast verkligen säkert troligen troligtvis möjligen eventuellt naturligtvis självklart givetvis vanligtvis normalt oftast sällan nästan knappt drygt cirka ungefär minst högst åtminstone endast enbart blott huvudsakligen framför främst mest helst hellre snarare tvärtom därför därmed däri därom därtill därvid härför härmed härom härtill efteråt dessförinnan häromdagen mycket lite mer mindre bra bättre bäst dåligt
+ja nej tack förlåt snälla okej ok
+måndag tisdag onsdag torsdag fredag lördag söndag
+januari februari mars april maj juni juli augusti september oktober november december
+okänd okänt saknas tom tomt utelämnad oförändrad ej
+är var varit blir blev blivit har hade haft kan kunde ska skulle vill ville måste får fick gör gjorde gjort
+gå gick komma kom se såg ta tog ge gav få säga sa veta visste tro trodde tycka tyckte tänka tänkte behöva behövde
+betala betalade skriva skrev ringa ringde skicka skickade mejla mejlade maila mailade svara svarade fråga frågade be bad
+lämna lämnade hämta hämtade flytta flyttade ställa ställde lägga lade hålla höll öppna stänga vänta stanna arbeta jobba bo står stod
+hette uppgav läste berättade bekräftade lovade vägrade accepterade avböjde
+bekräfta återkom återkomma meddela hör höra kolla kontrollera granska räkna signera godkänna godkänn fortsätt fortsätta hjälp hjälpa lösa lös fixa ordna boka avboka omboka ändra uppdatera spara prata tala kontakta tacka påminna påminn berätta säg skriv svara ring mejla maila skicka dela visa ge ta kom gå se läs vänta stäm förklara föreslå
+dubbelkolla motteckna kontrasignera vidarebefordra avvakta återkoppla samordna överklaga bestrida reklamera avsluta påbörja slutföra
+väldigt ganska rätt riktigt helt lagom alldeles alltför ytterst synnerligen jätte enkelt smidigt ordentligt e-post vidimera vidimerade arkivera arkiverade eskalera eskalerade stämpla stämplade kvittera kvitterade
+noll ett två tre fyra fem sex sju åtta nio tio
+support supporten reception receptionen kundtjänst kundtjänsten personal personalen ledning ledningen förvaltning förvaltningen ekonomi säkerhet juridik underhåll städning leverans transport lager kontor kontoret verkstad verkstaden butik butiken styrelse styrelsen förening föreningen kommun kommunen polis polisen banken bolaget företaget teamet huset gruppen familjen
+granne grannen grannar grannarna hyresgäst hyresgästen hyresgäster hyresvärd hyresvärden värden ägare ägaren kund kunden kunder kunderna säljare säljaren köpare köparen leverantör leverantören ombud ombudet advokat advokaten kollega kollegor kollegorna vän vänner vännerna familj team chefen föraren chauffören teknikern läkaren mäklaren handläggare handläggaren mottagaren avsändaren vittnet budet bärarna resten anställda
+person personen personer kontakt kontaktperson kontaktpersonen individ part användare representant ansvarig
+omsorg försiktighet respekt noggrannhet hänsyn
+kvittot fakturan brevet svaret meddelandet bilden avtalet utkastet protokollet kontraktet ändringen adressen mejladressen telefonnumret dokumentet förslaget kopian
+ritningen räkningen betalningen bokningen leveransen beställningen ersättningen anmälan ordern offerten listan filen länken koden nyckeln lappen blanketten mallen rapporten boken tidningen kartan planen schemat intyg intyget underlaget beslutet beskedet kravet mailet mejlet paketet godset varan varorna sakerna pengarna beloppet summan priset kostnaden skadan felet problemet frågan ärendet numret kontot kortet datumet tiden platsen namnet rummet dörren fönstret bilen cykeln väskan lådan kassen påsen kuvertet
+hägg rönn asp alm trast svan örn hök snö regn sand vind järn flinta lax öring brunn backe
+""".split()
+    ),
+    "es": frozenset(
+        """
+el la los las un una unos unas mi mis tu tus su sus nuestro nuestra nuestros nuestras vuestro vuestra vuestros vuestras
+este esta estos estas ese esa esos esas aquel aquella aquellos aquellas algún alguna algunos algunas ningún ninguna
+todo toda todos todas otro otra otros otras mismo misma mismos mismas cada ambos ambas cualquiera quien quienes cual cuales
+yo me mí tú te ti él ella usted nosotros nosotras nos vosotros vosotras os ellos ellas ustedes se sí le les lo
+alguien nadie algo nada qué quién cuál dónde cuándo cómo cuánto cuántos porqué porque
+en a al de del con sin por para sobre entre hacia desde hasta ante bajo tras según durante mediante
+y e o u pero sino ni que si aunque mientras como pues
+no nunca jamás siempre también tampoco todavía aún ya ahora luego después antes pronto tarde temprano ayer hoy mañana anoche aquí allí allá acá cerca lejos arriba abajo dentro fuera adelante atrás junto juntos
+primero finalmente entonces además incluso apenas casi quizá quizás acaso solo sólo así directamente personalmente enseguida
+inmediato seguido despacio deprisa rápido lento alto bajo claro fuerte suave directo encima aparte debajo enfrente detrás delante poco mucho bastante demasiado tanto
+especialmente concretamente expresamente claramente separadamente privadamente brevemente amablemente rápidamente inmediatamente urgentemente recientemente actualmente anteriormente originalmente inicialmente eventualmente repentinamente frecuentemente normalmente generalmente habitualmente raramente completamente totalmente parcialmente exactamente precisamente aproximadamente obviamente aparentemente supuestamente efectivamente básicamente literalmente únicamente solamente simplemente realmente seguramente ciertamente definitivamente probablemente posiblemente
+sí gracias perdón favor vale bien mal mejor peor más menos muy
+lunes martes miércoles jueves viernes sábado domingo
+enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre
+desconocido desconocida vacío vacía omitido omitida pendiente igual incorrecto incorrecta correcto correcta
+es son era eran fue fueron está están estaba estaban hay había ha han he hemos tengo tiene tienen puedo puede pueden quiero quiere quieren
+hacer haz haga dar da dé ver ve vea decir dime dile diga saber poder pueda deber deba ir vaya venir ven venga llegar salir sal salga pasar pasa pase quedar queda quede dejar deja deje llevar lleva lleve traer trae traiga poner pon ponga tomar toma tome pedir pide pida preguntar pregunta pregunte llamar llama llame escribir escribe escriba enviar envía envíe mandar manda mande responder responde responda confirmar confirma confirme aceptar acepta acepte rechazar rechaza rechace pagar paga pague firmar firma firme esperar espera espere trabajar vivir
+llamó escribió respondió contestó preguntó avisó confirmó aceptó rechazó negó prometió ofreció insistió dijo
+di dio dije vi vio fui tuve tuvo puse puso hice hizo vine vino supe supo pude pudo quise quiso traje trajo dejé dejó envié envió mandé mandó pedí pidió llamé escribí respondí contesté pregunté avisé confirmé acepté rechacé negué prometí ofrecí insistí hablé habló pagué pagó firmé firmó devolví devolvió entregué entregó recogí recogió llevé llevó guardé guardó cambié cambió cancelé canceló arreglé arregló reparé reparó compré compró vendí vendió presté prestó perdí perdió encontré encontró olvidé olvidó pasé pasó quedé quedó salí salió llegué llegó volví volvió abrí abrió cerré cerró tomé tomó usé usó esperé esperó trabajé trabajó viví vivió
+avisar avisa avise informar informa informe consultar consulta consulte verificar verifica verifique comprobar comprueba compruebe revisar revisa revise hablar habla hable contar cuenta cuente explicar explica explique aclarar aclara aclare indicar indica indique señalar señala señale resolver resuelve resuelva solucionar soluciona solucione ayudar ayuda ayude continuar continúa continúe seguir sigue siga cancelar cancela cancele devolver devuelve devuelva entregar entrega entregue recoger recoge recoja cambiar cambia cambie actualizar actualiza actualice corregir corrige corrija arreglar arregla arregle reparar repara repare reemplazar reemplaza reemplace reembolsar reembolsa reembolse negociar negocia negocie acordar acuerda acuerde aprobar aprueba apruebe autorizar autoriza autorice gestionar gestiona gestione tramitar tramita tramite coordinar coordina coordine proceder procede proceda actuar actúa actúe volver vuelve vuelva guardar guarda guarde abrir abre abra cerrar cierra cierre buscar busca busque encontrar encuentra encuentre recordar recuerda recuerde olvidar olvida olvide necesitar necesita necesite querer quiera tener tenga recomendar recomienda recomiende aconsejar aconseja aconseje sugerir sugiere sugiera proponer propone proponga ofrecer ofrece ofrezca prometer promete prometa reclamar reclama reclame denunciar denuncia denuncie notificar notifica notifique comunicar comunica comunique contactar contacta contacte atender atiende atienda
+soporte recepción administración gerencia dirección mantenimiento seguridad atención facturación contabilidad personal recursos equipo oficina tienda taller banco seguro seguros comunidad urgencias emergencias policía bomberos ventas compras envíos entregas reservas devoluciones reclamaciones incidencias cobros pagos caja centralita portería conserjería secretaría tesorería junta ayuntamiento juzgado comisaría hospital farmacia correos fábrica clínica escuela universidad iglesia
+señor señora señorita vecino vecina vecinos vecinas inquilino inquilina propietario propietaria dueño dueña cliente clientes proveedor encargado encargada técnico técnica jefe jefa compañero compañera amigo amiga familia resto grupo
+persona personas contacto individuo parte usuario representante responsable
+cuidado atención respeto calma paciencia urgencia precisión detalle cuenta dirección correo teléfono número foto copia factura recibo carta nota propuesta oferta presupuesto mensaje borrador contrato acuerdo documento
+antelación anticipación prisa claridad frecuencia cortesía varias varios muchas muchos pocas pocos refrendar refrenda refrende reenviar reenvía reenvíe validar valida valide ratificar ratifica ratifique optar opta opte
+bastante demasiado súper medio harto avalar avala avale endosar endosa endose archivar archiva archive certificar certifica certifique escalar escala escale liquidar liquida liquide subsanar subsana subsane cofirmar cofirma cofirme co-firmar
+mano casa máquina lápiz bolígrafo tinta ordenador computadora tiempo diario menudo veces fondo gusto ciegas solas oscuras salvo medias propósito bordo pie distancia domicilio gritos voces tierra puerta ventana calle plaza mercado estación aeropuerto puerto hotel obra cita reunión llave llaves mesa silla bolsa maleta mochila coche auto moto bici tren bus avión barco trabajo clase curso viaje vuelta regreso salida entrada llegada cierre apertura firma fecha plazo hora día semana noche forma manera modo nivel punto cabo cargo cambio causa falta base fuerza costa través partir pesar raíz fin medio lado caso tema asunto problema error fallo daño precio coste costo importe saldo pago cobro reembolso descuento alquiler renta fianza mudanza tarifa garantía póliza cuota multa deuda lista guía clave código dato datos lugar sitio piso zona ciudad país empresa compañía agencia ley norma regla
+castaño arena oliva oro león gallo gato lobo puentes iglesias molinos casas trigo lino toro cuervo canales muros
+""".split()
+    ),
+}
+LOWER_FIELD_NON = {
+    "en": frozenset(
+        "unknown missing blank empty omitted redacted withheld none pending na tbd not no same different unchanged listed shown given provided required optional wrong incorrect correct the a an".split()
+    ),
+    "sv": frozenset(
+        "okänd okänt saknas tom tomt utelämnad oförändrad ingen inget inte ej samma annan annat fel rätt en ett den det".split()
+    ),
+    "es": frozenset(
+        "desconocido desconocida vacío vacía omitido omitida pendiente ninguno ninguna nadie nada no mismo misma otro otra igual incorrecto incorrecta correcto correcta el la un una".split()
+    ),
+}
+LOWER_LABEL_NOUNS = frozenset(
+    """
+case account acct ref reference order invoice ticket code id no nr number page ward unit room suite apt floor building line ext extension box lot section part step item model version level grade class group phase stage tier zone area sector gate dock bay lane track platform terminal shelf bin row seat table chair desk phone tel cell mobile fax email mail user handle pin key card check cheque policy claim file record form copy doc document bill receipt quote estimate contract agreement
+ärende konto faktura referens kod nummer sida rum avdelning våning
+caso cuenta factura referencia código número página sala planta piso puerta
+""".split()
+)
+LOWER_CONTACT_LABELS = frozenset(
+    """
+email e-mail mail phone telephone tel cell mobile fax sms text number nr no contact support helpdesk office desk reception line hotline helpline toll-free switchboard direct ext extension handle user username address whatsapp
+telefon mobil mejl epost e-post nummer kontakt kontaktperson
+teléfono móvil correo contacto número
+""".split()
+)
+LOWER_LY_NAMES = frozenset(
+    """
+emily lily lilly kelly molly holly sally billy willy olly polly dolly wally kimberly beverly carly cecily nataly shelly nelly tully sully
+ally aly ely everly waverly milly tilly lesly orly lally mcnally brantly marly charly karly neely healy daly keely mcneely
+reilly o'reilly scully connolly connelly donnelly
+""".split()
+)
+LOWER_ES_CION_NAMES = frozenset(
+    """
+ascensión concepción asunción encarnación consolación visitación anunciación presentación
+purificación adoración coronación pasión exaltación redención salvación resurrección clemente
+""".split()
+)
+LOWER_MANNER = frozenset({"grace", "hope", "joy"})
+LOWER_HEAD_NOUNS = frozenset(
+    """
+honesty candor clarity directness openness sincerity manner tone words feedback advice discussion conversation answer reply response statement comment comments assessment review opinion view confirmation verification clarification explanation documentation
+period department office desk team staff nurse doctor manager room number limit capacity gallery payment collector account address street road lane avenue building house unit floor section area zone policy clause notice form copy file record report fee charge rate tax cost price amount balance status history details info information support service services care help access funding program programme scheme application request approval proposal award
+""".split()
+)
+LOWER_REL_PREV = {
+    "en": re.compile(
+        r"\b(?:person|people|one|man|woman|clerk|owner|neighbou?r|manager|driver|buyer|seller|tenant|landlord|worker|employee|supplier|vendor|client|customer|agent|contact|friend|colleague|partner|representative|who|whom|that|someone|anyone) +(?:i|we|you|they|he|she) +$",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:personen|kunden|ägaren|grannen|hyresvärden|hyresgästen|säljaren|köparen|den|någon|vem|som) +(?:jag|vi|du|ni|de|han|hon|hen) +$|\bsom +$",
+        re.I,
+    ),
+    "es": re.compile(r"\b(?:persona|cliente|propietari[oa]|vecin[oa]|quien|que) +$", re.I),
+}
+LOWER_NOUN_PREV = {
+    "en": re.compile(
+        r"\b(?:the|an?|my|our|your|his|her|their|this|that|new|old|last|first|direct|phone|voice|text|sample|primary|main|only|spare|missed|return|initial|final|next|who|whom|which|was|were|be|been|being|is|are|am|get|got) +$",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:en|ett|den|det|de|min|mitt|mina|din|ditt|dina|vår|vårt|våra|hans|hennes|deras|ny|nytt|nya|gamla|första|sista|som) +$",
+        re.I,
+    ),
+    "es": re.compile(
+        r"\b(?:el|la|un|una|mi|tu|su|nuestr[oa]|vuestr[oa]|est[ae]|es[ae]|nuev[oa]|viej[oa]|que|quien) +$",
+        re.I,
+    ),
+}
+LOWER_CUE = {
+    "en": re.compile(
+        r"(?:(?:"
+        r"(?P<manner>\b(?:speak|spoke|speaking|talk|talked|talking|chat|chatted|chatting) +with)|"
+        r"(?P<rel>\b(?:check|checked|checking|checks|confirm|confirmed|confirming|verify|verified|verifying|"
+        r"follow(?:ed|ing)? +up|coordinate|coordinated|coordinating|consult|consulted|consulting|"
+        r"touch(?:ed|ing)? +base|sync(?:ed|ing)?) +with|"
+        r"\b(?:speak|spoke|speaking|talk|talked|talking|write|wrote|writing|reply|replied|replying|reach(?:ed|ing)? +out) +to|"
+        r"\b(?:forward(?:ed|ing)?|send(?:ing)?|sent|give|gave|hand(?:ed|ing)?|pass(?:ed|ing)?|deliver(?:ed|ing)?) +"
+        r"(?:it|this|that|them|(?:the|this|that|my|our|your|his|her|their|an?) +"
+        r"(?:estimate|receipt|invoice|copy|file|document|form|letter|note|message|email|draft|report|photo|picture|quote|offer|proposal|contract|agreement|keys?|package|parcel|envelope|list|details|records?)) +to|"
+        r"\b(?:(?:try(?:ing)?|tried|unable) +to|cannot|can['’]t|could(?:n['’]t| +not)|please) +reach)|"
+        r"(?P<bare>\b(?:contact(?:ed|ing)?|email(?:ed|ing)?|notify|notified|notifying|remind(?:ed|ing)?|invite[ds]?|inviting|thank(?:ed|ing)?|inform(?:ed|ing)?|message[ds]?|messaging|cc|ask|asked|tell|told|call|called))|"
+        r"(?P<greet>(?:^|[.!?] +)(?:hi|hello|hey|dear))"
+        rf") +|(?P<field>{_LOWER_FIELD})(?:(?P<fpart>{_LOWER_PARTICLE}) +)?)(?P<word>{_LOWER_WORD})\b",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"(?:(?:"
+        r"(?P<rel>\b(?:kolla(?:de)?|stäm(?:ma|de)? +av|prata(?:de)?|tala(?:de)?|samordna(?:de)?|rådgör(?:a)?) +med|"
+        r"\b(?:skriv(?:a|er)?|skrev|svara(?:de)?) +till|"
+        r"\b(?:skicka(?:de)?|mejla(?:de)?|maila(?:de)?) +"
+        r"(?:det|den|dem|kvittot|fakturan|brevet|utkastet|avtalet|meddelandet|kopian|bilden|förslaget|dokumentet) +till)|"
+        r"(?P<bare>\b(?:kontakta(?:de)?|mejla(?:de)?|maila(?:de)?|ring(?:de)?|meddela(?:de)?|påminn(?:de)?|tacka(?:de)?|fråga(?:de)?|be|bad))|"
+        r"(?P<greet>(?:^|[.!?] +)(?:hej|kära))"
+        rf") +|(?P<field>{_LOWER_FIELD})(?:(?P<fpart>{_LOWER_PARTICLE}) +)?)(?P<word>{_LOWER_WORD})\b",
+        re.I,
+    ),
+    "es": re.compile(
+        r"(?:(?:"
+        r"(?P<rel>\b(?:consult(?:a|e|ar|[éeó]|aré)|confirm(?:a|e|ar|[éeó])|comprueb[ae]|comprobar|verifi(?:ca|que|car)|"
+        r"habl(?:a|e|ar|[éeó])|coordin(?:a|e|ar)|contact(?:a|e|ar)) +con|"
+        r"\b(?:contact(?:a|e|ar)|avis(?:a|e|ar|[éeó])|llam(?:a|e|ar|[éeó])|escrib(?:e|a|ir|[íi]|i[óo])|"
+        r"respond(?:e|a|er|[íi]|i[óo])|dile|d[ií]ganle|p[ií]dele|preg[uú]ntale) +a|"
+        r"\b(?:mand(?:[éeó]|a|ar)|envi(?:[éeó]|a|ar)|reenvi(?:[éeó]|a|ar)) +"
+        r"(?:una?|el|la) +(?:foto|copia|factura|recibo|carta|nota|propuesta|oferta|presupuesto|mensaje|correo|borrador|contrato|acuerdo|documento) +a)|"
+        r"(?P<greet>(?:^|[.!?] +|¡ *)(?:hola|estimad[oa]))"
+        rf") +|(?P<field>{_LOWER_FIELD})(?:(?P<fpart>{_LOWER_PARTICLE}) +)?)(?P<word>{_LOWER_WORD})\b",
+        re.I,
+    ),
+}
+LOWER_SUBJ = {
+    "en": re.compile(
+        rf"(?:^|[.!?] +)(?P<word>{_LOWER_WORD})(?P<rest>(?: +(?:(?i:{_LOWER_PARTICLE}) +)?{_LOWER_WORD}){{0,2}})"
+        r"(?= +(?:called|emailed|messaged|phoned|texted|replied|responded|wrote|asked|told|confirmed|agreed|refused|declined|promised|offered|insisted|objected|complained|denied|admitted|said|says)\b)"
+    ),
+    "sv": re.compile(
+        rf"(?:^|[.!?] +)(?P<word>{_LOWER_WORD})(?P<rest>(?: +(?:(?i:{_LOWER_PARTICLE}) +)?{_LOWER_WORD}){{0,2}})"
+        r"(?= +(?:ringde|mejlade|mailade|svarade|skrev|frågade|sa|berättade|bekräftade|lovade|vägrade|accepterade|avböjde)\b"
+        r"(?! +(?:jag|vi|du|ni|han|hon|hen|de|man)\b))"
+    ),
+    "es": re.compile(
+        rf"(?:^|[.!?] +|¡ *)(?P<word>{_LOWER_WORD})(?P<rest>(?: +(?:(?i:{_LOWER_PARTICLE}) +)?{_LOWER_WORD}){{0,2}})"
+        r"(?= +(?:llamó|escribió|respondió|contestó|preguntó|avisó|confirmó|aceptó|rechazó|negó|prometió|ofreció|insistió|dijo)\b)"
+    ),
+}
+LOWER_SECOND = re.compile(
+    rf" +(?:(?P<particle>(?i:{_LOWER_PARTICLE})) +)?(?P<word2>{_LOWER_WORD})\b"
+)
+LOWER_SECOND_STOP = {
+    "en": re.compile(
+        r"[.,!?;:]|$|['’]s\b|"
+        r" +(?:to|for|about|regarding|concerning|before|after|on|at|in|by|from|with|without|as|if|when|while|whether|because|until|unless|and|or|but|so|that|who|since|during|over|under|through|via|per|"
+        r"today|tomorrow|yesterday|tonight|overnight|first|next|soon|later|now|again|directly|personally|asap|please|thanks|here|there|back|too|also|instead|alone|together|offline|online|twice|once|already|still|yet|then|earlier|beforehand|afterwards|afterward|straightaway|pronto|forthwith|posthaste)\b|"
+        r" +(?:this|next|last) +(?:morning|afternoon|evening|night|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+        r" +(?:right +(?:now|away|here|there|back|after|before)|as +(?:soon|well|far|long)|at +once|once +(?:more|again)|one +more +time|no +later|any +time|first +thing|real +(?:quick|soon))\b|"
+        r" +(?:every|each|all) +(?:day|week|month|morning|afternoon|evening|night|time|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+        r" +the +(?:same|next|following|other|first|last|whole) +(?:day|week|month|morning|afternoon|evening|night|time|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+        r" +(?:very|pretty|rather|quite) +",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"[.,!?;:]|$|"
+        r" +(?:att|för|om|angående|gällande|kring|före|efter|på|i|vid|från|med|utan|som|när|och|eller|men|så|eftersom|medan|innan|tills|via|"
+        r"idag|imorgon|igår|ikväll|imorse|först|snart|sen|sedan|senare|senast|nästa|nu|igen|direkt|genast|strax|fort|snabbt|tyst|lugnt|själv|ensam|tillsammans|tillbaka|kvar|åter|här|där|också|heller|ändå|gärna|snälla|tack|då|nyss|redan|fortfarande|ännu|tidigare|nyligen|omgående|omedelbart|snarast|personligen|separat|privat|skriftligen|muntligen|återigen)\b|"
+        r" +i +(?:dag|morgon|går|kväll|morse|eftermiddag|förmiddag|natt|vecka|månad|tid|förväg|stället|person)\b|"
+        r" +(?:en|två|flera|varje|nästa|förra) +(?:gång(?: +till)?|gånger|stund|dag|vecka|månad|kväll|morgon|eftermiddag|tid)\b|"
+        r" +(?:ett +tag|hela +(?:dagen|veckan|kvällen|tiden)|den(?:na| +här) +(?:vecka|veckan|månad|månaden|gång|gången))\b|"
+        r" +på +(?:måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag|morgonen|kvällen|eftermiddagen|plats|telefon)\b|"
+        r" +(?:väldigt|mycket|ganska|så) +",
+        re.I,
+    ),
+    "es": re.compile(
+        r"[.,!?;:]|$|"
+        r" +(?:que|para|sobre|acerca|respecto|antes|después|en|por|de|del|con|sin|como|si|cuando|mientras|hasta|porque|aunque|y|e|o|u|pero|sino|hacia|desde|entre|según|durante|mediante|"
+        r"hoy|mañana|ayer|anoche|primero|pronto|luego|ahora|ya|aún|todavía|también|tampoco|aquí|allí|acá|allá|tarde|temprano|enseguida|directo|junto|juntos|despacio|deprisa|rápido|por favor|gracias)\b|"
+        r" +(?:est[ae]|es[ae]|el +próxim[oa]|la +próxim[ae]) +(?:mañana|tarde|noche|semana|mes|año|lunes|martes|miércoles|jueves|viernes|sábado|domingo)\b|"
+        r" +(?:el|los) +(?:lunes|martes|miércoles|jueves|viernes|sábado|domingo|próxim[oa]|siguiente|mismo|otro|día|mes|año|fin)\b|"
+        r" +(?:la|las) +(?:próxima|siguiente|misma|otra|semana|mañana|tarde|noche|hora|vez)\b|"
+        r" +(?:un|una) +(?:momento|minuto|segundo|rato|poco|vez|día|semana|hora)\b|"
+        r" +(?:otra|una|dos|varias|muchas) +ve(?:z|ces)\b|"
+        r" +(?:cada|tod[oa]s? +l[oa]s) +(?:días?|semanas?|mes(?:es)?|mañanas?|tardes?|noches?|ve(?:z|ces)|lunes|martes|miércoles|jueves|viernes|sábado|domingo)\b|"
+        r" +(?:ahora +mismo|ya +mismo|cuanto +antes|lo +antes|más +(?:tarde|pronto|adelante|bien)|de +(?:inmediato|nuevo|vez|prisa)|sin +(?:falta|demora)|a +(?:tiempo|menudo))\b|"
+        r" +tan +(?:pronto|rápido|rapido|tarde|temprano|bien|mal|claro|urgente|lejos|cerca|solo|sólo|poco|fácil|facil|difícil|dificil|directo|fuerte|suave|lento|deprisa|despacio)\b|"
+        r" +muy +",
+        re.I,
+    ),
+}
+LOWER_SPAN_BRIDGE = {
+    "en": re.compile(r" +(?:the|on|at|by|in|for|before|after|until|from|since) +", re.I),
+    "sv": re.compile(r" +(?:den|det|på|i|vid|kl\.?|före|efter|från|till|inom|senast) +", re.I),
+    "es": re.compile(
+        r" +(?:el|la|los|las|en|a|por|para|antes +de|después +de|desde|hasta) +", re.I
+    ),
+}
+LOWER_COORD_LEAD = {
+    "en": re.compile(
+        r"\b(?:with|to|contact(?:ed|ing)?|email(?:ed|ing)?|notify|notified|notifying|remind(?:ed|ing)?|invite[ds]?|inviting|thank(?:ed|ing)?|inform(?:ed|ing)?|message[ds]?|messaging|cc|ask|asked|tell|told|call|called|reach|reached) +$",
+        re.I,
+    ),
+    "sv": re.compile(
+        r"\b(?:med|till|kontakta(?:de)?|mejla(?:de)?|maila(?:de)?|ring(?:de)?|meddela(?:de)?|påminn(?:de)?|tacka(?:de)?|fråga(?:de)?|be|bad) +$",
+        re.I,
+    ),
+    "es": re.compile(r"\b(?:con|a) +$", re.I),
+}
+LOWER_COORD = {
+    "en": re.compile(rf" +(?:and|or) +(?P<word>{_LOWER_WORD})\b"),
+    "sv": re.compile(rf" +(?:och|eller) +(?P<word>{_LOWER_WORD})\b"),
+    "es": re.compile(rf" +(?:y|o) +(?P<word>{_LOWER_WORD})\b"),
+}
+LOWER_TAIL_SKIP = re.compile(r"[-@+/:]|\.[a-z]", re.I)
+LOWER_NEXT_WORD = re.compile(rf" +(?P<next>{_LOWER_WORD})\b")
+LOWER_DIGIT_TAIL = re.compile(r" +\d")
+LOWER_SV_TILL = re.compile(r" +till\b", re.I)
+LOWER_CLAUSE_END = re.compile(r"[.,!?;:]|$")
+LOWER_EN_CALLED_OBJ = re.compile(
+    r" +(?:the|an?|my|our|your|his|her|their|this|that)\b", re.I
+)
+LOWER_EN_MODAL_TAIL = re.compile(
+    r" +(?:i|we|you|they|he|she|it|not|be|have|do|confirm|check|send|reply|pay|sign|ask|tell|call|come|go|need|want|get|take|make|give|leave|keep|return|wait|meet|help|try|use|work)\b",
+    re.I,
+)
+LOWER_EN_RING_TAIL = re.compile(r" +(?:back|up|in|out|me|us|him|her|them|it)\b", re.I)
+LOWER_EN_CONTRACTION = re.compile(r"(?:n't|'(?:ve|re|d|ll|m))$")
+LOWER_ES_TAN_TAIL = re.compile(
+    r" +(?:pronto|rápido|rapido|tarde|temprano|bien|mal|claro|urgente|lejos|cerca|solo|sólo|poco|fácil|facil|difícil|dificil|importante|necesario|grave|seguro|directo|fuerte|suave|alto|bajo|largo|corto|nuevo|viejo|bueno|malo|grande|pequeño|pequeno|mucho|exacto|simple|obvio|cierto|posible|probable|frecuente|reciente|actual|normal|común|comun|raro|serio|justo|libre|listo|abierto|cerrado|lento|deprisa|despacio|seguido|inmediato|amable|breve|atento|encima|abajo|arriba|dentro|fuera)\b",
+    re.I,
+)
+
+
+def _strip_lower_possessive(text, start, end, language):
+    word = text[start:end]
+    if language == "en" and clean(word).endswith("'s"):
+        end -= 2
+        word = text[start:end]
+        if not word or clean(word).endswith("'s"):
+            raise Reject("ambiguous")
+    return end, word
+
+
+def _has_adjacent_span(text, raw_end, seen, kinds):
+    return any(
+        s.kind in kinds and s.start > raw_end and text[raw_end : s.start].isspace() for s in seen
+    )
+
+
+def _has_stop_span(text, raw_end, seen, language, *, coord=False):
+    kinds = (
+        {"CONTACT", "DATE", "DURATION", "ADDRESS"}
+        if coord
+        else {"CONTACT", "DATE", "DURATION", "MONEY", "ADDRESS"}
+    )
+    return any(
+        s.kind in kinds
+        and s.start > raw_end
+        and (
+            text[raw_end : s.start].isspace()
+            or bool(LOWER_SPAN_BRIDGE[language].fullmatch(text[raw_end : s.start]))
+        )
+        for s in seen
+    )
+
+
+def _has_colon_contact(text, raw_end, seen):
+    if not text.startswith(":", raw_end) or text.startswith("://", raw_end):
+        return False
+    after = raw_end + 1
+    return any(
+        s.kind == "CONTACT"
+        and s.start >= after
+        and all(ch.isspace() for ch in text[after : s.start])
+        for s in seen
+    )
+
+
+def _is_non_name_suffix(stem, language):
+    if language == "en":
+        if stem.endswith("ly") and stem not in LOWER_LY_NAMES:
+            return True
+        if len(stem) >= 5 and stem.endswith("ify"):
+            return True
+        if len(stem) >= 6 and stem.endswith("ize"):
+            return True
+        if (
+            len(stem) >= 6
+            and stem not in {"clement", "blankenship"}
+            and stem.endswith(
+                ("tion", "sion", "ment", "ness", "ship", "able", "ible", "ful", "less")
+            )
+        ):
+            return True
+        for prefix in ("re-", "co-", "counter-", "double-"):
+            if (
+                stem.startswith(prefix)
+                and stem[len(prefix) :] in LOWER_NON_NAMES["en"]
+                and stem[len(prefix) :]
+                not in {
+                    "wood",
+                    "stone",
+                    "hill",
+                    "park",
+                    "mill",
+                    "gate",
+                    "river",
+                    "sand",
+                    "snow",
+                    "rain",
+                    "wind",
+                    "frost",
+                    "glass",
+                    "gold",
+                    "salt",
+                    "wine",
+                    "mills",
+                    "parks",
+                    "gates",
+                    "hills",
+                    "rivers",
+                }
+            ):
+                return True
+        for prefix in ("co", "re", "counter", "pre", "double", "cross", "mis", "un"):
+            if (
+                stem.startswith(prefix)
+                and len(stem) - len(prefix) >= 4
+                and stem[len(prefix) :] in LOWER_NON_NAMES["en"]
+            ):
+                return True
+    elif language == "sv":
+        if len(stem) >= 6 and stem.endswith(
+            (
+                "arna",
+                "erna",
+                "orna",
+                "ligen",
+                "mässigt",
+                "ningen",
+                "ingen",
+                "heten",
+                "skapen",
+            )
+        ):
+            return True
+    elif language == "es":
+        if (
+            len(stem) >= 6
+            and stem not in LOWER_ES_CION_NAMES
+            and stem.endswith(("mente", "ción", "sión", "miento"))
+        ):
+            return True
+    return False
+
+
+def _is_upper_non_name(word, language):
+    return len(word) >= 2 and word.isupper() and word in UPPER_NON_NAMES[language]
+
+
+def _is_non_surname_suffix(stem, language):
+    if _is_non_name_suffix(stem, language):
+        return True
+    if language == "en":
+        if (
+            len(stem) >= 5
+            and stem not in {"clive", "olive", "irving", "henning", "erling", "sterling", "fleming"}
+            and stem.endswith(("ing", "ity", "ous", "ive"))
+        ):
+            return True
+    elif language == "sv":
+        if len(stem) >= 6 and stem.endswith(("vis", "ande", "ende")):
+            return True
+    elif language == "es":
+        if (
+            len(stem) >= 6
+            and stem not in {"fernando", "armando", "rolando", "orlando"}
+            and stem.endswith(("ando", "iendo"))
+        ):
+            return True
+    return False
+
+
+def _has_stop_word(text, end, language, *, coord=False):
+    nxt = LOWER_NEXT_WORD.match(text, end)
+    if not nxt:
+        return False
+    word = nxt["next"]
+    if language == "en" and LOWER_EN_CONTRACTION.search(clean(word)):
+        return True
+    if len(word) >= 2 and word.isupper():
+        stem = clean(word)
+        return (
+            stem in NON_NAME_KEYS
+            or _is_upper_non_name(word, language)
+            or (language == "en" and word == "DAILY")
+        )
+    if not word.islower():
+        return False
+    stem = clean(word)
+    if not coord and stem in LOWER_NON_NAMES[language]:
+        return True
+    if language == "en":
+        return stem.endswith("ly") and stem not in LOWER_LY_NAMES
+    if language == "sv":
+        return len(stem) >= 6 and stem.endswith(("ligen", "vis", "mässigt"))
+    if language == "es":
+        return len(stem) >= 7 and stem.endswith("mente")
+    return False
+
+
+def _valid_lower_token(text, start, raw_end, language, seen, *, allow_field=False):
+    end, word = _strip_lower_possessive(text, start, raw_end, language)
+    if not word or not word.islower() or len(word) < 2:
+        return None
+    if any(s.start < end and start < s.end for s in seen):
+        return None
+    colon_contact = _has_colon_contact(text, raw_end, seen)
+    if LOWER_TAIL_SKIP.match(text, raw_end) and not colon_contact:
+        return None
+    stem = clean(word)
+    if not allow_field and end == raw_end:
+        if colon_contact:
+            if stem in LOWER_CONTACT_LABELS:
+                return None
+        elif stem in LOWER_LABEL_NOUNS and (
+            LOWER_DIGIT_TAIL.match(text, raw_end)
+            or _has_adjacent_span(text, raw_end, seen, {"ID", "ACCOUNT", "CONTACT"})
+        ):
+            return None
+    if allow_field:
+        if stem in LOWER_FIELD_NON[language]:
+            return None
+        return end, stem
+    if language == "en" and LOWER_EN_CONTRACTION.search(stem):
+        return None
+    if stem in LOWER_NON_NAMES[language] or _is_non_name_suffix(stem, language):
+        return None
+    if (
+        language == "en"
+        and stem in {"may", "will"}
+        and LOWER_EN_MODAL_TAIL.match(text, raw_end)
+    ):
+        return None
+    return end, stem
+
+
+def _valid_surname_token(
+    text, start, raw_end, language, seen, *, allow_field=False, allow_daily=False
+):
+    end, word = _strip_lower_possessive(text, start, raw_end, language)
+    if not word or len(word) < 2:
+        return None
+    colon_contact = _has_colon_contact(text, raw_end, seen)
+    if LOWER_TAIL_SKIP.match(text, raw_end) and not colon_contact:
+        return None
+    stem = clean(word)
+    if not allow_field and language == "en" and LOWER_EN_CONTRACTION.search(stem):
+        return None
+    if word.islower():
+        if any(s.start < end and start < s.end for s in seen):
+            return None
+        if allow_field:
+            if stem in LOWER_FIELD_NON[language]:
+                return None
+            return end, stem
+        if stem in LOWER_NON_NAMES[language] or _is_non_surname_suffix(stem, language):
+            return None
+        if end == raw_end:
+            if colon_contact:
+                if stem in LOWER_CONTACT_LABELS:
+                    return None
+            elif stem in LOWER_LABEL_NOUNS and (
+                LOWER_DIGIT_TAIL.match(text, raw_end)
+                or _has_adjacent_span(text, raw_end, seen, {"ID", "ACCOUNT", "CONTACT"})
+            ):
+                return None
+        if (
+            language == "en"
+            and stem in {"may", "will"}
+            and LOWER_EN_MODAL_TAIL.match(text, raw_end)
+        ):
+            return None
+        if language == "es" and stem == "tan" and LOWER_ES_TAN_TAIL.match(text, raw_end):
+            return None
+        return end, stem
+    if PROPER.fullmatch(word):
+        if any(s.start < end and start < s.end and s.kind != "PERSON" for s in seen):
+            return None
+        if not allow_field and end == raw_end and colon_contact and stem in LOWER_CONTACT_LABELS:
+            return None
+        if not allow_field and (
+            stem in NON_NAME_KEYS
+            or _is_upper_non_name(word, language)
+            or (not allow_daily and end == raw_end and language == "en" and word == "DAILY")
+        ):
+            return None
+        return end, stem
+    return None
+
+
+def lowercase_names(text, found, language):
+    result = []
+    seen = list(found)
+
+    def at_stop(end, raw_end, allow_field, *, coord=False):
+        return bool(
+            LOWER_SECOND_STOP[language].match(text, end)
+            or (allow_field and LOWER_CLAUSE_END.match(text, raw_end))
+            or _has_stop_span(text, raw_end, seen, language, coord=coord)
+            or _has_colon_contact(text, raw_end, seen)
+            or _has_stop_word(text, end, language, coord=coord)
+        )
+
+    def extend(start, end, raw_end, *, allow_field=False, allow_es_de=True, allow_daily=False):
+        if end != raw_end:
+            return end, raw_end
+        if not allow_field and language == "en":
+            probe = LOWER_SECOND.match(text, end)
+            if probe and probe["particle"] is None:
+                _, w2 = _strip_lower_possessive(
+                    text, probe.start("word2"), probe.end("word2"), language
+                )
+                if clean(w2) in LOWER_HEAD_NOUNS:
+                    return -1, -1
+        candidates = []
+        cur_end = end
+        for _ in range(2):
+            follow = LOWER_SECOND.match(text, cur_end)
+            if not follow:
+                break
+            particle = follow["particle"]
+            a2, raw_b2 = follow.span("word2")
+            if (
+                language == "es"
+                and particle is not None
+                and not allow_es_de
+                and text[a2:raw_b2].islower()
+            ):
+                break
+            token = _valid_surname_token(
+                text, a2, raw_b2, language, seen, allow_field=allow_field, allow_daily=allow_daily
+            )
+            if token is None:
+                break
+            b2, _ = token
+            candidates.append((b2, raw_b2))
+            if b2 != raw_b2:
+                break
+            cur_end = b2
+        for cand_end, cand_raw in reversed(candidates):
+            if any(
+                s.kind == "PERSON" and s.start >= start and s.start < cand_end < s.end
+                for s in seen
+            ):
+                continue
+            if at_stop(cand_end, cand_raw, allow_field):
+                return cand_end, cand_raw
+        return end, raw_end
+
+    def record(span):
+        seen[:] = [
+            s for s in seen if not (s.kind == "PERSON" and span.start <= s.start and s.end <= span.end)
+        ]
+        result[:] = [
+            s
+            for s in result
+            if not (s.kind == "PERSON" and span.start <= s.start and s.end <= span.end)
+        ]
+        result.append(span)
+        seen.append(span)
+
+    for match in LOWER_CUE[language].finditer(text):
+        groups = match.groupdict()
+        allow_field = groups.get("field") is not None
+        if groups.get("bare") is not None and LOWER_NOUN_PREV[language].search(
+            text[: match.start("bare")]
+        ):
+            continue
+        if (groups.get("rel") is not None or groups.get("manner") is not None) and LOWER_REL_PREV[
+            language
+        ].search(text[: match.start()]):
+            continue
+        start, raw_end = match.span("word")
+        if (
+            language == "en"
+            and groups.get("bare") is not None
+            and groups["bare"].lower() == "called"
+            and LOWER_EN_CALLED_OBJ.match(text, raw_end)
+        ):
+            continue
+        if (
+            language == "sv"
+            and groups.get("bare") is not None
+            and groups["bare"].lower().startswith(("mejla", "maila"))
+            and LOWER_SV_TILL.match(text, raw_end)
+        ):
+            continue
+        token = _valid_lower_token(text, start, raw_end, language, seen, allow_field=allow_field)
+        if token is None:
+            continue
+        end, stem = token
+        if language == "en" and groups.get("manner") is not None and stem in LOWER_MANNER:
+            continue
+        span_start = match.start("fpart") if groups.get("fpart") is not None else start
+        allow_es_de = not (
+            language == "es"
+            and groups.get("rel") is not None
+            and groups["rel"].lower().startswith("habl")
+        )
+        end, final_raw = extend(
+            span_start,
+            end,
+            raw_end,
+            allow_field=allow_field,
+            allow_es_de=allow_es_de,
+            allow_daily=groups.get("greet") is not None,
+        )
+        if end < 0:
+            continue
+        if groups.get("greet") is not None and not LOWER_CLAUSE_END.match(text, final_raw):
+            continue
+        record(Span(span_start, end, "PERSON"))
+
+    for match in LOWER_SUBJ[language].finditer(text):
+        start, raw_end = match.span("word")
+        token = _valid_lower_token(text, start, raw_end, language, seen, allow_field=False)
+        if token is None:
+            continue
+        end, _ = token
+        rest = match["rest"]
+        if rest:
+            if end != raw_end:
+                continue
+            cur = raw_end
+            rest_end = match.end("rest")
+            valid = True
+            while cur < rest_end:
+                step = LOWER_SECOND.match(text, cur)
+                if not step or step.end("word2") > rest_end:
+                    valid = False
+                    break
+                a2, raw_b2 = step.span("word2")
+                sub = _valid_surname_token(
+                    text, a2, raw_b2, language, seen, allow_field=False, allow_daily=True
+                )
+                if sub is None:
+                    valid = False
+                    break
+                b2, _ = sub
+                if b2 != raw_b2 and raw_b2 < rest_end:
+                    valid = False
+                    break
+                end = b2
+                cur = raw_b2
+            if not valid:
+                continue
+        record(Span(start, end, "PERSON"))
+
+    for existing in list(seen):
+        if existing.kind != "PERSON" or not LOWER_COORD_LEAD[language].search(
+            text[: existing.start]
+        ):
+            continue
+        follow = LOWER_COORD[language].match(text, existing.end)
+        if not follow:
+            continue
+        start, raw_end = follow.span("word")
+        token = _valid_lower_token(text, start, raw_end, language, seen, allow_field=False)
+        if token is None:
+            continue
+        end, stem = token
+        if language == "en" and stem == "ring" and LOWER_EN_RING_TAIL.match(text, raw_end):
+            continue
+        end, final_raw = extend(start, end, raw_end, allow_field=False, allow_es_de=True)
+        if (
+            language == "en"
+            and end == raw_end
+            and len(stem) >= 5
+            and stem.endswith("ing")
+            and stem
+            not in {"irving", "henning", "erling", "sterling", "fleming", "channing", "manning"}
+        ):
+            continue
+        if end < 0 or not at_stop(end, final_raw, False, coord=True):
+            continue
+        record(Span(start, end, "PERSON"))
+
+    return result
 
 
 # Possession can introduce an age or an inventory. Require an explicit
@@ -2028,6 +2876,13 @@ def deterministic(text, language="en"):
             candidate = Span(*match.span("value"), kind)
             if not any(candidate.overlaps(s) for s in found):
                 found.append(candidate)
+    for span in lowercase_names(text, found, language):
+        found[:] = [
+            s
+            for s in found
+            if not (s.kind == "PERSON" and span.start <= s.start and s.end <= span.end)
+        ]
+        found.append(span)
     if found:
         ordinary = ordinary_uses(text, language)
         found = [s for s in found if not literal_use(ordinary, s)]
