@@ -898,8 +898,8 @@ mod tests {
                 }],
             };
             view.validate()?;
-            screen_view(p, &view)?;
-            let result = detect(p, &view, |_| Ok(vec![prediction]))
+            let result = screen_view(p, &view)
+                .and_then(|()| detect(p, &view, |_| Ok(vec![prediction])))
                 .and_then(|mut groups| render(p, &view, &mut groups));
             match (case.output, case.reject) {
                 (Some(expected), None) => assert_eq!(result?[0].text, expected, "probe {i}"),
@@ -908,6 +908,63 @@ mod tests {
                 }
                 _ => return Err("fixture"),
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lowercase_adverbs_never_bypass_alias_resolution_with_detector() -> Checked<()> {
+        let p = policy()?;
+        let ok_view = View {
+            language: "en".into(),
+            view: "shared".into(),
+            turns: vec![
+                crate::Turn {
+                    speaker: "A".into(),
+                    text: "Elena Roman sent the quote.".into(),
+                },
+                crate::Turn {
+                    speaker: "B".into(),
+                    text: "Please ask elena nicely.".into(),
+                },
+            ],
+        };
+        let mut groups = detect(p, &ok_view, |text| {
+            Ok(text
+                .find("elena")
+                .map(|start| vec![Span::new(start, start + "elena".len(), "PERSON")])
+                .unwrap_or_default())
+        })?;
+        let out = render(p, &ok_view, &mut groups)?;
+        assert_eq!(out[0].text, "[PERSON_1] sent the quote.");
+        assert_eq!(out[1].text, "Please ask [PERSON_1] nicely.");
+
+        for (second_turn, target) in [
+            ("Please ask lind nicely.", "lind"),
+            ("Please ask lind ASAP.", "lind ASAP"),
+            ("Please ask lind Roman.", "lind Roman"),
+        ] {
+            let ambig_view = View {
+                language: "en".into(),
+                view: "shared".into(),
+                turns: vec![
+                    crate::Turn {
+                        speaker: "A".into(),
+                        text: "Mira Lind and Elena Lind sent quotes.".into(),
+                    },
+                    crate::Turn {
+                        speaker: "B".into(),
+                        text: second_turn.into(),
+                    },
+                ],
+            };
+            let mut ambig_groups = detect(p, &ambig_view, |text| {
+                Ok(text
+                    .find(target)
+                    .map(|start| vec![Span::new(start, start + target.len(), "PERSON")])
+                    .unwrap_or_default())
+            })?;
+            assert_eq!(render(p, &ambig_view, &mut ambig_groups).err(), Some("ambiguous"));
         }
         Ok(())
     }

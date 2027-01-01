@@ -231,10 +231,82 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
             .clone();
         people.entry(name.clone()).or_default().extend(actors);
     }
+    // A multi-word span whose first token is lowercase and already maps to
+    // multiple participants must never bypass ambiguity checks by inventing a
+    // new full name (including mixed-case or ALL-CAPS continuations).
+    let is_lower = |raw: &str| {
+        let mut cased = false;
+        for ch in raw.chars() {
+            if ch.is_uppercase() {
+                return false;
+            }
+            if ch.is_lowercase() {
+                cased = true;
+            }
+        }
+        cased
+    };
+    let first_word_lower = |raw: &str| raw.split_whitespace().next().is_some_and(is_lower);
+    let mut cased_values = HashSet::new();
+    for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+        for s in spans.iter().filter(|s| s.kind == "PERSON") {
+            let raw = s.source(&turn.text);
+            if !first_word_lower(raw) {
+                let mut name = key(raw);
+                if name.ends_with("'s") {
+                    name.truncate(name.len() - 2);
+                }
+                cased_values.insert(name);
+            }
+        }
+    }
+    for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+        for s in spans.iter().filter(|s| s.kind == "PERSON") {
+            let raw = s.source(&turn.text);
+            if !first_word_lower(raw) {
+                continue;
+            }
+            let mut name = key(raw);
+            if name.ends_with("'s") {
+                name.truncate(name.len() - 2);
+            }
+            let parts: Vec<_> = name.split_whitespace().collect();
+            if parts.len() > 1
+                && !cased_values.contains(&name)
+                && people
+                    .get(parts[0])
+                    .is_some_and(|owners| owners.iter().filter(|v| *v != &name).count() > 1)
+            {
+                return Err("ambiguous");
+            }
+        }
+    }
     let mut allowed = Vec::new();
     for name in values.iter().chain(people.keys()) {
         if alias_allowed(name)? {
             allowed.push(name);
+        }
+    }
+    let is_upper = |raw: &str| {
+        let mut cased = false;
+        for ch in raw.chars() {
+            if ch.is_lowercase() {
+                return false;
+            }
+            if ch.is_uppercase() {
+                cased = true;
+            }
+        }
+        cased
+    };
+    let mut upper_tokens: HashSet<String> = HashSet::new();
+    for (turn, spans) in view.turns.iter().zip(groups.iter()) {
+        for s in spans.iter().filter(|s| s.kind == "PERSON") {
+            for token in s.source(&turn.text).split_whitespace() {
+                if is_upper(token) {
+                    upper_tokens.insert(token.to_string());
+                }
+            }
         }
     }
     let known = Names::build(allowed.into_iter());
@@ -242,7 +314,24 @@ pub(crate) fn aliases(p: &Policy, view: &View, groups: &mut [Vec<Span>]) -> Chec
         let text = &turn.text;
         for m in known.mentions(text, sv) {
             let raw = &text[m.start..m.name_end];
+            if raw == "PIN"
+                && !upper_tokens.contains(raw)
+                && !(p
+                    .local("LOWER_COORD_LEAD", &view.language)?
+                    .has(&text[..m.start])?
+                    || p.regex["QUOTED_ACTOR"].has(&clean(&text[..m.start]))?
+                    || p.regex["PERSON_VERB"].begins(&text[m.end..])?)
+            {
+                continue;
+            }
             let name = key(raw);
+            if view.language == "es"
+                && name == "tan"
+                && p.regex["LOWER_ES_TAN_TAIL"].begins(&text[m.end..])?
+                && !p.local("LOWER_COORD_LEAD", "es")?.has(&text[..m.start])?
+            {
+                continue;
+            }
             if view.language == "en"
                 && p.regex["EN_DUAL"].full(&name)?
                 && crate::rules::calendar_use(p, text, m.start, m.name_end)?

@@ -223,6 +223,7 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
                 && !dual
                 && !(s.source(text) == "De" && p.regex["FAMILY_LEAD"].begins(&text[s.start..])?)
                 && !(lang == "en" && p.regex["EN_NAME"].full(&value)?))
+            || is_upper_non_name(p, s.source(text), lang)
             || (opener && text[end..].starts_with(' ') && p.regex["CLAUSE_START"].has(before)?)
             || rx!(r"(?:n't|'ve|'re|'d|'ll|'m)$").has(&value)?
             || found.iter().any(|v| s.overlaps(v))
@@ -309,6 +310,663 @@ fn proper_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<V
         }
         result.push(s);
     }
+    Ok(result)
+}
+
+fn is_lowercase_word(word: &str) -> bool {
+    let mut cased = false;
+    for ch in word.chars() {
+        if ch.is_uppercase() {
+            return false;
+        }
+        if ch.is_lowercase() {
+            cased = true;
+        }
+    }
+    cased
+}
+
+fn is_uppercase_word(word: &str) -> bool {
+    let mut cased = false;
+    for ch in word.chars() {
+        if ch.is_lowercase() {
+            return false;
+        }
+        if ch.is_uppercase() {
+            cased = true;
+        }
+    }
+    cased
+}
+
+fn strip_lower_possessive<'a>(
+    text: &'a str,
+    start: usize,
+    end: usize,
+    lang: &str,
+) -> Checked<(usize, &'a str)> {
+    let mut stop = end;
+    let mut word = &text[start..stop];
+    if lang == "en" {
+        stop = without_possessive(word, stop);
+        if stop != end {
+            word = &text[start..stop];
+            if word.is_empty() || without_possessive(word, stop) != stop {
+                return Err("ambiguous");
+            }
+        }
+    }
+    Ok((stop, word))
+}
+
+fn has_adjacent_span(text: &str, raw_end: usize, seen: &[Span], kinds: &[&str]) -> bool {
+    seen.iter().any(|s| {
+        kinds.contains(&s.kind)
+            && s.start > raw_end
+            && text[raw_end..s.start].chars().all(char::is_whitespace)
+    })
+}
+
+fn has_stop_span(
+    p: &Policy,
+    text: &str,
+    raw_end: usize,
+    seen: &[Span],
+    lang: &str,
+    coord: bool,
+) -> Checked<bool> {
+    let bridge = p.local("LOWER_SPAN_BRIDGE", lang)?;
+    for s in seen {
+        let ok_kind = if coord {
+            matches!(s.kind, "CONTACT" | "DATE" | "DURATION" | "ADDRESS")
+        } else {
+            matches!(
+                s.kind,
+                "CONTACT" | "DATE" | "DURATION" | "MONEY" | "ADDRESS"
+            )
+        };
+        if ok_kind && s.start > raw_end {
+            let gap = &text[raw_end..s.start];
+            if gap.chars().all(char::is_whitespace) || bridge.full(gap)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn has_colon_contact(text: &str, raw_end: usize, seen: &[Span]) -> bool {
+    let rest = &text[raw_end..];
+    if !rest.starts_with(':') || rest.starts_with("://") {
+        return false;
+    }
+    let after = raw_end + 1;
+    seen.iter().any(|s| {
+        s.kind == "CONTACT"
+            && s.start >= after
+            && text[after..s.start].chars().all(char::is_whitespace)
+    })
+}
+
+fn is_non_name_suffix(p: &Policy, stem: &str, lang: &str) -> bool {
+    let n = stem.chars().count();
+    match lang {
+        "en" => {
+            if (stem.ends_with("ly") && !p.lower_ly_names.contains(stem))
+                || (n >= 5 && stem.ends_with("ify"))
+                || (n >= 6 && stem.ends_with("ize"))
+                || (n >= 6
+                    && !matches!(stem, "clement" | "blankenship")
+                    && [
+                        "tion", "sion", "ment", "ness", "ship", "able", "ible", "ful", "less",
+                    ]
+                    .iter()
+                    .any(|s| stem.ends_with(s)))
+            {
+                return true;
+            }
+            if let Some(en_non) = p.lower_non_names.get("en") {
+                for prefix in ["re-", "co-", "counter-", "double-"] {
+                    if let Some(rest) = stem.strip_prefix(prefix)
+                        && en_non.contains(rest)
+                        && !matches!(
+                            rest,
+                            "wood"
+                                | "stone"
+                                | "hill"
+                                | "park"
+                                | "mill"
+                                | "gate"
+                                | "river"
+                                | "sand"
+                                | "snow"
+                                | "rain"
+                                | "wind"
+                                | "frost"
+                                | "glass"
+                                | "gold"
+                                | "salt"
+                                | "wine"
+                                | "mills"
+                                | "parks"
+                                | "gates"
+                                | "hills"
+                                | "rivers"
+                        )
+                    {
+                        return true;
+                    }
+                }
+                for prefix in ["co", "re", "counter", "pre", "double", "cross", "mis", "un"] {
+                    if let Some(rest) = stem.strip_prefix(prefix)
+                        && rest.chars().count() >= 4
+                        && en_non.contains(rest)
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        "sv" => {
+            n >= 6
+                && [
+                    "arna", "erna", "orna", "ligen", "mässigt", "ningen", "ingen", "heten",
+                    "skapen",
+                ]
+                .iter()
+                .any(|s| stem.ends_with(s))
+        }
+        "es" => {
+            n >= 6
+                && !p.lower_es_cion_names.contains(stem)
+                && ["mente", "ción", "sión", "miento"]
+                    .iter()
+                    .any(|s| stem.ends_with(s))
+        }
+        _ => false,
+    }
+}
+
+fn is_upper_non_name(p: &Policy, word: &str, lang: &str) -> bool {
+    word.chars().count() >= 2
+        && is_uppercase_word(word)
+        && p.upper_non_names
+            .get(lang)
+            .is_some_and(|set| set.contains(word))
+}
+
+fn is_non_surname_suffix(p: &Policy, stem: &str, lang: &str) -> bool {
+    if is_non_name_suffix(p, stem, lang) {
+        return true;
+    }
+    let n = stem.chars().count();
+    match lang {
+        "en" => {
+            n >= 5
+                && !matches!(
+                    stem,
+                    "clive" | "olive" | "irving" | "henning" | "erling" | "sterling" | "fleming"
+                )
+                && ["ing", "ity", "ous", "ive"]
+                    .iter()
+                    .any(|s| stem.ends_with(s))
+        }
+        "sv" => n >= 6 && ["vis", "ande", "ende"].iter().any(|s| stem.ends_with(s)),
+        "es" => {
+            n >= 6
+                && !matches!(stem, "fernando" | "armando" | "rolando" | "orlando")
+                && ["ando", "iendo"].iter().any(|s| stem.ends_with(s))
+        }
+        _ => false,
+    }
+}
+
+fn has_stop_word(p: &Policy, text: &str, end: usize, lang: &str, coord: bool) -> Checked<bool> {
+    let Some(nxt) = p.regex["LOWER_NEXT_WORD"].prefix_groups(&text[end..])? else {
+        return Ok(false);
+    };
+    let word = field(&nxt, "next")?.as_str();
+    if lang == "en" && p.regex["LOWER_EN_CONTRACTION"].has(&clean(word))? {
+        return Ok(true);
+    }
+    if word.chars().count() >= 2 && is_uppercase_word(word) {
+        let stem = clean(word);
+        return Ok(p.non_names.contains(&stem)
+            || is_upper_non_name(p, word, lang)
+            || (lang == "en" && word == "DAILY"));
+    }
+    if !is_lowercase_word(word) {
+        return Ok(false);
+    }
+    let stem = clean(word);
+    if !coord
+        && p.lower_non_names
+            .get(lang)
+            .is_some_and(|set| set.contains(&stem))
+    {
+        return Ok(true);
+    }
+    let n = stem.chars().count();
+    Ok(match lang {
+        "en" => stem.ends_with("ly") && !p.lower_ly_names.contains(&stem),
+        "sv" => n >= 6 && ["ligen", "vis", "mässigt"].iter().any(|s| stem.ends_with(s)),
+        "es" => n >= 7 && stem.ends_with("mente"),
+        _ => false,
+    })
+}
+
+fn valid_lower_token(
+    p: &Policy,
+    text: &str,
+    start: usize,
+    raw_end: usize,
+    lang: &str,
+    seen: &[Span],
+    allow_field: bool,
+) -> Checked<Option<(usize, String)>> {
+    let (end, word) = strip_lower_possessive(text, start, raw_end, lang)?;
+    if word.is_empty() || !is_lowercase_word(word) || word.chars().count() < 2 {
+        return Ok(None);
+    }
+    if seen.iter().any(|s| s.start < end && start < s.end) {
+        return Ok(None);
+    }
+    let colon_contact = has_colon_contact(text, raw_end, seen);
+    if p.regex["LOWER_TAIL_SKIP"].begins(&text[raw_end..])? && !colon_contact {
+        return Ok(None);
+    }
+    let stem = clean(word);
+    if !allow_field && end == raw_end {
+        if colon_contact {
+            if p.lower_contact_labels.contains(&stem) {
+                return Ok(None);
+            }
+        } else if p.lower_label_nouns.contains(&stem)
+            && (p.regex["LOWER_DIGIT_TAIL"].begins(&text[raw_end..])?
+                || has_adjacent_span(text, raw_end, seen, &["ID", "ACCOUNT", "CONTACT"]))
+        {
+            return Ok(None);
+        }
+    }
+    if allow_field {
+        if p.lower_field_non
+            .get(lang)
+            .is_some_and(|set| set.contains(&stem))
+        {
+            return Ok(None);
+        }
+        return Ok(Some((end, stem)));
+    }
+    if lang == "en" && p.regex["LOWER_EN_CONTRACTION"].has(&stem)? {
+        return Ok(None);
+    }
+    if p.lower_non_names
+        .get(lang)
+        .is_some_and(|set| set.contains(&stem))
+        || is_non_name_suffix(p, &stem, lang)
+    {
+        return Ok(None);
+    }
+    if lang == "en"
+        && matches!(stem.as_str(), "may" | "will")
+        && p.regex["LOWER_EN_MODAL_TAIL"].begins(&text[raw_end..])?
+    {
+        return Ok(None);
+    }
+    Ok(Some((end, stem)))
+}
+
+fn valid_surname_token(
+    p: &Policy,
+    text: &str,
+    start: usize,
+    raw_end: usize,
+    lang: &str,
+    seen: &[Span],
+    allow_field: bool,
+    allow_daily: bool,
+) -> Checked<Option<(usize, String)>> {
+    let (end, word) = strip_lower_possessive(text, start, raw_end, lang)?;
+    if word.is_empty() || word.chars().count() < 2 {
+        return Ok(None);
+    }
+    let colon_contact = has_colon_contact(text, raw_end, seen);
+    if p.regex["LOWER_TAIL_SKIP"].begins(&text[raw_end..])? && !colon_contact {
+        return Ok(None);
+    }
+    let stem = clean(word);
+    if !allow_field && lang == "en" && p.regex["LOWER_EN_CONTRACTION"].has(&stem)? {
+        return Ok(None);
+    }
+    if is_lowercase_word(word) {
+        if seen.iter().any(|s| s.start < end && start < s.end) {
+            return Ok(None);
+        }
+        if allow_field {
+            if p.lower_field_non
+                .get(lang)
+                .is_some_and(|set| set.contains(&stem))
+            {
+                return Ok(None);
+            }
+            return Ok(Some((end, stem)));
+        }
+        if p.lower_non_names
+            .get(lang)
+            .is_some_and(|set| set.contains(&stem))
+            || is_non_surname_suffix(p, &stem, lang)
+        {
+            return Ok(None);
+        }
+        if end == raw_end {
+            if colon_contact {
+                if p.lower_contact_labels.contains(&stem) {
+                    return Ok(None);
+                }
+            } else if p.lower_label_nouns.contains(&stem)
+                && (p.regex["LOWER_DIGIT_TAIL"].begins(&text[raw_end..])?
+                    || has_adjacent_span(text, raw_end, seen, &["ID", "ACCOUNT", "CONTACT"]))
+            {
+                return Ok(None);
+            }
+        }
+        if lang == "en"
+            && matches!(stem.as_str(), "may" | "will")
+            && p.regex["LOWER_EN_MODAL_TAIL"].begins(&text[raw_end..])?
+        {
+            return Ok(None);
+        }
+        if lang == "es"
+            && stem == "tan"
+            && p.regex["LOWER_ES_TAN_TAIL"].begins(&text[raw_end..])?
+        {
+            return Ok(None);
+        }
+        return Ok(Some((end, stem)));
+    }
+    if p.regex["PROPER"].full(word)? {
+        if seen
+            .iter()
+            .any(|s| s.start < end && start < s.end && s.kind != "PERSON")
+        {
+            return Ok(None);
+        }
+        if !allow_field && end == raw_end && colon_contact && p.lower_contact_labels.contains(&stem)
+        {
+            return Ok(None);
+        }
+        if !allow_field
+            && (p.non_names.contains(&stem)
+                || is_upper_non_name(p, word, lang)
+                || (!allow_daily && end == raw_end && lang == "en" && word == "DAILY"))
+        {
+            return Ok(None);
+        }
+        return Ok(Some((end, stem)));
+    }
+    Ok(None)
+}
+
+fn at_lower_stop(
+    p: &Policy,
+    text: &str,
+    end: usize,
+    raw_end: usize,
+    lang: &str,
+    seen: &[Span],
+    allow_field: bool,
+    coord: bool,
+) -> Checked<bool> {
+    Ok(p.local("LOWER_SECOND_STOP", lang)?.begins(&text[end..])?
+        || (allow_field && p.regex["LOWER_CLAUSE_END"].begins(&text[raw_end..])?)
+        || has_stop_span(p, text, raw_end, seen, lang, coord)?
+        || has_colon_contact(text, raw_end, seen)
+        || has_stop_word(p, text, end, lang, coord)?)
+}
+
+fn extend_lower(
+    p: &Policy,
+    text: &str,
+    start: usize,
+    end: usize,
+    raw_end: usize,
+    lang: &str,
+    seen: &[Span],
+    allow_field: bool,
+    allow_es_de: bool,
+    allow_daily: bool,
+) -> Checked<Option<(usize, usize)>> {
+    if end != raw_end {
+        return Ok(Some((end, raw_end)));
+    }
+    if !allow_field
+        && lang == "en"
+        && let Some(probe) = p.regex["LOWER_SECOND"].prefix_groups(&text[end..])?
+        && probe.name("particle").is_none()
+    {
+        let w2_match = field(&probe, "word2")?;
+        let (_, w2) = strip_lower_possessive(
+            text,
+            end + w2_match.start(),
+            end + w2_match.end(),
+            lang,
+        )?;
+        if p.lower_head_nouns.contains(&clean(w2)) {
+            return Ok(None);
+        }
+    }
+    let mut candidates = Vec::new();
+    let mut cur_end = end;
+    for _ in 0..2 {
+        let Some(follow) = p.regex["LOWER_SECOND"].prefix_groups(&text[cur_end..])? else {
+            break;
+        };
+        let word2 = field(&follow, "word2")?;
+        let (a2, raw_b2) = (cur_end + word2.start(), cur_end + word2.end());
+        if lang == "es"
+            && follow.name("particle").is_some()
+            && !allow_es_de
+            && is_lowercase_word(&text[a2..raw_b2])
+        {
+            break;
+        }
+        let Some((b2, _)) =
+            valid_surname_token(p, text, a2, raw_b2, lang, seen, allow_field, allow_daily)?
+        else {
+            break;
+        };
+        candidates.push((b2, raw_b2));
+        if b2 != raw_b2 {
+            break;
+        }
+        cur_end = b2;
+    }
+    for (cand_end, cand_raw) in candidates.into_iter().rev() {
+        if seen
+            .iter()
+            .any(|s| s.kind == "PERSON" && s.start >= start && s.start < cand_end && cand_end < s.end)
+        {
+            continue;
+        }
+        if at_lower_stop(p, text, cand_end, cand_raw, lang, seen, allow_field, false)? {
+            return Ok(Some((cand_end, cand_raw)));
+        }
+    }
+    Ok(Some((end, raw_end)))
+}
+
+fn record_lower(result: &mut Vec<Span>, seen: &mut Vec<Span>, span: Span) {
+    seen.retain(|s| !(s.kind == "PERSON" && span.start <= s.start && s.end <= span.end));
+    result.retain(|s| !(s.kind == "PERSON" && span.start <= s.start && s.end <= span.end));
+    result.push(span);
+    seen.push(span);
+}
+
+fn lowercase_names(p: &Policy, text: &str, found: &[Span], lang: &str) -> Checked<Vec<Span>> {
+    let mut result = Vec::new();
+    let mut seen = found.to_vec();
+
+    for m in p.local("LOWER_CUE", lang)?.groups(text)? {
+        let allow_field = m.name("field").is_some();
+        if let Some(bare) = m.name("bare")
+            && p.local("LOWER_NOUN_PREV", lang)?.has(&text[..bare.start()])?
+        {
+            continue;
+        }
+        if (m.name("rel").is_some() || m.name("manner").is_some())
+            && p.local("LOWER_REL_PREV", lang)?
+                .has(&text[..whole(&m)?.start()])?
+        {
+            continue;
+        }
+        let word = field(&m, "word")?;
+        let (start, raw_end) = (word.start(), word.end());
+        if lang == "en"
+            && m.name("bare")
+                .is_some_and(|b| b.as_str().eq_ignore_ascii_case("called"))
+            && p.regex["LOWER_EN_CALLED_OBJ"].begins(&text[raw_end..])?
+        {
+            continue;
+        }
+        if lang == "sv"
+            && m.name("bare").is_some_and(|b| {
+                let lower = b.as_str().to_lowercase();
+                lower.starts_with("mejla") || lower.starts_with("maila")
+            })
+            && p.regex["LOWER_SV_TILL"].begins(&text[raw_end..])?
+        {
+            continue;
+        }
+        let Some((end, stem)) =
+            valid_lower_token(p, text, start, raw_end, lang, &seen, allow_field)?
+        else {
+            continue;
+        };
+        if lang == "en" && m.name("manner").is_some() && p.lower_manner.contains(&stem) {
+            continue;
+        }
+        let span_start = m.name("fpart").map_or(start, |part| part.start());
+        let allow_es_de = !(lang == "es"
+            && m.name("rel")
+                .is_some_and(|r| r.as_str().to_lowercase().starts_with("habl")));
+        let Some((end, final_raw)) = extend_lower(
+            p,
+            text,
+            span_start,
+            end,
+            raw_end,
+            lang,
+            &seen,
+            allow_field,
+            allow_es_de,
+            m.name("greet").is_some(),
+        )?
+        else {
+            continue;
+        };
+        if m.name("greet").is_some() && !p.regex["LOWER_CLAUSE_END"].begins(&text[final_raw..])? {
+            continue;
+        }
+        record_lower(&mut result, &mut seen, Span::new(span_start, end, "PERSON"));
+    }
+
+    for m in p.local("LOWER_SUBJ", lang)?.groups(text)? {
+        let word = field(&m, "word")?;
+        let (start, raw_end) = (word.start(), word.end());
+        let Some((mut end, _)) = valid_lower_token(p, text, start, raw_end, lang, &seen, false)?
+        else {
+            continue;
+        };
+        if let Some(rest) = m.name("rest")
+            && !rest.as_str().is_empty()
+        {
+            if end != raw_end {
+                continue;
+            }
+            let mut cur = raw_end;
+            let rest_end = rest.end();
+            let mut valid = true;
+            while cur < rest_end {
+                let Some(step) = p.regex["LOWER_SECOND"].prefix_groups(&text[cur..])? else {
+                    valid = false;
+                    break;
+                };
+                let w2 = field(&step, "word2")?;
+                let (a2, raw_b2) = (cur + w2.start(), cur + w2.end());
+                if raw_b2 > rest_end {
+                    valid = false;
+                    break;
+                }
+                let Some((b2, _)) =
+                    valid_surname_token(p, text, a2, raw_b2, lang, &seen, false, true)?
+                else {
+                    valid = false;
+                    break;
+                };
+                if b2 != raw_b2 && raw_b2 < rest_end {
+                    valid = false;
+                    break;
+                }
+                end = b2;
+                cur = raw_b2;
+            }
+            if !valid {
+                continue;
+            }
+        }
+        record_lower(&mut result, &mut seen, Span::new(start, end, "PERSON"));
+    }
+
+    let snapshot = seen.clone();
+    for existing in snapshot {
+        if existing.kind != "PERSON"
+            || !p
+                .local("LOWER_COORD_LEAD", lang)?
+                .has(&text[..existing.start])?
+        {
+            continue;
+        }
+        let Some(follow) = p
+            .local("LOWER_COORD", lang)?
+            .prefix_groups(&text[existing.end..])?
+        else {
+            continue;
+        };
+        let word = field(&follow, "word")?;
+        let (start, raw_end) = (existing.end + word.start(), existing.end + word.end());
+        let Some((end, stem)) = valid_lower_token(p, text, start, raw_end, lang, &seen, false)?
+        else {
+            continue;
+        };
+        if lang == "en"
+            && stem == "ring"
+            && p.regex["LOWER_EN_RING_TAIL"].begins(&text[raw_end..])?
+        {
+            continue;
+        }
+        let Some((end, final_raw)) =
+            extend_lower(p, text, start, end, raw_end, lang, &seen, false, true, false)?
+        else {
+            continue;
+        };
+        if lang == "en"
+            && end == raw_end
+            && stem.chars().count() >= 5
+            && stem.ends_with("ing")
+            && !matches!(
+                stem.as_str(),
+                "irving" | "henning" | "erling" | "sterling" | "fleming" | "channing" | "manning"
+            )
+        {
+            continue;
+        }
+        if !at_lower_stop(p, text, end, final_raw, lang, &seen, false, true)? {
+            continue;
+        }
+        record_lower(&mut result, &mut seen, Span::new(start, end, "PERSON"));
+    }
+
     Ok(result)
 }
 
@@ -568,6 +1226,10 @@ pub(crate) fn deterministic(p: &Policy, text: &str, lang: &str) -> Checked<Vec<S
             let m = field(&c, "value")?;
             add(&mut found, Span::new(m.start(), m.end(), kind));
         }
+    }
+    for span in lowercase_names(p, text, &found, lang)? {
+        found.retain(|s| !(s.kind == "PERSON" && span.start <= s.start && s.end <= span.end));
+        found.push(span);
     }
     if !found.is_empty() {
         let uses = ordinary_uses(p, text, lang)?;

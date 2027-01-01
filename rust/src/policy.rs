@@ -258,6 +258,15 @@ pub(crate) struct Policy {
     pub countries: Map<[String; 3]>,
     pub months: [String; 12],
     pub non_names: Set,
+    pub upper_non_names: Map<Set>,
+    pub lower_non_names: Map<Set>,
+    pub lower_field_non: Map<Set>,
+    pub lower_label_nouns: Set,
+    pub lower_contact_labels: Set,
+    pub lower_ly_names: Set,
+    pub lower_es_cion_names: Set,
+    pub lower_head_nouns: Set,
+    pub lower_manner: Set,
     pub events: Set,
     pub workplaces: Set,
     pub by_noun: Map<String>,
@@ -391,9 +400,10 @@ impl Policy {
             "AMBIGUOUS_PREPOSITION ATTACHED_DETAIL ATTACHED_QUOTE BARE_REPLY BIRTH_CALENDAR BIRTH_CUE BIRTH_DATE
             CAPITAL NEW_ITEM TAG_SCAN TAG_TAIL TAG_STATUS CLAUSE CLAUSE_START LOCAL_TAIL EN_HOLDER NAME_QUOTE QUOTED_ACTOR ES_POSSESSOR CLEAR_TIME CONNECTOR CRAFT CURRENCY DAMAGE_CLAUSE DAMAGE_TAIL
             DANGLING DIRECT_REQUEST DISCLOSURE_REQUEST DURATION_RANGE DURATION_ID EN_NAME PRODUCT_LITERAL SV_WEATHER ES_QUANTITY_LEAD ES_COUNT_NOUN ES_USE ES_USE_LEAD ES_USE_ACTOR ES_USE_PRONOUN ES_COMPOUND FACT_PREFIX FALSE_SCALE FARM_BUILDING FEATURE FOOD_ACTOR
-            GROUP GROUPED_PRICE GROUPS HANS_OWNERS HANS_SUBJECT HAS_ARTICLE HEAD_END IDENTIFIER IDENTIFIER_HEAD
+            GENERIC_TRADE GROUP GROUPED_PRICE GROUPS HANS_OWNERS HANS_SUBJECT HAS_ARTICLE HEAD_END IDENTIFIER IDENTIFIER_HEAD
             IDENTIFIER_TAIL INJECTION INSET LABEL MAY_DATE MINOR MINOR_SHORT MULTIPLIER
             EN_DUAL EN_CALENDAR EN_ADDRESS EN_REPORTS EN_TRANSFER EN_RECIPIENT EN_MONTH_USE EN_QUERY EN_REQUEST FAMILY_NAME FAMILY_LEAD NAME_GAP NAME_INTRO NAME_PART NOT_YET_ADULT NUMERIC OBFUSCATED ORIGIN_WORD ORNAMENT
+            LOWER_SECOND LOWER_TAIL_SKIP LOWER_NEXT_WORD LOWER_DIGIT_TAIL LOWER_SV_TILL LOWER_CLAUSE_END LOWER_EN_CALLED_OBJ LOWER_EN_MODAL_TAIL LOWER_EN_RING_TAIL LOWER_EN_CONTRACTION LOWER_ES_TAN_TAIL
             OWNER PARTIAL PARTIAL_DESCRIPTION PERSON_VERB POLICY PRECEDING_OWNER PREFIX
             PRODUCT_HEAD PRODUCT_MODIFIER PROPER PROTECTED QUOTED RANGE RANGE_LINK RARE
             RELATIVE_LINK RELATIVE_VERB REPUTATION REQUEST_LITERAL RESIDUAL ROLE SELF_DESCRIPTION
@@ -403,7 +413,8 @@ impl Policy {
         const LOCALIZED: &str =
             "AFTER AFTER_OWNER BRANDED BRAND_TAIL CLAIM_INTRO CLAIM_LEAD COLOR CUSTODY DAMAGE DECORATED DRIVEN ELLIPSIS END EQUIPMENT EXHIBIT
             FEATURE_CUE FOOD_USE ITEM_REFERENCE IMPERATIVE ITEM_USE REPAIR_USE LANGUAGE_USE LUGGAGE MARKED MODIFIER OCCASIONS
-            OPENERS LOCAL_CONTEXT ACTOR_CUE ACTOR_TAIL PLACE_BEFORE DIRECT_ACTOR QUALIFIER REF SECOND_GENDER TRADES TRAIT_SUBJECT TRAIT_LINK";
+            OPENERS LOCAL_CONTEXT ACTOR_CUE ACTOR_TAIL PLACE_BEFORE DIRECT_ACTOR QUALIFIER REF SECOND_GENDER TRADES TRAIT_SUBJECT TRAIT_LINK
+            LOWER_REL_PREV LOWER_NOUN_PREV LOWER_CUE LOWER_SUBJ LOWER_SECOND_STOP LOWER_SPAN_BRIDGE LOWER_COORD_LEAD LOWER_COORD";
         if RULES.split_whitespace().count() != self.regex.len()
             || LOCALIZED.split_whitespace().count() != self.localized.len()
             || RULES
@@ -413,10 +424,24 @@ impl Policy {
                 .split_whitespace()
                 .any(|name| !self.localized.contains_key(name))
             || self.damage_words.len() != 3
+            || self.lower_non_names.len() != 3
+            || self.lower_field_non.len() != 3
+            || self.upper_non_names.len() != 3
+            || self.lower_label_nouns.is_empty()
+            || self.lower_contact_labels.is_empty()
+            || self.lower_ly_names.is_empty()
+            || self.lower_es_cion_names.is_empty()
+            || self.lower_head_nouns.is_empty()
+            || self.lower_manner.is_empty()
             || self.families.len() != 2
             || ["en", "es", "sv"]
                 .iter()
-                .any(|&lang| !self.damage_words.contains_key(lang))
+                .any(|&lang| {
+                    !self.damage_words.contains_key(lang)
+                        || !self.lower_non_names.contains_key(lang)
+                        || !self.lower_field_non.contains_key(lang)
+                        || !self.upper_non_names.get(lang).is_some_and(|s| !s.is_empty())
+                })
             || ["dollar", "krona"]
                 .iter()
                 .any(|&name| !self.families.contains_key(name))

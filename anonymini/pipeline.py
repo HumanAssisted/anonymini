@@ -50,6 +50,8 @@ from .rules import (
     HANS_OWNERS,
     HANS_SUBJECT,
     ITEM_REFERENCE,
+    LOWER_COORD_LEAD,
+    LOWER_ES_TAN_TAIL,
     MONTHS,
     NAME_FIELD,
     NON_NAMES,
@@ -58,6 +60,7 @@ from .rules import (
     PERSON_VERB,
     PRODUCT_LITERAL,
     PROPER,
+    QUOTED_ACTOR,
     STORY_CUE,
     SV_AREA_NOUN,
     SV_LOCAL_GENITIVES,
@@ -922,6 +925,34 @@ def aliases(view, groups):
     for name, stem in genitives.items():
         people.setdefault(stem, {stem})
         people[name].update(people[stem])
+    # A multi-word span whose first token is lowercase and already maps to
+    # multiple participants must never bypass ambiguity checks by inventing a
+    # new full name (including mixed-case or ALL-CAPS continuations).
+    def first_word_lower(raw):
+        tokens = raw.split()
+        return bool(tokens) and tokens[0].islower()
+
+    cased_values = {
+        name_key(span.source(turn.text)).removesuffix("'s")
+        for turn, spans in zip(view.turns, groups, strict=True)
+        for span in spans
+        if span.kind == "PERSON" and not first_word_lower(span.source(turn.text))
+    }
+    for turn, spans in zip(view.turns, groups, strict=True):
+        for span in spans:
+            if span.kind != "PERSON":
+                continue
+            raw = span.source(turn.text)
+            if not first_word_lower(raw):
+                continue
+            name = name_key(raw).removesuffix("'s")
+            parts = name.split()
+            if (
+                len(parts) > 1
+                and name not in cased_values
+                and len(people.get(parts[0], set()) - {name}) > 1
+            ):
+                raise Reject("ambiguous")
     known = (values | set(people)) - prefixes
     if not known:
         return people
@@ -938,9 +969,35 @@ def aliases(view, groups):
         + r"(?!\w)",
         re.IGNORECASE,
     )
+    upper_tokens = {
+        token
+        for turn, spans in zip(view.turns, groups, strict=True)
+        for span in spans
+        if span.kind == "PERSON"
+        for token in span.source(turn.text).split()
+        if token.isupper()
+    }
     for turn, spans in zip(view.turns, groups, strict=True):
         for match in phrase.finditer(turn.text):
-            key = name_key(match["name"])
+            raw_name = match["name"]
+            if (
+                raw_name == "PIN"
+                and raw_name not in upper_tokens
+                and not (
+                    LOWER_COORD_LEAD[view.language].search(turn.text[: match.start()])
+                    or QUOTED_ACTOR.search(clean(turn.text[: match.start()]))
+                    or PERSON_VERB.match(turn.text[match.end() :])
+                )
+            ):
+                continue
+            key = name_key(raw_name)
+            if (
+                view.language == "es"
+                and key == "tan"
+                and LOWER_ES_TAN_TAIL.match(turn.text, match.end())
+                and not LOWER_COORD_LEAD["es"].search(turn.text[: match.start()])
+            ):
+                continue
             if (
                 view.language == "en"
                 and EN_DUAL.fullmatch(key)
