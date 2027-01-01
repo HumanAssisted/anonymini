@@ -204,7 +204,7 @@ class ObjectTests(unittest.TestCase):
                     self.assertRaisesRegex(Reject, "^review_stale$"),
                 ):
                     review.ticket(row)
-        self.assertEqual(len(checked), 52)
+        self.assertEqual(len(checked), 136)
         from research import supplement
 
         approvals = review.decisions(supplement.LEDGER)
@@ -225,11 +225,16 @@ class ObjectTests(unittest.TestCase):
             kinds = [s["kind"] for s in row["spans"]]
             changes["supplement", tuple(kinds)] += 1
             if index == 0:
-                self.assertEqual([s["kind"] for s in live["seed"]], ["PERSON", "PLACE"])
-                self.assertEqual(kinds, ["ORG", "PLACE"])
-                self.assertEqual(
-                    live["target"], "El pedido de [ORG_1] llegó a un barrio urbano. Ya tenía daños."
-                )
+                if kinds == ["ORG", "PLACE"]:
+                    self.assertEqual([s["kind"] for s in live["seed"]], ["PERSON", "PLACE"])
+                    self.assertEqual(
+                        live["target"],
+                        "El pedido de [ORG_1] llegó a un barrio urbano. Ya tenía daños.",
+                    )
+                else:
+                    self.assertEqual(kinds, ["PERSON", "DETAIL"])
+                    self.assertEqual(live["seed"][0], row["spans"][0])
+                    self.assertIn("[PERSON_1] brought ", live["target"])
             else:
                 self.assertEqual(live["seed"][index], row["spans"][index])
                 if index == 1:
@@ -244,7 +249,7 @@ class ObjectTests(unittest.TestCase):
                     else:
                         self.assertIn("[PERSON_1] nunca aceptó prestarla.", live["target"])
         self.assertEqual(checked, set(review._ACTOR_SEEDS) | set(review._PLACE_TARGETS))
-        self.assertEqual(len(checked), 180)
+        self.assertEqual(len(checked), 296)
         with (
             patch.object(review, "_ACTOR_SHA256", "0" * 64),
             self.assertRaisesRegex(Reject, "^review_stale$"),
@@ -253,11 +258,12 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual(
             changes,
             {
-                ("train", "PERSON"): 29,
+                ("train", "PERSON"): 113,
                 ("train", "ORG"): 6,
                 ("train", "EVENT"): 12,
                 ("validation", "PERSON"): 4,
                 ("supplement", ("ORG", "PLACE")): 32,
+                ("supplement", ("PERSON", "DETAIL")): 32,
                 ("supplement", ("PLACE", "PERSON")): 32,
                 ("supplement", ("PERSON", "DETAIL", "PERSON")): 32,
                 ("supplement", ("PERSON", "PERSON", "PERSON")): 32,
